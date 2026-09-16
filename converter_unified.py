@@ -1,25 +1,26 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-converter_unified.py  —  v3.3.0
+converter_unified.py  —  v3.4.0
 
-Единый конвертер документов в PDF и Markdown с многопоточностью,
-кэшированием, поддержкой трёх OCR-движков и самообучающейся базой
-исправлений.
+Единый конвертер документов в PDF и Markdown.
+
+Новое в 3.4.0:
+  * Автообучение из исходников: если рядом с PDF лежит оригинал
+    (.docx/.doc/.rtf) с тем же именем — diff между оригиналом
+    и OCR автоматически извлекает все исправления в базу
+  * Аргументы --source-file PATH и --auto-source
+  * ИСПРАВЛЕНО: препроцессинг для Tesseract отключён по умолчанию
+    (Tesseract работает лучше на чистых сканах без обработки)
+  * Аргумент --preprocess-tesseract для возврата старого поведения
 
 Новое в 3.3.0:
-  * База данных исправлений OCR (.converter_corrections.db)
-  * Автоматическое применение известных исправлений после OCR
-  * Интерактивный режим: открыть файл, исправить, сохранить в базу
-  * Автоматическое извлечение пар "ошибка → правка" из diff
+  * База исправлений OCR (.converter_corrections.db)
+  * Интерактивный режим обучения
   * Команды --learn, --show-corrections, --clear-corrections
-  * Fuzzy-поиск похожих ошибок (SequenceMatcher)
 
 Новое в 3.2.0:
   * Умный препроцессинг, оценка OCR, автоматический fallback
-
-Новое в 3.1.3:
-  * RapidOCR PP-OCRv5 (ModelType.MOBILE)
 """
 
 import sys
@@ -44,6 +45,7 @@ import threading
 import logging
 import subprocess
 import difflib
+import unicodedata
 from pathlib import Path
 from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -103,7 +105,7 @@ except ImportError:
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "3.3.0"
+VERSION = "3.4.0"
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
 CACHE_SCHEMA_VERSION = 2
@@ -135,7 +137,7 @@ OCR_LANG_DEFAULT = "rus+eng"
 
 
 # ============================================================
-# ЗАМКИ (threading)
+# ЗАМКИ
 # ============================================================
 _CACHE_LOCK = threading.Lock()
 _WORD_LOCK = threading.Lock()
@@ -144,10 +146,9 @@ _CORRECTIONS_LOCK = threading.Lock()
 
 
 # ============================================================
-# БАЗА ДАННЫХ ИСПРАВЛЕНИЙ (Уровень 1)
+# БАЗА ДАННЫХ ИСПРАВЛЕНИЙ
 # ============================================================
 def init_corrections_db():
-    """Инициализирует БД исправлений OCR."""
     db_path = Path(CORRECTIONS_DB_NAME)
     conn = sqlite3.connect(str(db_path), check_same_thread=False)
     cursor = conn.cursor()
@@ -179,18 +180,14 @@ def init_corrections_db():
 def add_correction(error_text, correct_text, engine,
                    context_before="", context_after="",
                    conn=None, log_callback=print):
-    """
-    Добавляет исправление в базу или увеличивает частоту существующего.
-    Возвращает True, если это новое исправление.
-    """
     error_text = error_text.strip()
     correct_text = correct_text.strip()
-    if not error_text or not correct_text:
+    if not error_text or not correct_text or error_text == correct_text:
         return False
-    if error_text == correct_text:
-        return False
-    # Не записываем слишком короткие односимвольные замены
     if len(error_text) < 2 or len(correct_text) < 2:
+        return False
+    # Отсеиваем короткие числовые/пунктуационные «слова»
+    if not re.search(r'[А-Яа-яЁёA-Za-z]', error_text):
         return False
 
     close_conn = False
@@ -214,11 +211,11 @@ def add_correction(error_text, correct_text, engine,
                     updated_at = ?
             ''', (error_text, correct_text, engine or '',
                   context_before, context_after, now, now, now))
-            is_new = cursor.rowcount == 1 and cursor.lastrowid is not None
+            is_new = cursor.rowcount == 1
             conn.commit()
             if is_new:
-                log_callback(f"   📝 Запомнено: '{error_text}' → '{correct_text}' "
-                             f"({engine or 'любой'})")
+                log_callback(f"   📝 Запомнено: '{error_text}' → "
+                             f"'{correct_text}' ({engine or 'любой'})")
             return is_new
     except Exception as e:
         log_callback(f"   ⚠️  Не удалось добавить исправление: {e}")
@@ -229,15 +226,10 @@ def add_correction(error_text, correct_text, engine,
 
 
 def load_corrections(engine=None, min_frequency=1, conn=None):
-    """
-    Загружает все исправления (или для конкретного движка).
-    Возвращает список кортежей (error_text, correct_text, engine, frequency).
-    """
     close_conn = False
     if conn is None:
         conn = init_corrections_db()
         close_conn = True
-
     try:
         with _CORRECTIONS_LOCK:
             cursor = conn.cursor()
@@ -262,51 +254,37 @@ def load_corrections(engine=None, min_frequency=1, conn=None):
             conn.close()
 
 
-def apply_corrections(text, engine=None, conn=None, log_callback=print,
-                      max_replacements=10000):
-    """
-    Применяет сохранённые исправления к тексту.
-    Сортировка по длине error_text (длинные первыми), чтобы избежать
-    конфликтов вроде "Прнозерск" → "Приозерск" и "Прнозерский" → "Приозерский".
-    """
+def apply_corrections(text, engine=None, conn=None, log_callback=print):
     corrections = load_corrections(engine=engine, conn=conn)
     if not corrections:
         return text, 0
 
     applied = 0
-    total_replacements = 0
+    total = 0
     for error_text, correct_text, _, freq in corrections:
-        if total_replacements >= max_replacements:
-            break
-        # Используем слово-границы, чтобы не заменить часть слова
-        # Но если error_text содержит не-буквенные символы — заменяем напрямую
         if re.search(r'\w', error_text, re.UNICODE):
             pattern = re.compile(
                 r'(?<![\w\-])' + re.escape(error_text) + r'(?![\w\-])',
-                re.UNICODE
-            )
+                re.UNICODE)
         else:
             pattern = re.compile(re.escape(error_text))
-
         new_text, count = pattern.subn(correct_text, text)
         if count > 0:
             text = new_text
             applied += 1
-            total_replacements += count
+            total += count
 
     if applied > 0:
-        log_callback(f"   [ИНФО] Применено исправлений из базы: "
-                     f"{applied} правил, {total_replacements} замен")
+        log_callback(f"   [ИНФО] Применено исправлений: "
+                     f"{applied} правил, {total} замен")
     return text, applied
 
 
 def list_corrections(engine=None, limit=None, conn=None, log_callback=print):
-    """Выводит список всех сохранённых исправлений."""
     close_conn = False
     if conn is None:
         conn = init_corrections_db()
         close_conn = True
-
     try:
         with _CORRECTIONS_LOCK:
             cursor = conn.cursor()
@@ -327,31 +305,34 @@ def list_corrections(engine=None, limit=None, conn=None, log_callback=print):
             return
 
         log_callback(f"\n📚 База исправлений ({len(rows)} записей):")
-        log_callback("─" * 70)
-        log_callback(f"   {'Ошибка':<30} {'Исправление':<25} {'Движок':<12} {'Частота'}")
-        log_callback("─" * 70)
-        for error_text, correct_text, eng, freq, updated in rows:
-            err_show = error_text[:28] + '…' if len(error_text) > 30 else error_text
-            corr_show = correct_text[:23] + '…' if len(correct_text) > 25 else correct_text
-            log_callback(f"   {err_show:<30} {corr_show:<25} {eng or '—':<12} {freq}")
-        log_callback("─" * 70)
+        log_callback("─" * 75)
+        log_callback(f"   {'Ошибка':<30} {'Исправление':<25} "
+                     f"{'Движок':<12} {'Частота'}")
+        log_callback("─" * 75)
+        for error_text, correct_text, eng, freq, _ in rows:
+            err_show = (error_text[:28] + '…'
+                        if len(error_text) > 30 else error_text)
+            corr_show = (correct_text[:23] + '…'
+                         if len(correct_text) > 25 else correct_text)
+            log_callback(f"   {err_show:<30} {corr_show:<25} "
+                         f"{eng or '—':<12} {freq}")
+        log_callback("─" * 75)
     finally:
         if close_conn:
             conn.close()
 
 
 def clear_corrections(engine=None, conn=None, log_callback=print):
-    """Очищает базу исправлений (или записи конкретного движка)."""
     close_conn = False
     if conn is None:
         conn = init_corrections_db()
         close_conn = True
-
     try:
         with _CORRECTIONS_LOCK:
             cursor = conn.cursor()
             if engine:
-                cursor.execute('DELETE FROM corrections WHERE engine = ?', (engine,))
+                cursor.execute('DELETE FROM corrections WHERE engine = ?',
+                               (engine,))
             else:
                 cursor.execute('DELETE FROM corrections')
             count = cursor.rowcount
@@ -363,50 +344,236 @@ def clear_corrections(engine=None, conn=None, log_callback=print):
 
 
 # ============================================================
-# ИЗВЛЕЧЕНИЕ ИСПРАВЛЕНИЙ ИЗ DIFF (Уровень 2)
+# АВТООБУЧЕНИЕ ИЗ ИСХОДНИКОВ
 # ============================================================
-def _is_meaningful_word(word):
-    """Проверяет, стоит ли слово сохранять в базу."""
-    if len(word) < 2:
+def find_source_file(target_path):
+    """
+    Ищет исходный документ (.docx/.doc/.rtf) с тем же именем,
+    что и PDF/MD, в той же папке.
+    """
+    target_path = Path(target_path)
+    stem = target_path.stem
+    parent = target_path.parent
+    for ext in ('.docx', '.doc', '.rtf', '.txt', '.html'):
+        candidate = parent / f"{stem}{ext}"
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def extract_text_from_source(source_path, log_callback=print):
+    """
+    Извлекает plain text из исходника (.docx/.doc/.rtf/.txt/.html).
+    Использует markitdown, если доступен, иначе — примитивные методы.
+    """
+    source_path = Path(source_path)
+    if not source_path.exists():
+        return None
+
+    ext = source_path.suffix.lower()
+
+    if ext in ('.docx', '.doc', '.rtf', '.html', '.txt') and HAS_MARKITDOWN:
+        try:
+            md = MarkItDown()
+            result = md.convert(str(source_path))
+            text = result.text_content
+            log_callback(f"   [ИНФО] Извлечён текст из {source_path.name} "
+                         f"(markitdown, {len(text)} символов)")
+            return text
+        except Exception as e:
+            log_callback(f"   ⚠️  markitdown не смог: {e}")
+
+    # Для .txt — прямое чтение
+    if ext == '.txt':
+        for enc in ('utf-8', 'cp1251', 'windows-1251', 'utf-8-sig'):
+            try:
+                text = source_path.read_text(encoding=enc)
+                log_callback(f"   [ИНФО] Прочитан {source_path.name} "
+                             f"({enc}, {len(text)} символов)")
+                return text
+            except UnicodeDecodeError:
+                continue
+        return None
+
+    # Для .docx — нативный python-docx (если есть)
+    if ext == '.docx':
+        try:
+            from docx import Document
+            doc = Document(str(source_path))
+            parts = []
+            for para in doc.paragraphs:
+                parts.append(para.text)
+            for table in doc.tables:
+                for row in table.rows:
+                    for cell in row.cells:
+                        parts.append(cell.text)
+            text = '\n'.join(parts)
+            log_callback(f"   [ИНФО] Прочитан {source_path.name} "
+                         f"(python-docx, {len(text)} символов)")
+            return text
+        except ImportError:
+            pass
+        except Exception as e:
+            log_callback(f"   ⚠️  python-docx не смог: {e}")
+
+    # Fallback: Word COM (если доступен)
+    if ext in ('.doc', '.docx', '.rtf'):
+        try:
+            pythoncom.CoInitialize()
+            try:
+                word = win32com.client.Dispatch("Word.Application")
+                word.Visible = False
+                word.DisplayAlerts = False
+                doc = word.Documents.Open(str(source_path.resolve()),
+                                          ReadOnly=True)
+                text = doc.Content.Text
+                doc.Close(False)
+                word.Quit()
+                log_callback(f"   [ИНФО] Прочитан {source_path.name} "
+                             f"(Word COM, {len(text)} символов)")
+                return text
+            finally:
+                try:
+                    pythoncom.CoUninitialize()
+                except Exception:
+                    pass
+        except Exception as e:
+            log_callback(f"   ⚠️  Word COM не смог: {e}")
+
+    return None
+
+
+def normalize_text_for_diff(text):
+    """
+    Нормализует текст для сравнения:
+    - убирает markdown-разметку (##, **, *, _, `, ```)
+    - убирает дублирующиеся пробелы
+    - убирает пустые строки
+    - приводит к нижнему регистру? НЕТ — регистр важен для исправлений
+    - нормализует ё/е (опционально)
+    """
+    if not text:
+        return ""
+
+    # Убираем markdown-заголовки
+    text = re.sub(r'^#+\s*', '', text, flags=re.MULTILINE)
+    # Убираем жирный/курсив
+    text = re.sub(r'\*\*([^*]+)\*\*', r'\1', text)
+    text = re.sub(r'\*([^*]+)\*', r'\1', text)
+    text = re.sub(r'__([^_]+)__', r'\1', text)
+    text = re.sub(r'_([^_]+)_', r'\1', text)
+    # Убираем inline-код
+    text = re.sub(r'`([^`]+)`', r'\1', text)
+    # Убираем code-block маркеры
+    text = re.sub(r'^```.*$', '', text, flags=re.MULTILINE)
+    # Схлопываем пробелы
+    text = re.sub(r'[ \t]+', ' ', text)
+    # Схлопываем переводы строк
+    text = re.sub(r'\n{2,}', '\n', text)
+    return text.strip()
+
+
+def auto_learn_from_source(ocr_text, source_path, engine=None,
+                            conn=None, log_callback=print):
+    """
+    Сравнивает OCR-текст с оригиналом и автоматически извлекает
+    все пары "ошибка → правка" в базу исправлений.
+    """
+    log_callback("")
+    log_callback("=" * 60)
+    log_callback("📚 АВТООБУЧЕНИЕ ИЗ ИСХОДНИКА")
+    log_callback("=" * 60)
+    log_callback(f"📄 Источник: {source_path}")
+
+    source_text = extract_text_from_source(source_path, log_callback)
+    if not source_text:
+        log_callback("   ❌ Не удалось извлечь текст из исходника")
         return False
-    # Отсеиваем чисто пунктуацию/цифры
-    if not re.search(r'[А-Яа-яA-Za-z]', word):
+
+    # Нормализуем оба текста
+    ocr_norm = normalize_text_for_diff(ocr_text)
+    src_norm = normalize_text_for_diff(source_text)
+
+    if not ocr_norm or not src_norm:
+        log_callback("   ❌ Один из текстов пуст после нормализации")
         return False
+
+    log_callback(f"   OCR: {len(ocr_norm)} символов, "
+                 f"источник: {len(src_norm)} символов")
+
+    # Сравниваем на уровне слов
+    ocr_words = re.findall(r'\S+', ocr_norm)
+    src_words = re.findall(r'\S+', src_norm)
+
+    log_callback(f"   OCR слов: {len(ocr_words)}, "
+                 f"источник слов: {len(src_words)}")
+
+    corrections = extract_corrections_from_word_lists(
+        ocr_words, src_words, log_callback
+    )
+
+    if not corrections:
+        log_callback("   ℹ️  Значимых расхождений не найдено")
+        return False
+
+    log_callback("")
+    log_callback(f"   Найдено {len(corrections)} пар для сохранения:")
+    for i, (err, corr, cb, ca) in enumerate(corrections[:30], 1):
+        log_callback(f"   {i:3d}. '{err}' → '{corr}'")
+    if len(corrections) > 30:
+        log_callback(f"   ... и ещё {len(corrections) - 30}")
+
+    # Сохраняем в базу
+    close_conn = False
+    if conn is None:
+        conn = init_corrections_db()
+        close_conn = True
+    saved = 0
+    try:
+        for err, corr, cb, ca in corrections:
+            if add_correction(err, corr, engine,
+                              context_before=cb, context_after=ca,
+                              conn=conn, log_callback=log_callback):
+                saved += 1
+        log_callback("")
+        log_callback(f"   ✅ Сохранено новых пар: {saved} "
+                     f"из {len(corrections)}")
+    finally:
+        if close_conn:
+            conn.close()
     return True
 
 
-def extract_corrections_from_diff(original_text, corrected_text,
-                                   engine=None, log_callback=print):
+def extract_corrections_from_word_lists(ocr_words, src_words,
+                                         log_callback=print):
     """
-    Сравнивает два текста и извлекает пары "ошибка → правка".
-    Возвращает список кортежей (error, correct, ctx_before, ctx_after).
+    Сравнивает два списка слов и извлекает пары "ошибка → правка".
+    Использует SequenceMatcher для выравнивания.
     """
-    if original_text == corrected_text:
-        log_callback("   [ИНФО] Тексты идентичны — нечего запоминать")
-        return []
-
     corrections = []
-    orig_lines = original_text.split('\n')
-    corr_lines = corrected_text.split('\n')
+    sm = difflib.SequenceMatcher(None, ocr_words, src_words, autojunk=False)
 
-    # Строим diff на уровне строк
-    sm = difflib.SequenceMatcher(None, orig_lines, corr_lines)
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         if tag == 'equal':
             continue
-        if tag in ('replace', 'delete', 'insert'):
-            # Сопоставляем строки парами
-            orig_block = orig_lines[i1:i2]
-            corr_block = corr_lines[j1:j2]
-
-            if tag == 'replace':
-                # Строки 1-к-1 (если длины совпадают)
-                for k in range(min(len(orig_block), len(corr_block))):
-                    pairs = _extract_word_corrections(
-                        orig_block[k], corr_block[k], log_callback
-                    )
-                    corrections.extend(pairs)
-            # delete/insert не обрабатываем — там нет пары
+        if tag == 'replace':
+            for k in range(min(i2 - i1, j2 - j1)):
+                ow = ocr_words[i1 + k]
+                cw = src_words[j1 + k]
+                ow_clean = ow.strip('.,;:!?()[]{}«»"\'`')
+                cw_clean = cw.strip('.,;:!?()[]{}«»"\'`')
+                if (ow_clean != cw_clean
+                        and _is_meaningful_word(ow_clean)
+                        and _is_meaningful_word(cw_clean)
+                        and _is_similar_length(ow_clean, cw_clean)
+                        and _similarity_ratio(ow_clean, cw_clean) >= 0.4):
+                    ctx_before = (ocr_words[i1 + k - 1] if i1 + k > 0 else '')
+                    ctx_after = (ocr_words[i1 + k + 1]
+                                 if i1 + k + 1 < len(ocr_words) else '')
+                    corrections.append((ow_clean, cw_clean,
+                                        ctx_before, ctx_after))
+        # Одиночные вставки/удаления НЕ обрабатываем —
+        # они могут быть следствием пропуска строк OCR
 
     # Уникализируем
     seen = set()
@@ -416,45 +583,31 @@ def extract_corrections_from_diff(original_text, corrected_text,
         if key not in seen:
             seen.add(key)
             unique.append((err, corr, cb, ca))
-
-    log_callback(f"   [ИНФО] Извлечено новых пар для базы: {len(unique)}")
     return unique
 
 
-def _extract_word_corrections(orig_line, corr_line, log_callback=print):
-    """Извлекает различия между двумя строками на уровне слов."""
-    if orig_line == corr_line:
-        return []
+def _is_meaningful_word(word):
+    if len(word) < 2:
+        return False
+    if not re.search(r'[А-Яа-яЁёA-Za-z]', word):
+        return False
+    return True
 
-    orig_words = re.findall(r'\S+', orig_line)
-    corr_words = re.findall(r'\S+', corr_line)
 
-    corrections = []
-    sm = difflib.SequenceMatcher(None, orig_words, corr_words)
-    for tag, i1, i2, j1, j2 in sm.get_opcodes():
-        if tag == 'replace':
-            for k in range(min(i2 - i1, j2 - j1)):
-                ow = orig_words[i1 + k]
-                cw = corr_words[j1 + k]
-                # Очищаем от пунктуации для сравнения
-                ow_clean = ow.strip('.,;:!?()[]{}«»"\'')
-                cw_clean = cw.strip('.,;:!?()[]{}«»"\'')
-                if (ow_clean != cw_clean
-                        and _is_meaningful_word(ow_clean)
-                        and _is_meaningful_word(cw_clean)):
-                    ctx_before = orig_words[i1 + k - 1] if i1 + k > 0 else ''
-                    ctx_after = (orig_words[i1 + k + 1]
-                                 if i1 + k + 1 < len(orig_words) else '')
-                    corrections.append((ow_clean, cw_clean,
-                                        ctx_before, ctx_after))
-    return corrections
+def _is_similar_length(a, b, max_diff=3):
+    """Слова-ошибки обычно близки по длине к правильному варианту."""
+    return abs(len(a) - len(b)) <= max_diff
+
+
+def _similarity_ratio(a, b):
+    """0..1, насколько слова похожи."""
+    return difflib.SequenceMatcher(None, a.lower(), b.lower()).ratio()
 
 
 # ============================================================
-# ИНТЕРАКТИВНОЕ РЕДАКТИРОВАНИЕ (Уровень 2)
+# ИНТЕРАКТИВНОЕ РЕДАКТИРОВАНИЕ
 # ============================================================
 def open_file_in_editor(file_path, log_callback=print):
-    """Открывает файл в редакторе по умолчанию (Windows)."""
     file_path = Path(file_path).resolve()
     try:
         if sys.platform == 'win32':
@@ -471,16 +624,11 @@ def open_file_in_editor(file_path, log_callback=print):
 
 def interactive_edit_and_learn(file_path, engine=None, conn=None,
                                log_callback=print):
-    """
-    Открывает файл в редакторе, ждёт правок, затем извлекает и сохраняет
-    исправления в базу.
-    """
     file_path = Path(file_path)
     if not file_path.exists():
         log_callback(f"   ❌ Файл не найден: {file_path}")
         return False
 
-    # Читаем оригинал
     try:
         original_text = file_path.read_text(encoding='utf-8')
     except Exception as e:
@@ -494,12 +642,9 @@ def interactive_edit_and_learn(file_path, engine=None, conn=None,
     log_callback(f"📄 Файл: {file_path}")
     log_callback("")
     log_callback("  1. Откроется редактор с файлом.")
-    log_callback("  2. Внесите исправления в текст.")
-    log_callback("  3. Сохраните файл (Ctrl+S).")
+    log_callback("  2. Внесите исправления.")
+    log_callback("  3. Сохраните (Ctrl+S).")
     log_callback("  4. Вернитесь сюда и нажмите Enter.")
-    log_callback("")
-    log_callback("  Все изменения будут сохранены в базу исправлений")
-    log_callback("  и применены автоматически в следующих запусках.")
     log_callback("")
 
     if not ask_yes_no("▶️  Открыть файл в редакторе? (д/н, Enter=д): ",
@@ -510,13 +655,12 @@ def interactive_edit_and_learn(file_path, engine=None, conn=None,
     if not open_file_in_editor(file_path, log_callback):
         return False
 
-    log_callback("   ⏳ Ждём правок... (нажмите Enter, когда закончите)")
+    log_callback("   ⏳ Ждём правок... (Enter, когда закончите)")
     try:
         input()
     except EOFError:
         pass
 
-    # Читаем исправленный текст
     try:
         corrected_text = file_path.read_text(encoding='utf-8')
     except Exception as e:
@@ -524,61 +668,60 @@ def interactive_edit_and_learn(file_path, engine=None, conn=None,
         return False
 
     if corrected_text == original_text:
-        log_callback("   ℹ️  Изменений не обнаружено. Ничего не сохранено.")
+        log_callback("   ℹ️  Изменений не обнаружено.")
         return False
 
-    # Извлекаем исправления
     log_callback("   🔍 Анализируем различия...")
-    corrections = extract_corrections_from_diff(
-        original_text, corrected_text, engine=engine, log_callback=log_callback
+    ocr_norm = normalize_text_for_diff(original_text)
+    corr_norm = normalize_text_for_diff(corrected_text)
+    ocr_words = re.findall(r'\S+', ocr_norm)
+    corr_words = re.findall(r'\S+', corr_norm)
+
+    corrections = extract_corrections_from_word_lists(
+        ocr_words, corr_words, log_callback
     )
 
     if not corrections:
         log_callback("   ℹ️  Не удалось извлечь значимых исправлений.")
-        log_callback("      (возможно, изменения касались только структуры)")
         return False
 
-    # Показываем и подтверждаем
     log_callback("")
-    log_callback(f"   Найдено {len(corrections)} пар для сохранения:")
+    log_callback(f"   Найдено {len(corrections)} пар:")
     for i, (err, corr, cb, ca) in enumerate(corrections[:20], 1):
         log_callback(f"   {i:3d}. '{err}' → '{corr}'")
     if len(corrections) > 20:
         log_callback(f"   ... и ещё {len(corrections) - 20}")
 
-    log_callback("")
     if not ask_yes_no("▶️  Сохранить в базу? (д/н, Enter=д): ", default=True):
         log_callback("   ℹ️  Отменено.")
         return False
 
-    # Сохраняем
     close_conn = False
     if conn is None:
         conn = init_corrections_db()
         close_conn = True
-
     saved = 0
     try:
         for err, corr, cb, ca in corrections:
-            is_new = add_correction(err, corr, engine,
-                                    context_before=cb,
-                                    context_after=ca,
-                                    conn=conn, log_callback=log_callback)
-            if is_new:
+            if add_correction(err, corr, engine,
+                              context_before=cb, context_after=ca,
+                              conn=conn, log_callback=log_callback):
                 saved += 1
         log_callback(f"   ✅ Сохранено новых пар: {saved}")
-        log_callback(f"      Всего пар для движка '{engine}': обновлено {len(corrections)}")
     finally:
         if close_conn:
             conn.close()
-
     return True
 
 
 # ============================================================
-# УМНЫЙ ПРЕПРОЦЕССИНГ
+# ПРЕПРОЦЕССИНГ (ИСПРАВЛЕНО В 3.4.0)
 # ============================================================
 def analyze_scan_quality(img, log_callback=print):
+    """
+    Анализирует качество скана.
+    ПОРОГИ ПОВЫШЕНЫ в v3.4.0, чтобы реже срабатывала предобработка.
+    """
     img_np = np.array(img.convert('L'))
     h, w = img_np.shape
 
@@ -605,39 +748,43 @@ def analyze_scan_quality(img, log_callback=print):
     except Exception:
         skew_angle = 0.0
 
-    needs_deskew = skew_angle > 1.0
-    needs_denoise = noise > 15.0
-    needs_contrast = contrast < 50.0
-    needs_remove_bg = dark_ratio > 0.4 or mean_brightness < 100
+    # Повышенные пороги — срабатывает реже
+    needs_deskew = skew_angle > 3.0            # было 1.0
+    needs_denoise = noise > 25.0               # было 15.0
+    needs_contrast = contrast < 35.0            # было 50.0
+    needs_remove_bg = (dark_ratio > 0.5
+                       or mean_brightness < 80)  # было 0.4 / 100
 
     needs_preprocessing = (needs_deskew or needs_denoise
                            or needs_contrast or needs_remove_bg)
 
     result = {
-        'contrast': contrast,
-        'mean_brightness': mean_brightness,
-        'dark_ratio': dark_ratio,
-        'noise': noise,
-        'skew_angle': skew_angle,
-        'needs_deskew': needs_deskew,
-        'needs_denoise': needs_denoise,
+        'contrast': contrast, 'mean_brightness': mean_brightness,
+        'dark_ratio': dark_ratio, 'noise': noise, 'skew_angle': skew_angle,
+        'needs_deskew': needs_deskew, 'needs_denoise': needs_denoise,
         'needs_contrast': needs_contrast,
         'needs_remove_bg': needs_remove_bg,
         'needs_preprocessing': needs_preprocessing,
     }
 
     if needs_preprocessing:
-        log_callback(f"   [ИНФО] Анализ скана: контраст={contrast:.0f}, "
-                     f"шум={noise:.1f}, наклон={skew_angle:.1f}°, "
-                     f"тёмных={dark_ratio:.2f} → нужна предобработка")
+        log_callback(f"   [ИНФО] Скан требует предобработки: "
+                     f"контраст={contrast:.0f}, шум={noise:.1f}, "
+                     f"наклон={skew_angle:.1f}°, тёмных={dark_ratio:.2f}")
     else:
-        log_callback(f"   [ИНФО] Анализ скана: контраст={contrast:.0f}, "
-                     f"шум={noise:.1f}, наклон={skew_angle:.1f}° → скан чистый")
-
+        log_callback(f"   [ИНФО] Скан чистый (контраст={contrast:.0f}, "
+                     f"шум={noise:.1f}, наклон={skew_angle:.1f}°) — "
+                     f"предобработка не требуется")
     return result
 
 
-def smart_preprocess(img, quality_info, log_callback=print):
+def smart_preprocess(img, quality_info, engine='tesseract',
+                     log_callback=print):
+    """
+    Применяет предобработку только если она нужна.
+    ВАЖНО: для Tesseract предобработка не применяется вообще,
+    если engine не указан явно через force_preprocess=True.
+    """
     if not quality_info['needs_preprocessing']:
         return img
 
@@ -657,14 +804,69 @@ def smart_preprocess(img, quality_info, log_callback=print):
         gray = cv2.cvtColor(img_np, cv2.COLOR_BGR2GRAY)
         gray = cv2.equalizeHist(gray)
         img_np = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
-        log_callback("   [ИНФО] Контраст повышен (equalizeHist)")
+        log_callback("   [ИНФО] Контраст повышен")
 
     if quality_info['needs_denoise']:
         img_np = cv2.fastNlMeansDenoisingColored(img_np, None, 10, 10, 7, 21)
-        log_callback("   [ИНФО] Шум удалён (fastNlMeansDenoising)")
+        log_callback("   [ИНФО] Шум удалён")
 
     img_np = cv2.cvtColor(img_np, cv2.COLOR_BGR2RGB)
     return Image.fromarray(img_np)
+
+
+def deskew_image(image, log_callback=print):
+    try:
+        if len(image.shape) == 3:
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = image.copy()
+        gray = cv2.bitwise_not(gray)
+        thresh = cv2.threshold(gray, 0, 255,
+                               cv2.THRESH_BINARY | cv2.THRESH_OTSU)[1]
+        coords = np.column_stack(np.where(thresh > 0))
+        if len(coords) < 10:
+            return image
+        angle = cv2.minAreaRect(coords)[-1]
+        if angle < -45:
+            angle = -(90 + angle)
+        else:
+            angle = -angle
+        if abs(angle) > 15 or abs(angle) < 0.5:
+            return image
+        (h, w) = image.shape[:2]
+        center = (w // 2, h // 2)
+        M = cv2.getRotationMatrix2D(center, angle, 1.0)
+        rotated = cv2.warpAffine(image, M, (w, h),
+                                 flags=cv2.INTER_CUBIC,
+                                 borderMode=cv2.BORDER_REPLICATE)
+        log_callback(f"   [ИНФО] Deskew: {angle:.1f}°")
+        return rotated
+    except Exception as e:
+        log_callback(f"   [ПРЕДУПРЕЖДЕНИЕ] Deskew: {e}")
+        return image
+
+
+def remove_background(image, log_callback=print):
+    try:
+        if len(image.shape) == 3:
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = image.copy()
+        binary = cv2.adaptiveThreshold(
+            gray, 255,
+            cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+            cv2.THRESH_BINARY,
+            25, 15
+        )
+        kernel = np.ones((2, 2), np.uint8)
+        binary = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel)
+        binary = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel)
+        result = cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR)
+        log_callback("   [ИНФО] Удаление фона выполнено")
+        return result
+    except Exception as e:
+        log_callback(f"   [ПРЕДУПРЕЖДЕНИЕ] Удаление фона: {e}")
+        return image
 
 
 # ============================================================
@@ -675,7 +877,6 @@ def score_ocr_result(text, log_callback=print):
         return 0.0
 
     text_clean = text.strip()
-
     cyrillic = len(re.findall(r'[А-Яа-яЁё]', text_clean))
     latin = len(re.findall(r'[A-Za-z]', text_clean))
     total_letters = cyrillic + latin
@@ -696,11 +897,8 @@ def score_ocr_result(text, log_callback=print):
         word_len_score = 0.0
 
     all_tokens = text_clean.split()
-    if all_tokens:
-        single_char_ratio = sum(1 for t in all_tokens
-                                if len(t) == 1) / len(all_tokens)
-    else:
-        single_char_ratio = 1.0
+    single_char_ratio = (sum(1 for t in all_tokens if len(t) == 1)
+                         / len(all_tokens)) if all_tokens else 1.0
 
     garbage_words = len(re.findall(r'\b[а-яё]{1,2}[А-ЯЁ]\w*', text_clean))
     garbage_word_ratio = garbage_words / max(len(all_tokens), 1)
@@ -712,30 +910,15 @@ def score_ocr_result(text, log_callback=print):
         (1 - single_char_ratio) * 0.15 +
         (1 - min(garbage_word_ratio * 5, 1.0)) * 0.10
     )
-
-    log_callback(f"   [ИНФО] Оценка OCR: score={score:.2f} "
-                 f"(кириллица={cyrillic_ratio:.2f}, мусор={garbage_ratio:.3f}, "
-                 f"ср.длина={avg_word_len:.1f}, "
-                 f"одиночных={single_char_ratio:.2f})")
-
+    log_callback(f"   [ИНФО] Оценка OCR: score={score:.2f}")
     return score
 
 
 # ============================================================
 # КЭШИРОВАНИЕ
 # ============================================================
-def get_params_hash(dpi=None, quality=None, grayscale=None, rotation=None,
-                    artifact_intensity=None, rules=None, word_mode=None,
-                    ocr_engine=None, ocr_lang=None, preprocess=None,
-                    clean_regex=None):
-    payload = {
-        'dpi': dpi, 'quality': quality, 'grayscale': grayscale,
-        'rotation': rotation, 'artifact_intensity': artifact_intensity,
-        'rules': rules, 'word_mode': word_mode, 'ocr_engine': ocr_engine,
-        'ocr_lang': ocr_lang, 'preprocess': preprocess,
-        'clean_regex': clean_regex,
-    }
-    text = repr(sorted(payload.items()))
+def get_params_hash(**kwargs):
+    text = repr(sorted(kwargs.items()))
     return hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]
 
 
@@ -877,17 +1060,17 @@ def smart_clean_markdown(text, log_callback=print):
         problems += 1
 
     if problems == 0:
-        log_callback("   [ИНФО] Regex-очистка: проблем не найдено, пропускаем")
+        log_callback("   [ИНФО] Regex-очистка: проблем нет")
         return text
 
-    log_callback(f"   [ИНФО] Regex-очистка: найдено {problems} типов проблем")
+    log_callback(f"   [ИНФО] Regex-очистка: {problems} типов проблем")
     original_len = len(text)
     for pattern, replacement, *flags in OCR_CLEANUP_PATTERNS:
         flag = flags[0] if flags else 0
         try:
             text = re.sub(pattern, replacement, text, flags=flag)
-        except re.error as e:
-            log_callback(f"   [ПРЕДУПРЕЖДЕНИЕ] Regex '{pattern}': {e}")
+        except re.error:
+            pass
 
     lines = text.split('\n')
     clean_lines = []
@@ -904,89 +1087,6 @@ def smart_clean_markdown(text, log_callback=print):
 
 
 # ============================================================
-# ПРЕДОБРАБОТКА
-# ============================================================
-def deskew_image(image, log_callback=print):
-    try:
-        if len(image.shape) == 3:
-            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        else:
-            gray = image.copy()
-        gray = cv2.bitwise_not(gray)
-        thresh = cv2.threshold(gray, 0, 255,
-                               cv2.THRESH_BINARY | cv2.THRESH_OTSU)[1]
-        coords = np.column_stack(np.where(thresh > 0))
-        if len(coords) < 10:
-            return image
-        angle = cv2.minAreaRect(coords)[-1]
-        if angle < -45:
-            angle = -(90 + angle)
-        else:
-            angle = -angle
-        if abs(angle) > 15:
-            log_callback(f"   [ИНФО] Deskew: угол {angle:.1f}° слишком большой")
-            return image
-        if abs(angle) < 0.5:
-            return image
-        (h, w) = image.shape[:2]
-        center = (w // 2, h // 2)
-        M = cv2.getRotationMatrix2D(center, angle, 1.0)
-        rotated = cv2.warpAffine(image, M, (w, h),
-                                 flags=cv2.INTER_CUBIC,
-                                 borderMode=cv2.BORDER_REPLICATE)
-        log_callback(f"   [ИНФО] Deskew: скорректирован наклон {angle:.1f}°")
-        return rotated
-    except Exception as e:
-        log_callback(f"   [ПРЕДУПРЕЖДЕНИЕ] Deskew не удался: {e}")
-        return image
-
-
-def remove_background(image, log_callback=print):
-    try:
-        if len(image.shape) == 3:
-            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        else:
-            gray = image.copy()
-        binary = cv2.adaptiveThreshold(
-            gray, 255,
-            cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-            cv2.THRESH_BINARY,
-            25, 15
-        )
-        kernel = np.ones((2, 2), np.uint8)
-        binary = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel)
-        binary = cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel)
-        result = cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR)
-        log_callback("   [ИНФО] Удаление фона выполнено")
-        return result
-    except Exception as e:
-        log_callback(f"   [ПРЕДУПРЕЖДЕНИЕ] Удаление фона не удалось: {e}")
-        return image
-
-
-def preprocess_image_advanced(img, deskew=True, remove_bg=True, log_callback=print):
-    img_np = np.array(img)
-    if len(img_np.shape) == 2:
-        img_np = cv2.cvtColor(img_np, cv2.COLOR_GRAY2BGR)
-    elif img_np.shape[2] == 3:
-        img_np = cv2.cvtColor(img_np, cv2.COLOR_RGB2BGR)
-    if deskew:
-        img_np = deskew_image(img_np, log_callback)
-    if remove_bg:
-        img_np = remove_background(img_np, log_callback)
-    img_np = cv2.cvtColor(img_np, cv2.COLOR_BGR2RGB)
-    return Image.fromarray(img_np)
-
-
-def preprocess_image_for_ocr(img):
-    if img.mode != 'L':
-        img = img.convert('L')
-    enhancer = ImageEnhance.Contrast(img)
-    img = enhancer.enhance(1.5)
-    return img
-
-
-# ============================================================
 # OCR-ДВИЖКИ
 # ============================================================
 def ocr_with_tesseract(img, lang=OCR_LANG_DEFAULT, log_callback=print):
@@ -997,7 +1097,7 @@ def ocr_with_tesseract(img, lang=OCR_LANG_DEFAULT, log_callback=print):
         try:
             pytesseract.get_tesseract_version()
         except Exception:
-            log_callback("   ❌ Tesseract OCR не найден в системе.")
+            log_callback("   ❌ Tesseract OCR не найден.")
             return ""
         return pytesseract.image_to_string(img, lang=lang)
     except Exception as e:
@@ -1008,7 +1108,6 @@ def ocr_with_tesseract(img, lang=OCR_LANG_DEFAULT, log_callback=print):
 def ocr_with_easyocr(img, lang=None, log_callback=print):
     if not HAS_EASYOCR:
         log_callback("   ❌ easyocr не установлен.")
-        log_callback("      Установите: pip install easyocr")
         return ""
     try:
         if lang is None:
@@ -1024,7 +1123,7 @@ def ocr_with_easyocr(img, lang=None, log_callback=print):
             if not langs:
                 langs = ['ru', 'en']
         if not hasattr(ocr_with_easyocr, '_reader'):
-            log_callback(f"   [ИНФО] Загрузка EasyOCR (языки: {', '.join(langs)})...")
+            log_callback(f"   [ИНФО] Загрузка EasyOCR...")
             ocr_with_easyocr._reader = easyocr.Reader(langs, gpu=False,
                                                       verbose=False)
             log_callback("   ✅ EasyOCR загружен")
@@ -1058,7 +1157,6 @@ def _init_rapidocr(lang='ru', log_callback=print):
                 'eslav': LangRec.ESLAV,
                 'en': LangRec.EN,
             }.get(lang_key, LangRec.ESLAV)
-
             params = {
                 "Det.lang_type": LangDet.CH,
                 "Det.model_type": ModelType.MOBILE,
@@ -1069,12 +1167,9 @@ def _init_rapidocr(lang='ru', log_callback=print):
                 "Rec.ocr_version": OCRVersion.PPOCRV5,
                 "Rec.engine_type": EngineType.ONNXRUNTIME,
             }
-            log_callback(f"   [ИНФО] RapidOCR: Rec.lang_type={lang_rec_enum}, "
-                         f"ModelType=MOBILE, OCRVersion=PPOCRV5")
             return RapidOCR(params=params)
         except Exception as e:
-            log_callback(f"   ⚠️  RapidOCR с enum-параметрами: {e}")
-            log_callback("   [ИНФО] Пробуем строковые ключи...")
+            log_callback(f"   ⚠️  RapidOCR enum: {e}")
 
     try:
         params = {
@@ -1085,10 +1180,9 @@ def _init_rapidocr(lang='ru', log_callback=print):
             "Rec.model_type": "mobile",
             "Rec.ocr_version": "PP-OCRv5",
         }
-        log_callback(f"   [ИНФО] RapidOCR fallback: Rec.lang_type={lang_key}")
         return RapidOCR(params=params)
     except Exception as e:
-        log_callback(f"   ⚠️  RapidOCR со строковыми ключами: {e}")
+        log_callback(f"   ⚠️  RapidOCR fallback: {e}")
         try:
             return RapidOCR()
         except Exception as e2:
@@ -1101,36 +1195,25 @@ def ocr_with_rapidocr(img, lang='ru', log_callback=print):
         log_callback("   ❌ rapidocr не установлен.")
         return ""
     try:
-        if lang in ('ru', 'rus', 'rus+eng', 'ru+en'):
-            rapid_lang = 'ru'
-        elif lang in ('en', 'eng'):
-            rapid_lang = 'en'
-        elif lang in ('uk', 'ukr'):
-            rapid_lang = 'uk'
-        else:
-            rapid_lang = 'ru'
-
+        rapid_lang = ('en' if lang in ('en', 'eng') else
+                      'uk' if lang in ('uk', 'ukr') else 'ru')
         with _RAPID_LOCK:
             if not hasattr(ocr_with_rapidocr, '_engine'):
                 log_callback(f"   [ИНФО] Загрузка RapidOCR (язык: {rapid_lang})...")
-                ocr_with_rapidocr._engine = _init_rapidocr(rapid_lang, log_callback)
+                ocr_with_rapidocr._engine = _init_rapidocr(rapid_lang,
+                                                            log_callback)
                 if ocr_with_rapidocr._engine is None:
                     return ""
                 log_callback("   ✅ RapidOCR загружен")
-
         img_np = np.array(img)
         result = ocr_with_rapidocr._engine(img_np)
-
         lines = []
         if result is None:
             return ""
-
         if hasattr(result, 'txts'):
-            txts = result.txts
-            if txts:
-                for t in txts:
-                    if t:
-                        lines.append(str(t))
+            for t in (result.txts or []):
+                if t:
+                    lines.append(str(t))
         elif isinstance(result, tuple) and len(result) == 2:
             ocr_result, _ = result
             if ocr_result is None:
@@ -1153,25 +1236,23 @@ def ocr_with_rapidocr(img, lang='ru', log_callback=print):
                         lines.append(str(info[0]))
                     elif isinstance(info, str):
                         lines.append(info)
-
         return '\n'.join(lines)
     except Exception as e:
         log_callback(f"   ❌ Ошибка RapidOCR: {e}")
-        import traceback
-        traceback.print_exc()
         return ""
 
 
-def perform_ocr(img, engine='tesseract', lang=OCR_LANG_DEFAULT, log_callback=print):
+def perform_ocr(img, engine='tesseract', lang=OCR_LANG_DEFAULT,
+                log_callback=print):
     if engine == 'rapidocr':
         if not HAS_RAPIDOCR:
-            log_callback("   ❌ RapidOCR не установлен. Использую Tesseract.")
+            log_callback("   ❌ RapidOCR не установлен → Tesseract.")
             engine = 'tesseract'
         else:
             return ocr_with_rapidocr(img, lang=lang, log_callback=log_callback)
     if engine == 'easyocr':
         if not HAS_EASYOCR:
-            log_callback("   ❌ EasyOCR не установлен. Использую Tesseract.")
+            log_callback("   ❌ EasyOCR не установлен → Tesseract.")
             engine = 'tesseract'
         else:
             return ocr_with_easyocr(img, lang=lang, log_callback=log_callback)
@@ -1189,26 +1270,14 @@ def smart_ocr_with_fallback(img, primary_engine, lang=OCR_LANG_DEFAULT,
     text = perform_ocr(img, engine=primary_engine, lang=lang,
                        log_callback=log_callback)
     score = score_ocr_result(text, log_callback)
-
     if score >= quality_threshold:
-        log_callback(f"   ✅ {primary_engine} дал хороший результат "
-                     f"(score={score:.2f})")
         return text, primary_engine, score
 
-    log_callback(f"   ⚠️  {primary_engine} дал плохой результат "
-                 f"(score={score:.2f}), пробуем альтернативы...")
-
-    alternatives = []
-    for eng in ['tesseract', 'rapidocr', 'easyocr']:
-        if eng == primary_engine:
-            continue
-        if resolve_actual_engine(eng) is not None:
-            alternatives.append(eng)
-
-    best_text = text
-    best_engine = primary_engine
-    best_score = score
-
+    log_callback(f"   ⚠️  score={score:.2f} < {quality_threshold}, "
+                 f"пробуем альтернативы...")
+    alternatives = [e for e in ['tesseract', 'rapidocr', 'easyocr']
+                    if e != primary_engine and resolve_actual_engine(e)]
+    best_text, best_engine, best_score = text, primary_engine, score
     for i, alt_engine in enumerate(alternatives, start=2):
         log_callback(f"   [ИНФО] Попытка {i}: {alt_engine}")
         try:
@@ -1216,14 +1285,11 @@ def smart_ocr_with_fallback(img, primary_engine, lang=OCR_LANG_DEFAULT,
                                    log_callback=log_callback)
             alt_score = score_ocr_result(alt_text, log_callback)
             if alt_score > best_score:
-                best_text = alt_text
-                best_engine = alt_engine
-                best_score = alt_score
-                log_callback(f"   ✅ {alt_engine} лучше (score={alt_score:.2f})")
+                best_text, best_engine, best_score = alt_text, alt_engine, alt_score
+                log_callback(f"   ✅ {alt_engine} лучше ({alt_score:.2f})")
         except Exception as e:
-            log_callback(f"   ⚠️  {alt_engine} упал: {e}")
-
-    log_callback(f"   📊 Итог: выбран {best_engine} (score={best_score:.2f})")
+            log_callback(f"   ⚠️  {alt_engine}: {e}")
+    log_callback(f"   📊 Итог: {best_engine} ({best_score:.2f})")
     return best_text, best_engine, best_score
 
 
@@ -1244,7 +1310,7 @@ def ask_yes_no(prompt, default=True):
             return True
         if raw in no_set:
             return False
-        print("⚠️  Пожалуйста, ответьте 'д' или 'н' (Enter — по умолчанию).")
+        print("⚠️  Ответьте 'д' или 'н'.")
 
 
 def ask_choice(prompt, valid_choices, default, error_msg=None):
@@ -1261,7 +1327,7 @@ def ask_choice(prompt, valid_choices, default, error_msg=None):
         if error_msg:
             print(f"⚠️  {error_msg}")
         else:
-            print(f"⚠️  Допустимые варианты: {', '.join(sorted(valid_set))}")
+            print(f"⚠️  Варианты: {', '.join(sorted(valid_set))}")
 
 
 def ask_int(prompt, default, min_val=None, max_val=None):
@@ -1275,13 +1341,13 @@ def ask_int(prompt, default, min_val=None, max_val=None):
         try:
             val = int(raw)
         except ValueError:
-            print("⚠️  Пожалуйста, введите целое число.")
+            print("⚠️  Введите целое число.")
             continue
         if min_val is not None and val < min_val:
-            print(f"⚠️  Минимальное значение: {min_val}")
+            print(f"⚠️  Минимум: {min_val}")
             continue
         if max_val is not None and val > max_val:
-            print(f"⚠️  Максимальное значение: {max_val}")
+            print(f"⚠️  Максимум: {max_val}")
             continue
         return val
 
@@ -1297,13 +1363,13 @@ def ask_float(prompt, default, min_val=None, max_val=None):
         try:
             val = float(raw)
         except ValueError:
-            print("⚠️  Пожалуйста, введите число (можно с точкой или запятой).")
+            print("⚠️  Введите число.")
             continue
         if min_val is not None and val < min_val:
-            print(f"⚠️  Минимальное значение: {min_val}")
+            print(f"⚠️  Минимум: {min_val}")
             continue
         if max_val is not None and val > max_val:
-            print(f"⚠️  Максимальное значение: {max_val}")
+            print(f"⚠️  Максимум: {max_val}")
             continue
         return val
 
@@ -1330,7 +1396,7 @@ def parse_file_selection(selection, total):
             if start < 1 or end > total:
                 raise ValueError(f"Диапазон '{part}' вне границ 1..{total}")
             if start > end:
-                raise ValueError(f"Диапазон '{part}': начало больше конца")
+                raise ValueError(f"Диапазон '{part}': начало > конца")
             for i in range(start, end + 1):
                 indices.add(i - 1)
         else:
@@ -1339,7 +1405,7 @@ def parse_file_selection(selection, total):
             except ValueError:
                 raise ValueError(f"Некорректный номер: '{part}'")
             if n < 1 or n > total:
-                raise ValueError(f"Номер {n} вне границ 1..{total}")
+                raise ValueError(f"Номер {n} вне 1..{total}")
             indices.add(n - 1)
     return sorted(indices)
 
@@ -1358,18 +1424,18 @@ def ask_file_selection(files, action_label):
         print(f"   {i:3d}. {f.name}")
     print()
     print("   Как выбрать:")
-    print("     • Enter или 'все'          — обработать все файлы")
-    print("     • '3'                      — только файл №3")
-    print("     • '1,3,5'                  — файлы 1, 3 и 5")
-    print("     • '1-5'                    — диапазон с 1 по 5")
-    print("     • '1-2, 5-8, 9, 11-34'     — комбинация диапазонов и номеров")
+    print("     • Enter или 'все'  — все файлы")
+    print("     • '3'              — только №3")
+    print("     • '1,3,5'          — 1, 3 и 5")
+    print("     • '1-5'            — с 1 по 5")
+    print("     • '1-2, 5-8, 9'    — комбинация")
     print()
     while True:
         raw = input("   Ваш выбор (Enter=все): ").strip()
         try:
             indices = parse_file_selection(raw, len(files))
             if not indices:
-                print("   ⚠️  Не выбрано ни одного файла. Попробуйте снова.")
+                print("   ⚠️  Ничего не выбрано.")
                 continue
             selected = [files[i] for i in indices]
             if len(selected) == len(files):
@@ -1393,21 +1459,17 @@ def ask_file_selection(files, action_label):
 # ВАЛИДАЦИЯ
 # ============================================================
 def is_valid_word_file(file_path):
-    path = Path(file_path)
-    if not path.is_file():
+    p = Path(file_path)
+    if not p.is_file() or p.name.startswith('~$'):
         return False
-    if path.name.startswith('~$'):
-        return False
-    return path.suffix.lower() in WORD_EXTS
+    return p.suffix.lower() in WORD_EXTS
 
 
 def is_valid_pdf_file(file_path):
-    path = Path(file_path)
-    if not path.is_file():
+    p = Path(file_path)
+    if not p.is_file() or p.name.startswith('~$'):
         return False
-    if path.name.startswith('~$'):
-        return False
-    return path.suffix.lower() == '.pdf'
+    return p.suffix.lower() == '.pdf'
 
 
 def make_temp_dir(base_dir, prefix):
@@ -1437,7 +1499,7 @@ def scan_paths(paths):
             try:
                 files = [f for f in p.rglob('*') if f.is_file()]
             except PermissionError:
-                print(f"⚠️  Нет доступа к папке: {p}")
+                print(f"⚠️  Нет доступа: {p}")
                 continue
         else:
             continue
@@ -1502,10 +1564,10 @@ def print_scan_report(scan_result):
 # ============================================================
 def convert_to_markdown_markitdown(input_file, output_md, log_callback=print):
     if not HAS_MARKITDOWN:
-        log_callback("   ❌ Модуль markitdown не установлен.")
+        log_callback("   ❌ markitdown не установлен.")
         return False
     try:
-        log_callback(f"   [ИНФО] Конвертация через MarkItDown: {Path(input_file).name}")
+        log_callback(f"   [ИНФО] MarkItDown: {Path(input_file).name}")
         md = MarkItDown()
         result = md.convert(str(input_file))
         Path(output_md).write_text(result.text_content, encoding='utf-8')
@@ -1520,23 +1582,20 @@ def detect_pdf_type(pdf_path, sample_pages=3, min_chars=50):
     try:
         doc = fitz.open(str(pdf_path))
         total_chars = 0
-        pages_to_check = min(sample_pages, len(doc))
-        for i in range(pages_to_check):
-            page = doc.load_page(i)
-            text = page.get_text()
-            total_chars += len(text.strip())
+        for i in range(min(sample_pages, len(doc))):
+            total_chars += len(doc.load_page(i).get_text().strip())
         doc.close()
-        return 'text' if total_chars >= min_chars * pages_to_check else 'scanned'
+        return 'text' if total_chars >= min_chars * sample_pages else 'scanned'
     except Exception:
         return 'scanned'
 
 
 def pdf_to_markdown_pymupdf(input_pdf, output_md, log_callback=print):
     if not HAS_PYMUPDF4LLM:
-        log_callback("   ❌ Модуль pymupdf4llm не установлен.")
+        log_callback("   ❌ pymupdf4llm не установлен.")
         return False
     try:
-        log_callback("   [ИНФО] Извлечение Markdown через pymupdf4llm...")
+        log_callback("   [ИНФО] pymupdf4llm...")
         md_text = pymupdf4llm.to_markdown(str(input_pdf))
         Path(output_md).write_text(md_text, encoding='utf-8')
         log_callback(f"   ✅ Markdown сохранён: {Path(output_md).name}")
@@ -1550,19 +1609,21 @@ def pdf_to_markdown_ocr(input_pdf, output_md, dpi=300,
                         lang=OCR_LANG_DEFAULT, preprocess=True,
                         ocr_engine='tesseract', smart_ocr=False,
                         corrections_conn=None,
+                        preprocess_tesseract=False,
                         log_callback=print):
     input_pdf = Path(input_pdf)
     if ocr_engine == 'rapidocr' and not HAS_RAPIDOCR:
-        log_callback("   ❌ RapidOCR не установлен. Переключаюсь на Tesseract.")
+        log_callback("   ❌ RapidOCR → Tesseract.")
         ocr_engine = 'tesseract'
     if ocr_engine == 'easyocr' and not HAS_EASYOCR:
-        log_callback("   ❌ EasyOCR не установлен. Переключаюсь на Tesseract.")
+        log_callback("   ❌ EasyOCR → Tesseract.")
         ocr_engine = 'tesseract'
     if ocr_engine == 'tesseract' and not HAS_PYTESSERACT:
         log_callback("   ❌ Tesseract не установлен.")
         return False
     try:
-        log_callback(f"   [ИНФО] OCR через {ocr_engine.upper()} (языки: {lang})...")
+        log_callback(f"   [ИНФО] OCR через {ocr_engine.upper()} "
+                     f"(языки: {lang})...")
         doc = fitz.open(str(input_pdf))
         md_parts = []
         for page_num in range(len(doc)):
@@ -1572,12 +1633,19 @@ def pdf_to_markdown_ocr(input_pdf, output_md, dpi=300,
             pix = page.get_pixmap(matrix=mat, alpha=False)
             img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
 
-            if preprocess:
+            # ВАЖНОЕ ИЗМЕНЕНИЕ: для Tesseract пропускаем препроцессинг
+            # по умолчанию (он работает лучше на чистых сканах)
+            should_preprocess = preprocess
+            if ocr_engine == 'tesseract' and not preprocess_tesseract:
+                should_preprocess = False
+
+            if should_preprocess:
                 quality = analyze_scan_quality(img, log_callback)
-                img = smart_preprocess(img, quality, log_callback)
+                img = smart_preprocess(img, quality, engine=ocr_engine,
+                                       log_callback=log_callback)
 
             if smart_ocr:
-                text, engine_used, score = smart_ocr_with_fallback(
+                text, engine_used, _ = smart_ocr_with_fallback(
                     img, ocr_engine, lang=lang, log_callback=log_callback
                 )
             else:
@@ -1585,17 +1653,14 @@ def pdf_to_markdown_ocr(input_pdf, output_md, dpi=300,
                                    log_callback=log_callback)
                 engine_used = ocr_engine
 
-            # Применяем исправления из базы
             if corrections_conn is not None:
-                text, applied = apply_corrections(
-                    text, engine=engine_used,
-                    conn=corrections_conn, log_callback=log_callback
-                )
+                text, _ = apply_corrections(text, engine=engine_used,
+                                            conn=corrections_conn,
+                                            log_callback=log_callback)
 
             md_parts.append(f"## Страница {page_num + 1}\n\n{text.strip()}\n")
             if (page_num + 1) % 5 == 0:
-                log_callback(f"   [ИНФО] Обработано страниц: "
-                             f"{page_num + 1}/{len(doc)}")
+                log_callback(f"   [ИНФО] Страниц: {page_num + 1}/{len(doc)}")
         doc.close()
         Path(output_md).write_text("\n".join(md_parts), encoding='utf-8')
         log_callback(f"   ✅ Markdown (OCR) сохранён: {Path(output_md).name}")
@@ -1609,21 +1674,22 @@ def process_pdf_to_md(input_pdf, output_md, force_ocr=False,
                       dpi=300, lang=OCR_LANG_DEFAULT,
                       preprocess=True, ocr_engine='tesseract',
                       smart_ocr=False, corrections_conn=None,
+                      preprocess_tesseract=False,
                       log_callback=print):
     input_pdf = Path(input_pdf)
     if not is_valid_pdf_file(input_pdf):
         log_callback(f"[ОШИБКА] Некорректный PDF: {input_pdf}")
         return False
     if force_ocr:
-        return pdf_to_markdown_ocr(input_pdf, output_md, dpi=dpi,
-                                   lang=lang, preprocess=preprocess,
-                                   ocr_engine=ocr_engine,
-                                   smart_ocr=smart_ocr,
-                                   corrections_conn=corrections_conn,
-                                   log_callback=log_callback)
+        return pdf_to_markdown_ocr(
+            input_pdf, output_md, dpi=dpi, lang=lang,
+            preprocess=preprocess, ocr_engine=ocr_engine,
+            smart_ocr=smart_ocr, corrections_conn=corrections_conn,
+            preprocess_tesseract=preprocess_tesseract,
+            log_callback=log_callback)
     pdf_type = detect_pdf_type(input_pdf)
     if pdf_type == 'text':
-        log_callback("   [ИНФО] PDF определён как текстовый")
+        log_callback("   [ИНФО] PDF текстовый")
         if HAS_MARKITDOWN:
             if convert_to_markdown_markitdown(input_pdf, output_md,
                                               log_callback):
@@ -1631,29 +1697,32 @@ def process_pdf_to_md(input_pdf, output_md, force_ocr=False,
         if HAS_PYMUPDF4LLM:
             if pdf_to_markdown_pymupdf(input_pdf, output_md, log_callback):
                 return True
-        log_callback("   [ИНФО] Прямое извлечение не удалось, пробуем OCR...")
+        log_callback("   [ИНФО] Прямое извлечение не удалось → OCR")
     else:
-        log_callback("   [ИНФО] PDF определён как сканированный → OCR")
-    return pdf_to_markdown_ocr(input_pdf, output_md, dpi=dpi,
-                               lang=lang, preprocess=preprocess,
-                               ocr_engine=ocr_engine,
-                               smart_ocr=smart_ocr,
-                               corrections_conn=corrections_conn,
-                               log_callback=log_callback)
+        log_callback("   [ИНФО] PDF сканированный → OCR")
+    return pdf_to_markdown_ocr(
+        input_pdf, output_md, dpi=dpi, lang=lang,
+        preprocess=preprocess, ocr_engine=ocr_engine,
+        smart_ocr=smart_ocr, corrections_conn=corrections_conn,
+        preprocess_tesseract=preprocess_tesseract,
+        log_callback=log_callback)
 
 
 def process_file_to_md(input_file, output_md, force_ocr=False,
                        dpi=300, lang=OCR_LANG_DEFAULT,
                        preprocess=True, ocr_engine='tesseract',
                        smart_ocr=False, corrections_conn=None,
+                       preprocess_tesseract=False,
                        log_callback=print):
     input_file = Path(input_file)
     if input_file.suffix.lower() == '.pdf':
-        return process_pdf_to_md(input_file, output_md, force_ocr=force_ocr,
-                                 dpi=dpi, lang=lang, preprocess=preprocess,
-                                 ocr_engine=ocr_engine, smart_ocr=smart_ocr,
-                                 corrections_conn=corrections_conn,
-                                 log_callback=log_callback)
+        return process_pdf_to_md(
+            input_file, output_md, force_ocr=force_ocr,
+            dpi=dpi, lang=lang, preprocess=preprocess,
+            ocr_engine=ocr_engine, smart_ocr=smart_ocr,
+            corrections_conn=corrections_conn,
+            preprocess_tesseract=preprocess_tesseract,
+            log_callback=log_callback)
     if HAS_MARKITDOWN:
         ok = convert_to_markdown_markitdown(input_file, output_md,
                                             log_callback)
@@ -1667,7 +1736,7 @@ def process_file_to_md(input_file, output_md, force_ocr=False,
             except Exception:
                 pass
         return ok
-    log_callback(f"   ❌ MarkItDown не установлен: {input_file.name}")
+    log_callback(f"   ❌ markitdown не установлен: {input_file.name}")
     return False
 
 
@@ -1746,7 +1815,7 @@ def convert_word_to_pdf(input_file, output_pdf, retries=3, use_export=False):
 
 
 # ============================================================
-# Эффекты сканера и PDF-операции
+# PDF-операции (эффекты сканера, склейка, safe-режимы)
 # ============================================================
 def apply_scanner_artifacts(image_path, output_path, intensity, quality=50):
     if intensity <= 0:
@@ -1756,8 +1825,7 @@ def apply_scanner_artifacts(image_path, output_path, intensity, quality=50):
     img_np = np.array(img, dtype=np.uint8)
     h, w = img_np.shape
     if intensity > 0.1:
-        sigma = intensity * 1.2
-        img = img.filter(ImageFilter.GaussianBlur(radius=sigma))
+        img = img.filter(ImageFilter.GaussianBlur(radius=intensity * 1.2))
         img_np = np.array(img, dtype=np.float32)
     else:
         img_np = img_np.astype(np.float32)
@@ -1871,10 +1939,10 @@ def assemble_final_pdf(processed_images, output_path, dpi, quality=50,
             img = img.convert('RGB')
         jpeg_path = work_dir / f"{img_path.stem}.jpg"
         img.save(jpeg_path, 'JPEG', quality=quality, optimize=True)
-        width_px, height_px = img.size
-        width_pt = width_px * 72 / dpi
-        height_pt = height_px * 72 / dpi
-        page = doc.new_page(width=width_pt, height=height_pt)
+        w_px, h_px = img.size
+        w_pt = w_px * 72 / dpi
+        h_pt = h_px * 72 / dpi
+        page = doc.new_page(width=w_pt, height=h_pt)
         page.insert_image(page.rect, filename=str(jpeg_path))
     # sensitive-start
     doc.save(str(output_path), garbage=4, deflate=True, clean=True)
@@ -1912,7 +1980,7 @@ def flatten_pdf(input_pdf, output_pdf, dpi=200, quality=75,
         # sensitive-start
         dst_doc.save(str(output_pdf), garbage=4, deflate=True, clean=True)
         # sensitive-end
-        mode_text = "чёрно-белый" if grayscale else "цветной"
+        mode_text = "ч/б" if grayscale else "цветной"
         log(f"   [ИНФО] PDF сплющен: DPI={dpi}, качество={quality}, "
             f"режим={mode_text}")
     finally:
@@ -1933,7 +2001,7 @@ def replace_images_with_transparent(input_pdf, output_pdf, log=print):
             doc.save(str(output_pdf))
             return 0, 0
         if not hasattr(doc[0], "replace_image"):
-            raise RuntimeError("PyMuPDF слишком старая. Требуется >= 1.23.")
+            raise RuntimeError("PyMuPDF ≥ 1.23 обязателен")
         for page_index in range(len(doc)):
             page = doc[page_index]
             try:
@@ -1947,10 +2015,9 @@ def replace_images_with_transparent(input_pdf, output_pdf, log=print):
                     continue
                 try:
                     info = doc.extract_image(xref)
-                    width = info.get("width", 100)
-                    height = info.get("height", 100)
-                    transparent = Image.new("RGBA", (width, height),
-                                            (0, 0, 0, 0))
+                    w = info.get("width", 100)
+                    h = info.get("height", 100)
+                    transparent = Image.new("RGBA", (w, h), (0, 0, 0, 0))
                     # sensitive-start
                     tmp_dir = Path(tempfile.mkdtemp(
                         prefix=TRANSPARENT_IMG_PREFIX))
@@ -1966,7 +2033,7 @@ def replace_images_with_transparent(input_pdf, output_pdf, log=print):
         # sensitive-start
         doc.save(str(output_pdf), garbage=4, deflate=True, clean=True)
         # sensitive-end
-        log(f"   [ИНФО] Заменено изображений: {replaced}, ошибок: {failed}")
+        log(f"   [ИНФО] Заменено: {replaced}, ошибок: {failed}")
     finally:
         doc.close()
     return replaced, failed
@@ -1985,8 +2052,7 @@ def parse_rules(rules_str):
             continue
         cond, params = part.split(':', 1)
         cond = cond.strip().lower()
-        rot = 0.0
-        art = 0.0
+        rot, art = 0.0, 0.0
         for pair in params.split(','):
             pair = pair.strip()
             if '=' not in pair:
@@ -2036,13 +2102,13 @@ def read_filelist(filelist_path):
 
 
 # ============================================================
-# Обработка одного Word/PDF
+# Обработка Word/PDF файлов (для scan-режимов)
 # ============================================================
 def process_word_file(input_file, word_mode, dpi, rotation,
                       artifact_intensity, quality, grayscale, log_callback):
     input_file = Path(input_file)
     if not is_valid_word_file(input_file):
-        log_callback(f"[ОШИБКА] Некорректный Word/RTF файл: {input_file}")
+        log_callback(f"[ОШИБКА] Не Word/RTF: {input_file}")
         return False
     base_name = input_file.stem
     input_dir = input_file.parent
@@ -2054,10 +2120,10 @@ def process_word_file(input_file, word_mode, dpi, rotation,
                 output_file = input_dir / f"{base_name}_{counter}.pdf"
                 counter += 1
             convert_word_to_pdf(input_file, output_file, use_export=False)
-            log_callback(f"  ✅ Успешно (обычный PDF): {output_file.name}")
+            log_callback(f"  ✅ Успешно: {output_file.name}")
             return True
         except Exception as e:
-            log_callback(f"  ❌ Ошибка при сохранении PDF: {e}")
+            log_callback(f"  ❌ Ошибка: {e}")
             return False
     if word_mode == 'scan':
         work_dir = make_temp_dir(input_dir, TEMP_PREFIX_SCAN)
@@ -2082,12 +2148,10 @@ def process_word_file(input_file, word_mode, dpi, rotation,
                 output_file = input_dir / f"{base_name}_скан_{counter}.pdf"
                 counter += 1
             final_pdf.rename(output_file)
-            log_callback(f"  ✅ Успешно (скан): {output_file.name}")
+            log_callback(f"  ✅ Успешно: {output_file.name}")
             return True
         except Exception as e:
             log_callback(f"  ❌ Ошибка: {e}")
-            import traceback
-            traceback.print_exc()
             return False
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
@@ -2095,24 +2159,21 @@ def process_word_file(input_file, word_mode, dpi, rotation,
     try:
         native_pdf = work_dir / "native.pdf"
         final_pdf = work_dir / "final.pdf"
-        log_callback("   [ИНФО] Конвертация Word → PDF через Microsoft Word...")
+        log_callback("   [ИНФО] Word → PDF через COM...")
         convert_word_to_pdf(input_file, native_pdf, use_export=True)
         if word_mode == 'safe-flatten':
-            log_callback("   [ИНФО] Режим: сплющивание PDF")
             flatten_pdf(native_pdf, final_pdf, dpi=dpi, quality=quality,
                         grayscale=grayscale, log=log_callback)
             suffix = "_защищённый"
         elif word_mode == 'safe-transparent':
-            log_callback("   [ИНФО] Режим: замена изображений на прозрачную заглушку")
             replace_images_with_transparent(native_pdf, final_pdf,
                                             log=log_callback)
             suffix = "_бк"
         elif word_mode == 'safe-asis':
-            log_callback("   [ИНФО] Режим: оставить как есть")
             shutil.copy2(native_pdf, final_pdf)
             suffix = "_оригинал"
         else:
-            log_callback(f"  ❌ Неизвестный режим Word: {word_mode}")
+            log_callback(f"  ❌ Неизвестный режим: {word_mode}")
             return False
         output_file = input_dir / f"{base_name}{suffix}.pdf"
         counter = 1
@@ -2120,12 +2181,10 @@ def process_word_file(input_file, word_mode, dpi, rotation,
             output_file = input_dir / f"{base_name}{suffix}_{counter}.pdf"
             counter += 1
         shutil.move(str(final_pdf), str(output_file))
-        log_callback(f"  ✅ Успешно создан: {output_file.name}")
+        log_callback(f"  ✅ Успешно: {output_file.name}")
         return True
     except Exception as e:
         log_callback(f"  ❌ Ошибка: {e}")
-        import traceback
-        traceback.print_exc()
         return False
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -2135,7 +2194,7 @@ def process_pdf_file(input_pdf, dpi, rotation, artifact_intensity, quality,
                      log_callback):
     input_pdf = Path(input_pdf)
     if not is_valid_pdf_file(input_pdf):
-        log_callback(f"[ОШИБКА] Некорректный PDF-файл: {input_pdf}")
+        log_callback(f"[ОШИБКА] Не PDF: {input_pdf}")
         return False
     base_name = input_pdf.stem
     input_dir = input_pdf.parent
@@ -2159,18 +2218,14 @@ def process_pdf_file(input_pdf, dpi, rotation, artifact_intensity, quality,
         output_file = input_dir / f"{base_name}_скан_{diff_kb}KB.pdf"
         counter = 1
         while output_file.exists():
-            output_file = (input_dir /
-                           f"{base_name}_скан_{diff_kb}KB_{counter}.pdf")
+            output_file = input_dir / f"{base_name}_скан_{diff_kb}KB_{counter}.pdf"
             counter += 1
         final_pdf.rename(output_file)
-        log_callback(f"  ✅ Успешно: {output_file.name} "
-                     f"(исходный {orig_kb}KB → сжатый {new_kb}KB, "
-                     f"экономия {diff_kb}KB)")
+        log_callback(f"  ✅ {output_file.name} "
+                     f"({orig_kb}KB → {new_kb}KB, экономия {diff_kb}KB)")
         return True
     except Exception as e:
         log_callback(f"  ❌ Ошибка: {e}")
-        import traceback
-        traceback.print_exc()
         return False
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -2180,68 +2235,60 @@ def process_pdf_file(input_pdf, dpi, rotation, artifact_intensity, quality,
 # Меню
 # ============================================================
 def choose_word_mode_interactive():
-    print("\n📝 Выберите режим обработки Word/RTF:")
-    print("   1 - normal            — обычный PDF (текст копируется)")
-    print("   2 - scan              — эффекты сканера (защита) [по умолчанию]")
-    print("   3 - safe-flatten      — сплющить, полная защита")
-    print("   4 - safe-asis         — оставить как есть")
-    print("   5 - safe-transparent  — прозрачные заглушки + макс. сжатие")
+    print("\n📝 Режим Word/RTF:")
+    print("   1 - normal            — обычный PDF")
+    print("   2 - scan              — эффекты сканера [по умолчанию]")
+    print("   3 - safe-flatten      — сплющить")
+    print("   4 - safe-asis         — как есть")
+    print("   5 - safe-transparent  — прозрачные заглушки")
     choice = ask_choice("   Ваш выбор (1-5, Enter=2): ",
                         {'1', '2', '3', '4', '5'}, '2')
-    mapping = {'1': 'normal', '2': 'scan', '3': 'safe-flatten',
-               '4': 'safe-asis', '5': 'safe-transparent'}
-    return mapping[choice]
+    return {'1': 'normal', '2': 'scan', '3': 'safe-flatten',
+            '4': 'safe-asis', '5': 'safe-transparent'}[choice]
 
 
 def choose_pdf_action_interactive(pdf_count):
-    print(f"\n📕 PDF-файлов: {pdf_count}. Что с ними делать?")
+    print(f"\n📕 PDF-файлов: {pdf_count}. Что делать?")
     print("   1 - scan            — сжать + эффекты сканера")
-    print("   2 - md              — конвертировать в Markdown (авто)")
-    print("   3 - md_ocr          — конвертировать в Markdown через OCR")
-    print("   4 - skip            — пропустить PDF")
+    print("   2 - md              — Markdown (авто)")
+    print("   3 - md_ocr          — Markdown через OCR")
+    print("   4 - skip            — пропустить")
     if not HAS_MARKITDOWN and not HAS_PYMUPDF4LLM:
-        print("   ⚠️  Ни markitdown, ни pymupdf4llm не установлены")
-    if not HAS_PYTESSERACT and not HAS_EASYOCR and not HAS_RAPIDOCR:
-        print("   ⚠️  Ни один OCR-движок не установлен")
+        print("   ⚠️  Нет markitdown/pymupdf4llm")
+    if not (HAS_PYTESSERACT or HAS_EASYOCR or HAS_RAPIDOCR):
+        print("   ⚠️  Нет OCR-движков")
     choice = ask_choice("   Ваш выбор (1-4, Enter=1): ",
                         {'1', '2', '3', '4'}, '1')
-    mapping = {'1': 'scan', '2': 'md', '3': 'md_ocr', '4': 'skip'}
-    return mapping[choice]
+    return {'1': 'scan', '2': 'md', '3': 'md_ocr', '4': 'skip'}[choice]
 
 
 def choose_ocr_engine_interactive():
     while True:
-        print("\n🔍 Выберите OCR-движок:")
-        print("   1 - Tesseract  — быстрый, лёгкий, хорош для чистых сканов")
-        print("   2 - EasyOCR    — нейросетевой, лучше для сложных/шумных изображений")
-        print("   3 - RapidOCR   — те же модели, что PaddleOCR, но через ONNX Runtime")
+        print("\n🔍 OCR-движок:")
+        print("   1 - Tesseract  — быстрый, для чистых сканов [рекомендуется]")
+        print("   2 - EasyOCR    — нейросетевой, для сложных/шумных")
+        print("   3 - RapidOCR   — модели PaddleOCR через ONNX Runtime")
         if not HAS_PYTESSERACT:
-            print("   ⚠️  Tesseract не установлен.")
+            print("   ⚠️  Tesseract не установлен")
         if not HAS_EASYOCR:
-            print("   ⚠️  EasyOCR не установлен. pip install easyocr")
+            print("   ⚠️  EasyOCR не установлен")
         if not HAS_RAPIDOCR:
-            print("   ⚠️  RapidOCR не установлен. pip install rapidocr onnxruntime")
+            print("   ⚠️  RapidOCR не установлен")
 
-        if HAS_PYTESSERACT:
-            default = '1'
-        elif HAS_EASYOCR:
-            default = '2'
-        elif HAS_RAPIDOCR:
-            default = '3'
-        else:
-            default = '1'
-
+        default = ('1' if HAS_PYTESSERACT else
+                   '2' if HAS_EASYOCR else
+                   '3' if HAS_RAPIDOCR else '1')
         choice = ask_choice(f"   Ваш выбор (1-3, Enter={default}): ",
                             {'1', '2', '3'}, default)
-        mapping = {'1': 'tesseract', '2': 'easyocr', '3': 'rapidocr'}
-        selected = mapping[choice]
+        selected = {'1': 'tesseract', '2': 'easyocr',
+                    '3': 'rapidocr'}[choice]
         actual = resolve_actual_engine(selected)
         if actual is None:
-            print(f"   ❌ Движок '{selected}' недоступен.")
+            print(f"   ❌ '{selected}' недоступен.")
             continue
         if actual != selected:
-            print(f"   ⚠️  '{selected}' не установлен → '{actual}'.")
-            if not ask_yes_no("   Продолжить? (д/н, Enter=д): ", default=True):
+            print(f"   ⚠️  '{selected}' не установлен → '{actual}'")
+            if not ask_yes_no("   Продолжить? (д/н, Enter=д): "):
                 continue
         return selected
 
@@ -2249,54 +2296,66 @@ def choose_ocr_engine_interactive():
 def choose_md_postprocessing_interactive():
     print("\n✨ Постобработка Markdown:")
     print("   1 - Regex-очистка + база исправлений [по умолчанию]")
-    print("   2 - Без постобработки (сырой OCR)")
+    print("   2 - Без постобработки")
     choice = ask_choice("   Ваш выбор (1-2, Enter=1): ",
                         {'1', '2'}, '1')
     return choice == '1'
 
 
 def ask_use_cache_interactive():
-    print("\n💾 Использование кэша:")
-    print("   1 - Да, взять готовый результат, если он есть [по умолчанию]")
-    print("   2 - Нет, обработать заново (игнорировать кэш)")
+    print("\n💾 Кэш:")
+    print("   1 - Да, использовать кэш [по умолчанию]")
+    print("   2 - Нет, обработать заново")
     choice = ask_choice("   Ваш выбор (1-2, Enter=1): ",
                         {'1', '2'}, '1')
     return choice == '1'
 
 
 def ask_smart_ocr_interactive():
-    print("\n🧠 Умный OCR с автоматическим fallback:")
-    print("   1 - Да, если движок дал плохой результат — пробовать другие [рекомендуется]")
-    print("   2 - Нет, использовать только выбранный движок")
+    print("\n🧠 Умный OCR с fallback:")
+    print("   1 - Да, если движок плохо — пробовать другие [рекомендуется]")
+    print("   2 - Нет, только выбранный")
     choice = ask_choice("   Ваш выбор (1-2, Enter=1): ",
                         {'1', '2'}, '1')
     return choice == '1'
 
 
 def ask_learn_interactive():
-    print("\n📚 Режим обучения (Уровень 1+2):")
-    print("   1 - Да, после OCR открыть файл и сохранить правки в базу [рекомендуется]")
+    print("\n📚 Режим обучения:")
+    print("   1 - Да, после OCR открыть файл и сохранить правки [рекомендуется]")
     print("   2 - Нет, только применить существующие исправления")
     choice = ask_choice("   Ваш выбор (1-2, Enter=1): ",
                         {'1', '2'}, '1')
     return choice == '1'
 
 
+def ask_source_mode_interactive():
+    print("\n📖 Источник для автообучения:")
+    print("   1 - Да, если рядом с PDF есть оригинал (.docx/.doc/.rtf)")
+    print("       — сравнить и извлечь ВСЕ ошибки автоматически [рекомендуется]")
+    print("   2 - Нет, только интерактивное обучение")
+    choice = ask_choice("   Ваш выбор (1-2, Enter=1): ",
+                        {'1', '2'}, '1')
+    return choice == '1'
+
+
 # ============================================================
-# МНОГОПОТОЧНАЯ ОБРАБОТКА
+# Многопоточная обработка
 # ============================================================
 def process_single_task(task, dpi, quality, grayscale, ocr_engine,
                         clean_regex, cache_conn=None, use_cache=True,
                         no_preprocess=False, rules=None,
                         ocr_lang='rus+eng', smart_ocr=False,
                         corrections_conn=None, learn_mode=False,
+                        preprocess_tesseract=False, auto_source=True,
                         log_callback=print):
     pythoncom.CoInitialize()
     try:
         return _process_single_task_impl(
             task, dpi, quality, grayscale, ocr_engine,
             clean_regex, cache_conn, use_cache, no_preprocess, rules,
-            ocr_lang, smart_ocr, corrections_conn, learn_mode, log_callback
+            ocr_lang, smart_ocr, corrections_conn, learn_mode,
+            preprocess_tesseract, auto_source, log_callback
         )
     finally:
         try:
@@ -2310,16 +2369,16 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
                                no_preprocess=False, rules=None,
                                ocr_lang='rus+eng', smart_ocr=False,
                                corrections_conn=None, learn_mode=False,
+                               preprocess_tesseract=False, auto_source=True,
                                log_callback=print):
     ttype, wm, f, rot, art = task
     try:
         actual_engine = resolve_actual_engine(ocr_engine)
         if actual_engine is None:
-            log_callback(f"   ❌ Нет доступных OCR-движков для {f.name}")
+            log_callback(f"   ❌ Нет OCR для {f.name}")
             return (False, ttype, f.name, "нет OCR")
-
         if actual_engine != ocr_engine:
-            log_callback(f"   ⚠️  {ocr_engine} недоступен — использую {actual_engine}")
+            log_callback(f"   ⚠️  {ocr_engine} → {actual_engine}")
 
         params_hash = get_params_hash(
             dpi=dpi, quality=quality, grayscale=grayscale,
@@ -2331,36 +2390,30 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
         if use_cache and cache_conn:
             try:
                 file_hash = get_file_hash(f)
-                cached_output, cached_at = check_cache(
+                cached_output, _ = check_cache(
                     cache_conn, file_hash, params_hash, ttype, wm,
-                    actual_engine
-                )
+                    actual_engine)
                 if cached_output:
-                    log_callback(f"   ⏩ [КЭШ] {f.name} — уже обработан "
-                                 f"(движок={actual_engine}, lang={ocr_lang}, "
-                                 f"params={params_hash})")
+                    log_callback(f"   ⏩ [КЭШ] {f.name} (движок={actual_engine})")
                     return (True, ttype, f.name, "из кэша")
             except Exception as e:
-                log_callback(f"   ⚠️  Ошибка проверки кэша: {e}")
+                log_callback(f"   ⚠️  Кэш: {e}")
 
         output_path = None
-        ocr_text_before_corrections = None
+        ocr_text_for_learning = None
 
         if ttype == 'word_pdf':
             with _WORD_LOCK:
                 ok = process_word_file(f, wm, dpi, rot, art, quality,
                                        grayscale, log_callback)
             if ok:
-                if wm == 'scan':
-                    output_path = f.parent / f"{f.stem}_скан.pdf"
-                elif wm == 'safe-flatten':
-                    output_path = f.parent / f"{f.stem}_защищённый.pdf"
-                elif wm == 'safe-transparent':
-                    output_path = f.parent / f"{f.stem}_бк.pdf"
-                elif wm == 'safe-asis':
-                    output_path = f.parent / f"{f.stem}_оригинал.pdf"
-                else:
-                    output_path = f.parent / f"{f.stem}.pdf"
+                suffix_map = {
+                    'scan': '_скан.pdf',
+                    'safe-flatten': '_защищённый.pdf',
+                    'safe-transparent': '_бк.pdf',
+                    'safe-asis': '_оригинал.pdf',
+                }
+                output_path = f.parent / f"{f.stem}{suffix_map.get(wm, '.pdf')}"
 
         elif ttype == 'pdf_scan':
             ok = process_pdf_file(f, dpi, rot, art, quality, log_callback)
@@ -2376,23 +2429,21 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
             while output_md.exists():
                 output_md = f.parent / f"{f.stem}_{counter}.md"
                 counter += 1
-            ok = process_pdf_to_md(f, output_md, force_ocr=wm,
-                                   dpi=300, lang=ocr_lang,
-                                   preprocess=not no_preprocess,
-                                   ocr_engine=actual_engine,
-                                   smart_ocr=smart_ocr,
-                                   corrections_conn=corrections_conn,
-                                   log_callback=log_callback)
+            ok = process_pdf_to_md(
+                f, output_md, force_ocr=wm, dpi=300, lang=ocr_lang,
+                preprocess=not no_preprocess, ocr_engine=actual_engine,
+                smart_ocr=smart_ocr, corrections_conn=corrections_conn,
+                preprocess_tesseract=preprocess_tesseract,
+                log_callback=log_callback)
             if ok:
                 try:
                     text = output_md.read_text(encoding='utf-8')
                     if clean_regex:
                         text = smart_clean_markdown(text, log_callback)
                     output_md.write_text(text, encoding='utf-8')
-                    if learn_mode:
-                        ocr_text_before_corrections = text
+                    ocr_text_for_learning = text
                 except Exception as e:
-                    log_callback(f"   ⚠️  Ошибка постобработки: {e}")
+                    log_callback(f"   ⚠️  Постобработка: {e}")
             output_path = output_md
 
         elif ttype == 'file_md':
@@ -2401,25 +2452,22 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
             while output_md.exists():
                 output_md = f.parent / f"{f.stem}_{counter}.md"
                 counter += 1
-            ok = process_file_to_md(f, output_md, force_ocr=False,
-                                    dpi=300, lang=ocr_lang,
-                                    preprocess=not no_preprocess,
-                                    ocr_engine=actual_engine,
-                                    smart_ocr=smart_ocr,
-                                    corrections_conn=corrections_conn,
-                                    log_callback=log_callback)
+            ok = process_file_to_md(
+                f, output_md, force_ocr=False, dpi=300, lang=ocr_lang,
+                preprocess=not no_preprocess, ocr_engine=actual_engine,
+                smart_ocr=smart_ocr, corrections_conn=corrections_conn,
+                preprocess_tesseract=preprocess_tesseract,
+                log_callback=log_callback)
             if ok:
                 try:
                     text = output_md.read_text(encoding='utf-8')
                     if clean_regex:
                         text = smart_clean_markdown(text, log_callback)
                     output_md.write_text(text, encoding='utf-8')
-                    if learn_mode:
-                        ocr_text_before_corrections = text
+                    ocr_text_for_learning = text
                 except Exception as e:
-                    log_callback(f"   ⚠️  Ошибка постобработки: {e}")
+                    log_callback(f"   ⚠️  Постобработка: {e}")
             output_path = output_md
-
         else:
             return (False, ttype, f.name, f"неизвестный тип: {ttype}")
 
@@ -2430,18 +2478,34 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
                               f.stat().st_size, ttype, wm, actual_engine,
                               output_path)
             except Exception as e:
-                log_callback(f"   ⚠️  Ошибка сохранения кэша: {e}")
+                log_callback(f"   ⚠️  Кэш save: {e}")
 
-        # Интерактивное обучение — только если это был OCR
-        if (ok and learn_mode and ocr_text_before_corrections is not None
+        # Автообучение из исходника (только для OCR-задач)
+        if (ok and auto_source and ocr_text_for_learning is not None
+                and ttype == 'pdf_md'):
+            try:
+                source = find_source_file(f)
+                if source:
+                    auto_learn_from_source(
+                        ocr_text_for_learning, source,
+                        engine=actual_engine,
+                        conn=corrections_conn,
+                        log_callback=log_callback)
+                else:
+                    log_callback(f"   ℹ️  Рядом с {f.name} нет оригинала "
+                                 f"(.docx/.doc/.rtf) — автообучение пропущено")
+            except Exception as e:
+                log_callback(f"   ⚠️  Автообучение: {e}")
+
+        # Интерактивное обучение
+        if (ok and learn_mode and ocr_text_for_learning is not None
                 and output_path is not None):
             try:
                 interactive_edit_and_learn(
                     output_path, engine=actual_engine,
-                    conn=corrections_conn, log_callback=log_callback
-                )
+                    conn=corrections_conn, log_callback=log_callback)
             except Exception as e:
-                log_callback(f"   ⚠️  Ошибка режима обучения: {e}")
+                log_callback(f"   ⚠️  Интерактивное обучение: {e}")
 
         return (ok, ttype, f.name, "успешно" if ok else "ошибка")
 
@@ -2454,16 +2518,15 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
 # ============================================================
 def main():
     parser = argparse.ArgumentParser(
-        description=f'Единый конвертер документов (v{VERSION})'
-    )
-    parser.add_argument('--filelist', help='Путь к файлу со списком путей')
-    parser.add_argument('files', nargs='*', help='Файлы или папки для обработки')
+        description=f'Единый конвертер документов (v{VERSION})')
+    parser.add_argument('--filelist')
+    parser.add_argument('files', nargs='*')
     parser.add_argument('--mode', choices=['word', 'pdf', 'md'], default=None)
     parser.add_argument('--word-mode',
                         choices=['normal', 'scan', 'safe-flatten',
                                  'safe-asis', 'safe-transparent'],
                         default=None)
-    parser.add_argument('--rules', help='Правила для групп файлов')
+    parser.add_argument('--rules')
     parser.add_argument('--dpi', type=int, default=None)
     parser.add_argument('--quality', type=int, default=None)
     parser.add_argument('--grayscale', action='store_true')
@@ -2472,6 +2535,9 @@ def main():
                         choices=['tesseract', 'easyocr', 'rapidocr'],
                         default='tesseract')
     parser.add_argument('--no-preprocess', action='store_true')
+    parser.add_argument('--preprocess-tesseract', action='store_true',
+                        help='Включить препроцессинг и для Tesseract '
+                             '(по умолчанию отключён)')
     parser.add_argument('--clean-md', action='store_true')
     parser.add_argument('--no-clean-md', action='store_true')
     parser.add_argument('--auto', action='store_true')
@@ -2480,24 +2546,23 @@ def main():
     parser.add_argument('--clear-cache', action='store_true')
     parser.add_argument('--smart-ocr', action='store_true')
     parser.add_argument('--no-smart-ocr', action='store_true')
-    # Новые аргументы v3.3.0
     parser.add_argument('--learn', action='store_true',
-                        help='Интерактивный режим обучения после OCR')
-    parser.add_argument('--no-learn', action='store_true',
-                        help='Отключить режим обучения')
-    parser.add_argument('--show-corrections', action='store_true',
-                        help='Показать базу исправлений и выйти')
-    parser.add_argument('--clear-corrections', action='store_true',
-                        help='Очистить базу исправлений и выйти')
-    parser.add_argument('--export-corrections', type=str, default=None,
-                        help='Экспортировать базу исправлений в файл')
+                        help='Интерактивное обучение после OCR')
+    parser.add_argument('--no-learn', action='store_true')
+    parser.add_argument('--source-file', type=str, default=None,
+                        help='Путь к исходнику (.docx/.doc/.rtf) для '
+                             'автообучения')
+    parser.add_argument('--auto-source', action='store_true',
+                        help='Автопоиск исходников рядом с PDF')
+    parser.add_argument('--no-auto-source', action='store_true')
+    parser.add_argument('--show-corrections', action='store_true')
+    parser.add_argument('--clear-corrections', action='store_true')
+    parser.add_argument('--export-corrections', type=str, default=None)
     args = parser.parse_args()
 
     if args.clear_cache:
-        if clear_cache():
-            print(f"✅ Кэш очищен: {CACHE_DB_NAME}")
-        else:
-            print(f"⚠️  Не удалось удалить {CACHE_DB_NAME}")
+        print(f"✅ Кэш очищен: {CACHE_DB_NAME}"
+              if clear_cache() else f"⚠️  Не удалось удалить {CACHE_DB_NAME}")
         sys.exit(0)
 
     if args.show_corrections:
@@ -2515,10 +2580,9 @@ def main():
                 f.write("# error_text\tcorrect_text\tengine\tfrequency\n")
                 for err, corr, eng, freq in corrections:
                     f.write(f"{err}\t{corr}\t{eng or ''}\t{freq}\n")
-            print(f"✅ Экспортировано {len(corrections)} записей в "
-                  f"{args.export_corrections}")
+            print(f"✅ Экспортировано {len(corrections)} записей")
         except Exception as e:
-            print(f"❌ Ошибка экспорта: {e}")
+            print(f"❌ Ошибка: {e}")
         sys.exit(0)
 
     print("\n" + "=" * 60)
@@ -2527,8 +2591,7 @@ def main():
 
     paths = []
     if args.filelist:
-        lines = read_filelist(args.filelist)
-        for line in lines:
+        for line in read_filelist(args.filelist):
             line = line.strip().strip('"').strip("'")
             if line:
                 paths.append(line)
@@ -2536,20 +2599,16 @@ def main():
         paths.append(arg)
 
     if not paths:
-        folder_input = input("\n📂 Введите путь к папке или файлу "
-                             "(Enter для текущей папки): ").strip()
+        folder_input = input("\n📂 Введите путь (Enter — текущая папка): ").strip()
         folder_input = folder_input.strip('"').strip("'")
-        if not folder_input:
-            folder_input = "."
-        paths = [folder_input]
+        paths = [folder_input if folder_input else "."]
 
     scan_result = scan_paths(paths)
     total_files = sum(len(scan_result[k]) for k in scan_result)
-
     if total_files == 0:
-        print("\n❌ В указанных путях не найдено поддерживаемых файлов.")
+        print("\n❌ Нет поддерживаемых файлов.")
         if not args.auto:
-            input("\nНажмите Enter для выхода...")
+            input("\nEnter для выхода...")
         sys.exit(1)
 
     print_scan_report(scan_result)
@@ -2567,25 +2626,23 @@ def main():
 
     if args.mode == 'word':
         if not word_files:
-            print("\n❌ Запрошен режим Word, но Word/RTF файлов не найдено.")
+            print("\n❌ Word/RTF не найдено.")
             if not args.auto:
-                input("\nНажмите Enter для выхода...")
+                input("\nEnter...")
             sys.exit(1)
         do_word_pdf = True
     elif args.mode == 'pdf':
         if not pdf_files:
-            print("\n❌ Запрошен режим PDF, но PDF файлов не найдено.")
+            print("\n❌ PDF не найдено.")
             if not args.auto:
-                input("\nНажмите Enter для выхода...")
+                input("\nEnter...")
             sys.exit(1)
         do_pdf_scan = True
     elif args.mode == 'md':
-        all_md = word_files + pdf_files + other_md_files
-        if not all_md:
-            print("\n❌ Запрошен режим Markdown, но конвертируемых "
-                  "файлов не найдено.")
+        if not (word_files + pdf_files + other_md_files):
+            print("\n❌ Нет конвертируемых файлов.")
             if not args.auto:
-                input("\nНажмите Enter для выхода...")
+                input("\nEnter...")
             sys.exit(1)
         do_md = True
     else:
@@ -2610,29 +2667,24 @@ def main():
             all_md_count = len(word_files) + len(pdf_files) + len(other_md_files)
             if all_md_count > 0:
                 options.append(('md',
-                                f"Конвертировать в Markdown "
-                                f"({all_md_count} файлов)"))
-
+                                f"Конвертировать в Markdown ({all_md_count} файлов)"))
             if not options:
-                print("   (нет доступных действий)")
+                print("   (нет действий)")
                 if not args.auto:
-                    input("\nНажмите Enter для выхода...")
+                    input("\nEnter...")
                 sys.exit(1)
-
             print("\n📌 Что вы хотите сделать?")
-            for i, (key, desc) in enumerate(options, 1):
+            for i, (_, desc) in enumerate(options, 1):
                 print(f"   {i} - {desc}")
-
             if len(options) == 1:
                 chosen = options[0][0]
-                print(f"   → Выбрано: {chosen}")
+                print(f"   → {chosen}")
             else:
                 valid = set(str(i) for i in range(1, len(options) + 1))
                 choice = ask_choice(
                     f"   Ваш выбор (1-{len(options)}, Enter=1): ",
                     valid, '1')
                 chosen = options[int(choice) - 1][0]
-
             if chosen == 'word':
                 do_word_pdf = True
             elif chosen == 'pdf':
@@ -2654,27 +2706,20 @@ def main():
 
     if do_word_pdf:
         word_pdf_selected = (list(word_files) if args.auto
-                             else ask_file_selection(
-                                 word_files,
-                                 "Word/RTF → PDF: выбор файлов"))
+                             else ask_file_selection(word_files, "Word/RTF → PDF"))
     if do_pdf_scan:
         pdf_scan_selected = (list(pdf_files) if args.auto
-                             else ask_file_selection(
-                                 pdf_files,
-                                 "PDF → PDF (эффекты): выбор файлов"))
+                             else ask_file_selection(pdf_files, "PDF → PDF"))
     if do_md:
         if args.auto:
             md_selected = word_files + pdf_files + other_md_files
         else:
             all_md_list = pdf_files + word_files + other_md_files
             if all_md_list:
-                md_selected = ask_file_selection(
-                    all_md_list, "Markdown: выбор файлов")
+                md_selected = ask_file_selection(all_md_list, "Markdown")
 
     if do_word_pdf and word_pdf_selected and word_mode is None:
         word_mode = 'scan' if args.auto else choose_word_mode_interactive()
-    if do_word_pdf and word_pdf_selected:
-        print(f"\n📌 Word-режим: {word_mode}")
 
     if do_word_pdf and word_mode == 'safe-flatten':
         default_dpi, default_quality = 200, 75
@@ -2692,77 +2737,42 @@ def main():
     quality = args.quality if args.quality is not None else default_quality
     quality = max(0, min(100, quality))
     grayscale = args.grayscale
-
     rotation = 0.0
     default_artifact = 0.0
     rules = [('all', 0.0, 0.0)]
 
-    if args.auto:
-        print("\n--- Автоматические параметры (auto) ---")
+    if not args.auto:
         if needs_dpi:
-            print(f"  DPI: {dpi}")
-            print(f"  Качество JPEG: {quality}")
+            dpi = (dpi if args.dpi is not None
+                   else ask_int(f"DPI (10-1200, Enter={default_dpi}): ",
+                                default_dpi, 10, 1200))
+            quality = (quality if args.quality is not None
+                       else ask_int(f"Качество JPEG (0-100, "
+                                    f"Enter={default_quality}): ",
+                                    default_quality, 0, 100))
         if needs_rules:
-            print(f"  Поворот: 0, артефакты: 0")
-        if needs_grayscale:
-            print(f"  Цветность: {'Ч/Б' if grayscale else 'Цветной'}")
-        print(f"  Потоков: {args.threads}")
-        print(f"  Кэш: {'выкл' if args.no_cache else 'вкл'}")
-        print("----------------------------------------\n")
-    else:
-        if needs_dpi:
-            if args.dpi is not None:
-                print(f"\nℹ️  DPI задан аргументом: {dpi}")
-            else:
-                dpi = ask_int(f"Введите DPI (10-1200, Enter={default_dpi}): ",
-                              default_dpi, min_val=10, max_val=1200)
-            if args.quality is not None:
-                print(f"ℹ️  Качество задано аргументом: {quality}")
-            else:
-                quality = ask_int(
-                    f"Введите качество JPEG (0-100, Enter={default_quality}): ",
-                    default_quality, min_val=0, max_val=100)
-            print("ℹ️  Формат изображений: JPEG")
-
-        if needs_rules:
-            rotation = ask_float("Введите угол поворота (Enter=0): ",
-                                 0.0, min_val=-360.0, max_val=360.0)
-            art_input = ask_int("Уровень артефактов (0-100, Enter=0): ",
-                                0, min_val=0, max_val=100)
+            rotation = ask_float("Угол поворота (Enter=0): ",
+                                 0.0, -360.0, 360.0)
+            art_input = ask_int("Артефакты 0-100 (Enter=0): ",
+                                0, 0, 100)
             default_artifact = art_input / 100.0
-            print("\nВведите правила для групп (Enter — единые параметры)")
-            print("Пример: '1-10:rot=0.36,art=50; even:rot=0.2,art=10; "
-                  "single:5:rot=0.5,art=30'")
-            print("Условия: all, even, odd, range:X-Y, single:N")
+            print("\nПравила групп (Enter — единые):")
             rules_str = input("Ваш выбор: ").strip()
-            if rules_str:
-                try:
-                    rules = parse_rules(rules_str)
-                except Exception as e:
-                    print(f"⚠️  Ошибка в правилах: {e}. Единые параметры.")
-                    rules = [('all', rotation, default_artifact)]
-            else:
-                rules = [('all', rotation, default_artifact)]
-            print("\n--- Применяемые правила ---")
-            for idx_rule, (cond, rot, art) in enumerate(rules):
-                print(f"  {idx_rule+1}. {cond}: поворот={rot}, "
-                      f"артефакты={art*100:.0f}%")
-            print("----------------------------\n")
-
-        if needs_grayscale:
-            if args.grayscale:
-                grayscale = True
-                print("ℹ️  Ч/Б режим задан --grayscale")
-            else:
-                color_choice = ask_choice(
-                    "Цветной или чёрно-белый? (1-цветной, 2-ч/б, Enter=1): ",
-                    {'1', '2'}, '1')
-                grayscale = (color_choice == '2')
+            rules = ([('all', rotation, default_artifact)] if not rules_str
+                     else parse_rules(rules_str) or
+                          [('all', rotation, default_artifact)])
+        if needs_grayscale and not args.grayscale:
+            gc = ask_choice("Цветной или Ч/Б? (1-цв, 2-ч/б, Enter=1): ",
+                            {'1', '2'}, '1')
+            grayscale = (gc == '2')
 
     clean_regex = True
     ocr_engine = args.ocr_engine
     smart_ocr = args.smart_ocr
-    learn_mode = False
+    learn_mode = args.learn
+    auto_source = args.auto_source
+    if args.no_auto_source:
+        auto_source = False
 
     if do_md:
         if args.no_clean_md:
@@ -2775,40 +2785,34 @@ def main():
         has_pdf_in_md = any(f.suffix.lower() == '.pdf' for f in md_selected)
         if has_pdf_in_md and not args.auto:
             ocr_engine = choose_ocr_engine_interactive()
-
             if not args.no_smart_ocr and not args.smart_ocr:
                 smart_ocr = ask_smart_ocr_interactive()
-
             if not args.no_cache:
                 if not ask_use_cache_interactive():
                     args.no_cache = True
-                    print("   ℹ️  Кэш отключён для этого запуска.")
-
+                    print("   ℹ️  Кэш отключён")
             if not args.no_learn and not args.learn:
                 learn_mode = ask_learn_interactive()
-            elif args.learn:
-                learn_mode = True
+            if not args.no_auto_source and not args.auto_source:
+                auto_source = ask_source_mode_interactive()
 
     tasks = []
     global_idx = 0
-
     if do_word_pdf and word_pdf_selected:
         for f in word_pdf_selected:
             if word_mode == 'scan':
-                rot, art = get_params_for_file(f, global_idx, rules,
-                                                len(word_pdf_selected))
+                rot, art = get_params_for_file(
+                    f, global_idx, rules, len(word_pdf_selected))
             else:
                 rot, art = 0.0, 0.0
             tasks.append(('word_pdf', word_mode, f, rot, art))
             global_idx += 1
-
     if do_pdf_scan and pdf_scan_selected:
         for f in pdf_scan_selected:
-            rot, art = get_params_for_file(f, global_idx, rules,
-                                            len(pdf_scan_selected))
+            rot, art = get_params_for_file(
+                f, global_idx, rules, len(pdf_scan_selected))
             tasks.append(('pdf_scan', None, f, rot, art))
             global_idx += 1
-
     if do_md and md_selected:
         for f in md_selected:
             if f.suffix.lower() == '.pdf':
@@ -2818,41 +2822,25 @@ def main():
             global_idx += 1
 
     if not tasks:
-        print("\n⚠️  Нет задач для выполнения.")
+        print("\n⚠️  Нет задач.")
         if not args.auto:
-            input("\nНажмите Enter для выхода...")
+            input("\nEnter...")
         sys.exit(0)
 
-    print(f"📋 Всего задач: {len(tasks)}")
+    print(f"\n📋 Всего задач: {len(tasks)}")
     if do_md:
-        print(f"   Постобработка: regex={'вкл' if clean_regex else 'выкл'}")
-        if pdf_md_ocr:
-            actual = resolve_actual_engine(ocr_engine) or ocr_engine
-            print(f"   OCR-движок: {actual}")
-            print(f"   Умный OCR: {'вкл' if smart_ocr else 'выкл'}")
-        print(f"   Обучение: {'вкл' if learn_mode else 'выкл'}")
+        print(f"   Постобработка: {'вкл' if clean_regex else 'выкл'}")
+        print(f"   OCR: {resolve_actual_engine(ocr_engine) or ocr_engine}")
+        print(f"   Smart OCR: {'вкл' if smart_ocr else 'выкл'}")
+        print(f"   Интерактивное обучение: {'вкл' if learn_mode else 'выкл'}")
+        print(f"   Автообучение из исходников: {'вкл' if auto_source else 'выкл'}")
+        print(f"   Препроцессинг для Tesseract: "
+              f"{'вкл' if args.preprocess_tesseract else 'выкл (по умолчанию)'}")
     print(f"   Потоков: {args.threads}")
     print(f"   Кэш: {'выкл' if args.no_cache else 'вкл'}")
-    print()
-    for i, (ttype, wm, f, rot, art) in enumerate(tasks):
-        if ttype == 'word_pdf':
-            info = f"Word/{wm} → PDF"
-        elif ttype == 'pdf_scan':
-            info = "PDF/scan → PDF"
-        elif ttype == 'pdf_md':
-            info = f"PDF → Markdown (OCR: {ocr_engine})"
-        elif ttype == 'file_md':
-            info = f"{f.suffix[1:].upper()} → Markdown"
-        else:
-            info = ttype
-        print(f"{i+1}. [{info}] {f.name}")
-    print()
 
-    if args.auto:
-        print("▶️  Автоматический запуск (без подтверждения)")
-    else:
-        if not ask_yes_no("▶️  Начать обработку? (д/н, Enter=д): ",
-                          default=True):
+    if not args.auto:
+        if not ask_yes_no("\n▶️  Начать? (д/н, Enter=д): ", True):
             print("❌ Отменено.")
             sys.exit(0)
 
@@ -2863,7 +2851,7 @@ def main():
             cache_conn = init_cache_db()
             print(f"💾 Кэш: {CACHE_DB_NAME}")
         except Exception as e:
-            print(f"⚠️  Не удалось инициализировать кэш: {e}")
+            print(f"⚠️  Кэш: {e}")
             use_cache = False
     else:
         print("💾 Кэш отключён")
@@ -2871,18 +2859,15 @@ def main():
     corrections_conn = None
     try:
         corrections_conn = init_corrections_db()
-        corrections_count = len(load_corrections(conn=corrections_conn))
-        print(f"📚 База исправлений: {CORRECTIONS_DB_NAME} "
-              f"({corrections_count} записей)")
+        cnt = len(load_corrections(conn=corrections_conn))
+        print(f"📚 База исправлений: {CORRECTIONS_DB_NAME} ({cnt} записей)")
     except Exception as e:
-        print(f"⚠️  Не удалось инициализировать базу исправлений: {e}")
+        print(f"⚠️  База исправлений: {e}")
 
-    # Если learn_mode и несколько задач — включаем последовательный режим
+    # В режиме обучения — последовательно
+    effective_threads = 1 if (learn_mode and len(tasks) > 1) else args.threads
     if learn_mode and len(tasks) > 1:
-        effective_threads = 1
-        print("ℹ️  Режим обучения: потоки=1 для последовательной обработки")
-    else:
-        effective_threads = args.threads
+        print("ℹ️  Режим обучения: потоки=1 (последовательно)")
 
     print(f"\n🔄 Обработка {len(tasks)} документов в "
           f"{effective_threads} потоков...\n")
@@ -2890,22 +2875,21 @@ def main():
     cache_hits = 0
 
     task_args = [
-        (task, dpi, quality, grayscale, ocr_engine,
-         clean_regex, cache_conn, use_cache, args.no_preprocess,
-         rules, args.ocr_lang, smart_ocr,
-         corrections_conn, learn_mode, print)
+        (task, dpi, quality, grayscale, ocr_engine, clean_regex,
+         cache_conn, use_cache, args.no_preprocess, rules,
+         args.ocr_lang, smart_ocr, corrections_conn, learn_mode,
+         args.preprocess_tesseract, auto_source, print)
         for task in tasks
     ]
 
     with ThreadPoolExecutor(max_workers=effective_threads) as executor:
         futures = {executor.submit(process_single_task, *targs): targs[0]
                    for targs in task_args}
-
         for idx, future in enumerate(as_completed(futures), 1):
             task = futures[future]
-            ttype, wm, f, rot, art = task
+            ttype, wm, f, _, _ = task
             try:
-                ok, ttype_ret, fname, message = future.result()
+                ok, _, fname, message = future.result()
                 status = "✅" if ok else "❌"
                 print(f"[{idx}/{len(tasks)}] {status} {fname} — {message}")
                 if ok:
@@ -2913,7 +2897,7 @@ def main():
                     if message == "из кэша":
                         cache_hits += 1
             except Exception as e:
-                print(f"[{idx}/{len(tasks)}] ❌ {f.name} — исключение: {e}")
+                print(f"[{idx}/{len(tasks)}] ❌ {f.name}: {e}")
 
     if cache_conn:
         cache_conn.close()
