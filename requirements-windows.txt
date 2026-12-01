@@ -1,0 +1,7 @@
+pywin32
+PyMuPDF
+Pillow
+numpy
+opencv-python
+markitdown[docx,pdf]
+pytesseract

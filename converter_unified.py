@@ -52,8 +52,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
 # sensitive-start
-import win32com.client
-import pythoncom
+if sys.platform == "win32":
+    import win32com.client
+    import pythoncom
+else:
+    pythoncom = None
 import pymupdf as fitz
 from PIL import Image, ImageFilter, ImageDraw, ImageEnhance, ImageOps
 import numpy as np
@@ -417,7 +420,7 @@ def extract_text_from_source(source_path, log_callback=print):
             log_callback(f"   ⚠️  python-docx не смог: {e}")
 
     # Fallback: Word COM (если доступен)
-    if ext in ('.doc', '.docx', '.rtf'):
+    if pythoncom is not None and ext in ('.doc', '.docx', '.rtf'):
         try:
             pythoncom.CoInitialize()
             try:
@@ -1580,12 +1583,10 @@ def convert_to_markdown_markitdown(input_file, output_md, log_callback=print):
 
 def detect_pdf_type(pdf_path, sample_pages=3, min_chars=50):
     try:
-        doc = fitz.open(str(pdf_path))
-        total_chars = 0
-        for i in range(min(sample_pages, len(doc))):
-            total_chars += len(doc.load_page(i).get_text().strip())
-        doc.close()
-        return 'text' if total_chars >= min_chars * sample_pages else 'scanned'
+        with fitz.open(str(pdf_path)) as doc:
+            count = min(sample_pages, len(doc))
+            total_chars = sum(len(doc[i].get_text().strip()) for i in range(count))
+        return 'text' if count and total_chars >= min_chars * count else 'scanned'
     except Exception:
         return 'scanned'
 
@@ -2349,7 +2350,10 @@ def process_single_task(task, dpi, quality, grayscale, ocr_engine,
                         corrections_conn=None, learn_mode=False,
                         preprocess_tesseract=False, auto_source=True,
                         log_callback=print):
-    pythoncom.CoInitialize()
+    if task[0] == "word_pdf" and pythoncom is None:
+        return False, task[0], task[2].name, "нужны Windows и Microsoft Word"
+    if pythoncom is not None:
+        pythoncom.CoInitialize()
     try:
         return _process_single_task_impl(
             task, dpi, quality, grayscale, ocr_engine,
@@ -2358,10 +2362,8 @@ def process_single_task(task, dpi, quality, grayscale, ocr_engine,
             preprocess_tesseract, auto_source, log_callback
         )
     finally:
-        try:
+        if pythoncom is not None:
             pythoncom.CoUninitialize()
-        except Exception:
-            pass
 
 
 def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
@@ -2374,9 +2376,8 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
     ttype, wm, f, rot, art = task
     try:
         actual_engine = resolve_actual_engine(ocr_engine)
-        if actual_engine is None:
-            log_callback(f"   ❌ Нет OCR для {f.name}")
-            return (False, ttype, f.name, "нет OCR")
+        # OCR is only needed if PDF extraction falls back to recognition.
+        actual_engine = actual_engine or ocr_engine
         if actual_engine != ocr_engine:
             log_callback(f"   ⚠️  {ocr_engine} → {actual_engine}")
 
@@ -2559,6 +2560,8 @@ def main():
     parser.add_argument('--clear-corrections', action='store_true')
     parser.add_argument('--export-corrections', type=str, default=None)
     args = parser.parse_args()
+    if args.threads < 1:
+        parser.error("--threads должен быть больше нуля")
 
     if args.clear_cache:
         print(f"✅ Кэш очищен: {CACHE_DB_NAME}"
@@ -2598,6 +2601,8 @@ def main():
     for arg in args.files:
         paths.append(arg)
 
+    if not paths and args.auto:
+        parser.error("Укажите файл или папку для --auto")
     if not paths:
         folder_input = input("\n📂 Введите путь (Enter — текущая папка): ").strip()
         folder_input = folder_input.strip('"').strip("'")
@@ -2904,12 +2909,13 @@ def main():
     if corrections_conn:
         corrections_conn.close()
 
-    print(f"\n✅ Готово! Успешно: {success_count} из {len(tasks)}")
+    print(f"\nГотово! Успешно: {success_count} из {len(tasks)}")
     if cache_hits > 0:
         print(f"   ⏩ Из кэша: {cache_hits}")
     if not args.auto:
         input("\nНажмите Enter для выхода...")
+    return 0 if success_count == len(tasks) else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

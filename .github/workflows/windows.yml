@@ -1,0 +1,23 @@
+name: Windows converter
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-windows.txt markitdown
+      - run: python -m unittest discover -s tests
+      - name: Convert two files from a different working directory
+        shell: powershell
+        run: |
+          Set-Location $env:RUNNER_TEMP
+          'first' | Set-Content -LiteralPath 'One [1].txt'
+          'second' | Set-Content -LiteralPath 'Two words.txt'
+          & "$env:GITHUB_WORKSPACE/run_converter.ps1" -Mode md -Auto 'One [1].txt' 'Two words.txt'
+          if ($LASTEXITCODE -ne 0) { throw 'Conversion failed' }
+          foreach ($name in 'One [1].md', 'Two words.md') {
+            if (!(Test-Path -LiteralPath $name)) { throw "Missing $name" }
+          }
