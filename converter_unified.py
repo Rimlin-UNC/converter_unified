@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#   "pywin32; sys_platform == 'win32'", "PyMuPDF", "Pillow", "numpy",
+#   "opencv-python", "markitdown[docx,pdf]", "pytesseract",
+# ]
+# ///
 """
 converter_unified.py  —  v3.4.0
 
@@ -1508,6 +1515,8 @@ def scan_paths(paths):
             continue
         for f in files:
             rp = f.resolve()
+            if p.is_dir() and re.search(r'_скан_\d+KB(?:_\d+)?\.pdf$', f.name, re.I):
+                continue  # Не сканировать результат PDF → PDF повторно при обходе папки.
             if rp in seen:
                 continue
             seen.add(rp)
@@ -2122,7 +2131,7 @@ def process_word_file(input_file, word_mode, dpi, rotation,
                 counter += 1
             convert_word_to_pdf(input_file, output_file, use_export=False)
             log_callback(f"  ✅ Успешно: {output_file.name}")
-            return True
+            return output_file
         except Exception as e:
             log_callback(f"  ❌ Ошибка: {e}")
             return False
@@ -2150,7 +2159,7 @@ def process_word_file(input_file, word_mode, dpi, rotation,
                 counter += 1
             final_pdf.rename(output_file)
             log_callback(f"  ✅ Успешно: {output_file.name}")
-            return True
+            return output_file
         except Exception as e:
             log_callback(f"  ❌ Ошибка: {e}")
             return False
@@ -2183,7 +2192,7 @@ def process_word_file(input_file, word_mode, dpi, rotation,
             counter += 1
         shutil.move(str(final_pdf), str(output_file))
         log_callback(f"  ✅ Успешно: {output_file.name}")
-        return True
+        return output_file
     except Exception as e:
         log_callback(f"  ❌ Ошибка: {e}")
         return False
@@ -2224,7 +2233,7 @@ def process_pdf_file(input_pdf, dpi, rotation, artifact_intensity, quality,
         final_pdf.rename(output_file)
         log_callback(f"  ✅ {output_file.name} "
                      f"({orig_kb}KB → {new_kb}KB, экономия {diff_kb}KB)")
-        return True
+        return output_file
     except Exception as e:
         log_callback(f"  ❌ Ошибка: {e}")
         return False
@@ -2366,6 +2375,18 @@ def process_single_task(task, dpi, quality, grayscale, ocr_engine,
             pythoncom.CoUninitialize()
 
 
+def reserve_markdown_path(source):
+    for index in range(sys.maxsize):
+        suffix = f"_{index}" if index else ""
+        candidate = source.with_name(f"{source.stem}{suffix}.md")
+        try:
+            candidate.touch(exist_ok=False)
+            return candidate
+        except FileExistsError:
+            continue
+    raise FileExistsError(source)
+
+
 def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
                                clean_regex, cache_conn=None, use_cache=True,
                                no_preprocess=False, rules=None,
@@ -2374,6 +2395,8 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
                                preprocess_tesseract=False, auto_source=True,
                                log_callback=print):
     ttype, wm, f, rot, art = task
+    output_md = None
+    ok = False
     try:
         actual_engine = resolve_actual_engine(ocr_engine)
         # OCR is only needed if PDF extraction falls back to recognition.
@@ -2382,6 +2405,8 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
             log_callback(f"   ⚠️  {ocr_engine} → {actual_engine}")
 
         params_hash = get_params_hash(
+            source=os.path.normcase(str(f.resolve())), task=ttype,
+            smart_ocr=smart_ocr, preprocess_tesseract=preprocess_tesseract,
             dpi=dpi, quality=quality, grayscale=grayscale,
             rotation=rot, artifact_intensity=art, rules=rules,
             word_mode=wm, ocr_engine=actual_engine, ocr_lang=ocr_lang,
@@ -2405,31 +2430,16 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
 
         if ttype == 'word_pdf':
             with _WORD_LOCK:
-                ok = process_word_file(f, wm, dpi, rot, art, quality,
-                                       grayscale, log_callback)
-            if ok:
-                suffix_map = {
-                    'scan': '_скан.pdf',
-                    'safe-flatten': '_защищённый.pdf',
-                    'safe-transparent': '_бк.pdf',
-                    'safe-asis': '_оригинал.pdf',
-                }
-                output_path = f.parent / f"{f.stem}{suffix_map.get(wm, '.pdf')}"
+                output_path = process_word_file(f, wm, dpi, rot, art, quality,
+                                                grayscale, log_callback)
+            ok = bool(output_path)
 
         elif ttype == 'pdf_scan':
-            ok = process_pdf_file(f, dpi, rot, art, quality, log_callback)
-            if ok:
-                candidates = list(f.parent.glob(f"{f.stem}_скан_*.pdf"))
-                if candidates:
-                    output_path = sorted(candidates,
-                                         key=lambda p: p.stat().st_mtime)[-1]
+            output_path = process_pdf_file(f, dpi, rot, art, quality, log_callback)
+            ok = bool(output_path)
 
         elif ttype == 'pdf_md':
-            output_md = f.parent / f"{f.stem}.md"
-            counter = 1
-            while output_md.exists():
-                output_md = f.parent / f"{f.stem}_{counter}.md"
-                counter += 1
+            output_md = reserve_markdown_path(f)
             ok = process_pdf_to_md(
                 f, output_md, force_ocr=wm, dpi=300, lang=ocr_lang,
                 preprocess=not no_preprocess, ocr_engine=actual_engine,
@@ -2448,11 +2458,7 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
             output_path = output_md
 
         elif ttype == 'file_md':
-            output_md = f.parent / f"{f.stem}.md"
-            counter = 1
-            while output_md.exists():
-                output_md = f.parent / f"{f.stem}_{counter}.md"
-                counter += 1
+            output_md = reserve_markdown_path(f)
             ok = process_file_to_md(
                 f, output_md, force_ocr=False, dpi=300, lang=ocr_lang,
                 preprocess=not no_preprocess, ocr_engine=actual_engine,
@@ -2512,6 +2518,9 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
 
     except Exception as e:
         return (False, ttype, f.name, f"исключение: {e}")
+    finally:
+        if output_md is not None and not ok:
+            output_md.unlink(missing_ok=True)
 
 
 # ============================================================
