@@ -2,7 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $sendTo = [Environment]::GetFolderPath('SendTo', 'DoNotVerify')
 if (-not $sendTo) { throw 'SendTo folder not found.' }
-$link = Join-Path $sendTo 'Конвертер документов (Converter Unified).lnk'
+$link = Join-Path $sendTo 'Converter Unified.lnk'
 if ($Remove) {
     if (Test-Path -LiteralPath $link) { Remove-Item -LiteralPath $link }
     Write-Host 'Пункт конвертера удалён из меню «Отправить».'
@@ -19,4 +19,4 @@ $shortcut.Arguments = '"' + $script + '"'
 $shortcut.WorkingDirectory = $PSScriptRoot
 $shortcut.Description = 'Обработать выбранные файлы и папки'
 $shortcut.Save()
-Write-Host 'Готово: выделите файлы и папки → Отправить → Конвертер документов.'
+Write-Host 'Готово: выделите файлы и папки → Отправить → Converter Unified.'

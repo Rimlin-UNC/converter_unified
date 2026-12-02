@@ -3,7 +3,7 @@ $root = $env:GITHUB_WORKSPACE
 $python = Join-Path $root '.venv\Scripts\python.exe'
 python -m venv --system-site-packages "$root\.venv"
 if ($LASTEXITCODE) { throw 'venv failed' }
-$link = Join-Path ([Environment]::GetFolderPath('SendTo', 'DoNotVerify')) 'Конвертер документов (Converter Unified).lnk'
+$link = Join-Path ([Environment]::GetFolderPath('SendTo', 'DoNotVerify')) 'Converter Unified.lnk'
 try {
     & "$root\sendto.ps1"
     $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
