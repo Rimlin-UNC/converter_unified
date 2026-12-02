@@ -89,6 +89,14 @@ except ImportError:
 try:
     import pytesseract
     HAS_PYTESSERACT = True
+    if sys.platform == 'win32':
+        standard = Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'Tesseract-OCR/tesseract.exe'
+        if not shutil.which('tesseract') and standard.is_file():
+            pytesseract.pytesseract.tesseract_cmd = str(standard)
+        if os.environ.get('LOCALAPPDATA'):
+            data = Path(os.environ['LOCALAPPDATA']) / 'ConverterUnified/tessdata'
+            if all((data / f'{lang}.traineddata').is_file() for lang in ('rus', 'eng')):
+                os.environ.setdefault('TESSDATA_PREFIX', str(data))
 except ImportError:
     HAS_PYTESSERACT = False
 
@@ -1636,6 +1644,7 @@ def pdf_to_markdown_ocr(input_pdf, output_md, dpi=300,
                      f"(языки: {lang})...")
         doc = fitz.open(str(input_pdf))
         md_parts = []
+        recognized = False
         for page_num in range(len(doc)):
             page = doc.load_page(page_num)
             zoom = dpi / 72.0
@@ -1668,10 +1677,14 @@ def pdf_to_markdown_ocr(input_pdf, output_md, dpi=300,
                                             conn=corrections_conn,
                                             log_callback=log_callback)
 
+            recognized |= bool(text.strip())
             md_parts.append(f"## Страница {page_num + 1}\n\n{text.strip()}\n")
             if (page_num + 1) % 5 == 0:
                 log_callback(f"   [ИНФО] Страниц: {page_num + 1}/{len(doc)}")
         doc.close()
+        if not recognized:
+            log_callback("   ❌ OCR не распознал текст. Проверьте скан, движок и языки.")
+            return False
         Path(output_md).write_text("\n".join(md_parts), encoding='utf-8')
         log_callback(f"   ✅ Markdown (OCR) сохранён: {Path(output_md).name}")
         return True
