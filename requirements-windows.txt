@@ -1,0 +1,8 @@
+pywin32
+PyMuPDF>=1.24
+Pillow
+numpy
+opencv-python-headless
+python-docx
+markitdown[docx,pdf]
+pytesseract
