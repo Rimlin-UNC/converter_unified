@@ -1640,7 +1640,7 @@ def pdf_to_markdown_ocr(input_pdf, output_md, dpi=300,
                         ocr_engine='tesseract', smart_ocr=False,
                         corrections_conn=None,
                         preprocess_tesseract=False,
-                        log_callback=print):
+                        log_callback=print, native_pages=None):
     input_pdf = Path(input_pdf)
     if ocr_engine == 'rapidocr' and not HAS_RAPIDOCR:
         log_callback("   ❌ RapidOCR → Tesseract.")
@@ -1654,46 +1654,51 @@ def pdf_to_markdown_ocr(input_pdf, output_md, dpi=300,
     try:
         log_callback(f"   [ИНФО] OCR через {ocr_engine.upper()} "
                      f"(языки: {lang})...")
-        doc = fitz.open(str(input_pdf))
-        md_parts = []
-        recognized = False
-        for page_num in range(len(doc)):
-            page = doc.load_page(page_num)
-            zoom = dpi / 72.0
-            mat = fitz.Matrix(zoom, zoom)
-            pix = page.get_pixmap(matrix=mat, alpha=False)
-            img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+        with fitz.open(str(input_pdf)) as doc:
+            md_parts = []
+            recognized = False
+            for page_num in range(len(doc)):
+                if native_pages is not None and native_pages[page_num] is not None:
+                    md_parts.append(f"## Страница {page_num + 1}\n\n{native_pages[page_num]}\n")
+                    continue
+                page = doc.load_page(page_num)
+                zoom = dpi / 72.0
+                mat = fitz.Matrix(zoom, zoom)
+                pix = page.get_pixmap(matrix=mat, alpha=False)
+                img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
 
-            # ВАЖНОЕ ИЗМЕНЕНИЕ: для Tesseract пропускаем препроцессинг
-            # по умолчанию (он работает лучше на чистых сканах)
-            should_preprocess = preprocess
-            if ocr_engine == 'tesseract' and not preprocess_tesseract:
-                should_preprocess = False
+                # ВАЖНОЕ ИЗМЕНЕНИЕ: для Tesseract пропускаем препроцессинг
+                # по умолчанию (он работает лучше на чистых сканах)
+                should_preprocess = preprocess
+                if ocr_engine == 'tesseract' and not preprocess_tesseract:
+                    should_preprocess = False
 
-            if should_preprocess:
-                quality = analyze_scan_quality(img, log_callback)
-                img = smart_preprocess(img, quality, engine=ocr_engine,
+                if should_preprocess:
+                    quality = analyze_scan_quality(img, log_callback)
+                    img = smart_preprocess(img, quality, engine=ocr_engine,
+                                           log_callback=log_callback)
+
+                if smart_ocr:
+                    text, engine_used, _ = smart_ocr_with_fallback(
+                        img, ocr_engine, lang=lang, log_callback=log_callback
+                    )
+                else:
+                    text = perform_ocr(img, engine=ocr_engine, lang=lang,
                                        log_callback=log_callback)
+                    engine_used = ocr_engine
 
-            if smart_ocr:
-                text, engine_used, _ = smart_ocr_with_fallback(
-                    img, ocr_engine, lang=lang, log_callback=log_callback
-                )
-            else:
-                text = perform_ocr(img, engine=ocr_engine, lang=lang,
-                                   log_callback=log_callback)
-                engine_used = ocr_engine
+                if corrections_conn is not None:
+                    text, _ = apply_corrections(text, engine=engine_used,
+                                                conn=corrections_conn,
+                                                log_callback=log_callback)
 
-            if corrections_conn is not None:
-                text, _ = apply_corrections(text, engine=engine_used,
-                                            conn=corrections_conn,
-                                            log_callback=log_callback)
-
-            recognized |= bool(text.strip())
-            md_parts.append(f"## Страница {page_num + 1}\n\n{text.strip()}\n")
-            if (page_num + 1) % 5 == 0:
-                log_callback(f"   [ИНФО] Страниц: {page_num + 1}/{len(doc)}")
-        doc.close()
+                if native_pages is not None and not text.strip() and page.get_image_info():
+                    log_callback(f"   ❌ Страница {page_num + 1}: OCR не извлёк текст из изображения.")
+                    return False
+                recognized |= bool(text.strip())
+                md_parts.append(f"## Страница {page_num + 1}\n\n{text.strip()}\n")
+                if (page_num + 1) % 5 == 0:
+                    log_callback(f"   [ИНФО] Страниц: {page_num + 1}/{len(doc)}")
         if not recognized:
             log_callback("   ❌ OCR не распознал текст. Проверьте скан, движок и языки.")
             return False
@@ -1722,8 +1727,29 @@ def process_pdf_to_md(input_pdf, output_md, force_ocr=False,
             smart_ocr=smart_ocr, corrections_conn=corrections_conn,
             preprocess_tesseract=preprocess_tesseract,
             log_callback=log_callback)
-    pdf_type = detect_pdf_type(input_pdf)
-    if pdf_type == 'text':
+    try:
+        with fitz.open(input_pdf) as doc:
+            native_pages = []
+            for page in doc:
+                text = page.get_text(sort=True).strip()
+                # A short caption over a scan is not a usable text layer.
+                useful = any(c.isalnum() for c in text) and '\ufffd' not in text
+                if useful and (len(text) >= 50 or not page.get_image_info()):
+                    native_pages.append(text)
+                else:
+                    native_pages.append(None)
+    except Exception as exc:
+        log_callback(f"   ❌ Не удалось прочитать PDF: {exc}")
+        return False
+    direct = sum(text is not None for text in native_pages)
+    if direct and direct < len(native_pages):
+        log_callback(f"   Смешанный PDF: текст — {direct} стр., OCR — {len(native_pages)-direct} стр.")
+        return pdf_to_markdown_ocr(
+            input_pdf, output_md, dpi=dpi, lang=lang, preprocess=preprocess,
+            ocr_engine=ocr_engine, smart_ocr=smart_ocr, corrections_conn=corrections_conn,
+            preprocess_tesseract=preprocess_tesseract, log_callback=log_callback,
+            native_pages=native_pages)
+    if direct:
         log_callback("   [ИНФО] PDF текстовый")
         if HAS_MARKITDOWN:
             if convert_to_markdown_markitdown(input_pdf, output_md,
@@ -2431,6 +2457,7 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
 
         params_hash = get_params_hash(
             source=os.path.normcase(str(f.resolve())), task=ttype,
+            **({"pdf_md_revision": 2} if ttype == "pdf_md" else {}),
             smart_ocr=smart_ocr, preprocess_tesseract=preprocess_tesseract,
             dpi=dpi, quality=quality, grayscale=grayscale,
             rotation=rot, artifact_intensity=art, rules=rules,
