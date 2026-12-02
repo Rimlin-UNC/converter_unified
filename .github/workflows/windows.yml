@@ -26,3 +26,6 @@ jobs:
           foreach ($name in 'One [1].md', 'Two words.md') {
             if (!(Test-Path -LiteralPath $name)) { throw "Missing $name" }
           }
+      - name: Verify current-user SendTo shortcut and mixed selection
+        shell: powershell
+        run: ./tests/test_sendto.ps1
