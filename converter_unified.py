@@ -3,7 +3,7 @@
 # /// script
 # requires-python = ">=3.10"
 # dependencies = [
-#   "pywin32; sys_platform == 'win32'", "PyMuPDF", "Pillow", "numpy",
+#   "pywin32; sys_platform == 'win32'", "PyMuPDF>=1.24", "Pillow", "numpy",
 #   "opencv-python-headless", "python-docx", "markitdown[docx,pdf]", "pytesseract",
 # ]
 # ///
@@ -30,6 +30,7 @@ converter_unified.py  —  v3.4.0
   * Умный препроцессинг, оценка OCR, автоматический fallback
 """
 
+import builtins
 import sys
 import io
 import warnings
@@ -57,6 +58,15 @@ from pathlib import Path
 from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
+
+# TextIOWrapper is not thread-safe; keep worker and progress lines intact.
+_print_lock = threading.Lock()
+
+
+def print(*values, **kwargs):
+    with _print_lock:
+        builtins.print(*values, **kwargs)
+
 
 # sensitive-start
 if sys.platform == "win32":
@@ -1502,7 +1512,7 @@ def make_temp_dir(base_dir, prefix):
 # ============================================================
 # SCAN
 # ============================================================
-def scan_paths(paths):
+def scan_paths(paths, compress=False):
     result = {'word': [], 'pdf': [], 'html': [], 'text': [],
               'data': [], 'epub': []}
     seen = set()
@@ -1522,6 +1532,8 @@ def scan_paths(paths):
         else:
             continue
         for f in files:
+            if compress and p.is_dir() and f.stem.lower().endswith('_сжатый'):
+                continue
             rp = f.resolve()
             if p.is_dir() and re.search(r'_скан_\d+KB(?:_\d+)?\.pdf$', f.name, re.I):
                 continue  # Не сканировать результат PDF → PDF повторно при обходе папки.
@@ -2539,12 +2551,59 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
 # ============================================================
 # ОСНОВНАЯ ЛОГИКА
 # ============================================================
+def compress_batch(files):
+    if not files:
+        print('Нет PDF для сжатия.')
+        return 1
+    started = time.monotonic()
+    saved = failed = written = 0
+    for i, source in enumerate(files, 1):
+        print(f'[{i}/{len(files)}] {source}', flush=True)
+        target = source.with_stem(source.stem + '_сжатый')
+        try:
+            if target.exists():
+                print(f'  Пропуск: уже есть {target.name}. Для пересборки удалите копию.')
+                continue
+            before = source.stat().st_size
+            with tempfile.TemporaryDirectory(dir=source.parent) as folder:
+                tmp = Path(folder) / 'result.pdf'
+                with fitz.open(source) as doc:
+                    if doc.needs_pass or doc.get_sigflags() > 0 or doc.is_repaired:
+                        raise ValueError('защищённый, подписанный или повреждённый PDF; оставлен без изменений')
+                    doc.save(tmp, garbage=4, deflate=True, use_objstms=1,
+                             encryption=fitz.PDF_ENCRYPT_KEEP)
+                after = tmp.stat().st_size
+                if after >= before:
+                    print('  Оригинал не больше результата — копия не создана.')
+                    continue
+                # Exclusive creation also protects an output created by another process.
+                with tmp.open('rb') as src, target.open('xb') as dst:
+                    try:
+                        shutil.copyfileobj(src, dst)
+                        dst.flush()
+                    except BaseException:
+                        dst.close()
+                        target.unlink()
+                        raise
+                written += 1
+                saved += before - after
+                print(f'  {target.name}: {before:,} → {after:,} байт '
+                      f'(−{100 * (before-after)/before:.1f}%)')
+        except Exception as exc:
+            failed += 1
+            print(f'  Ошибка: {exc}')
+    print(f'PDF: {len(files)} | Сжато: {written} | Пропущено: {len(files)-written-failed} | '
+          f'Ошибок: {failed} | Экономия в копиях: {saved:,} байт | {time.monotonic()-started:.1f} с')
+    return int(bool(failed))
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=f'Единый конвертер документов (v{VERSION})')
     parser.add_argument('--filelist')
     parser.add_argument('files', nargs='*')
-    parser.add_argument('--mode', choices=['word', 'pdf', 'md'], default=None)
+    parser.add_argument('--mode', choices=['word', 'pdf', 'md', 'compress'], default=None,
+                        help='compress: сжать PDF без растрирования и OCR')
     parser.add_argument('--word-mode',
                         choices=['normal', 'scan', 'safe-flatten',
                                  'safe-asis', 'safe-transparent'],
@@ -2630,7 +2689,9 @@ def main():
         folder_input = folder_input.strip('"').strip("'")
         paths = [folder_input if folder_input else "."]
 
-    scan_result = scan_paths(paths)
+    scan_result = scan_paths(paths, compress=args.mode == 'compress')
+    if args.mode == 'compress':
+        return compress_batch(scan_result['pdf'])
     total_files = sum(len(scan_result[k]) for k in scan_result)
     if total_files == 0:
         print("\n❌ Нет поддерживаемых файлов.")

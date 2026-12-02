@@ -209,7 +209,7 @@ try {
     # ============================================================
     $pyArgs = @($pythonScript, "--filelist", $listFile)
 
-    if ($Mode -and $Mode -in @('word', 'pdf', 'md')) {
+    if ($Mode -and $Mode -in @('word', 'pdf', 'md', 'compress')) {
         $pyArgs += @("--mode", $Mode)
     }
     if ($WordMode -and $WordMode -in @('normal','scan','safe-flatten','safe-asis','safe-transparent')) {

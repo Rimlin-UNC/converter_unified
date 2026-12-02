@@ -1,5 +1,5 @@
 pywin32
-PyMuPDF
+PyMuPDF>=1.24
 Pillow
 numpy
 opencv-python-headless
