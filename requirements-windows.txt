@@ -2,6 +2,7 @@ pywin32
 PyMuPDF
 Pillow
 numpy
-opencv-python
+opencv-python-headless
+python-docx
 markitdown[docx,pdf]
 pytesseract

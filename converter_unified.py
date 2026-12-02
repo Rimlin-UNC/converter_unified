@@ -4,7 +4,7 @@
 # requires-python = ">=3.10"
 # dependencies = [
 #   "pywin32; sys_platform == 'win32'", "PyMuPDF", "Pillow", "numpy",
-#   "opencv-python", "markitdown[docx,pdf]", "pytesseract",
+#   "opencv-python-headless", "python-docx", "markitdown[docx,pdf]", "pytesseract",
 # ]
 # ///
 """
