@@ -401,8 +401,8 @@ def main():
             assert len(mdoc) == 40, len(mdoc)
         split_out = ms_dir / "split_out"
         run_exe(exe, ms_dir, "--auto", "--mode", "split", "--split-every", "6", "-o", split_out, merged_40)
-        parts = sorted(split_out.glob("*.pdf"))
-        assert len(parts) == 7, [p.name for p in parts]
+        parts = sorted(split_out.rglob("*.pdf"))
+        assert len(parts) == 7, f"Expected 7 split parts, got {[str(p) for p in parts]}"
         total_split_pages = 0
         for sp in parts:
             with pymupdf.open(sp) as sdoc:
