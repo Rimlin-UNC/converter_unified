@@ -2,8 +2,8 @@
 #
 # Лаунчер для converter_unified.py.
 # Базируется на v2.4.1. Исправлено:
-#   * Все позиционные аргументы идут через $Paths (не через [string]$Path)
-#   * try/finally с паузой в интерактивном режиме — окно не закроется при краше
+#   * Все позиционные аргументы идут через $args (не через [string]$Path)
+#   * try/finally с обязательным pause — окно не закроется при краше
 #   * Корректная обработка нескольких файлов разных форматов
 #
 # Использование:
@@ -12,10 +12,7 @@
 #   .\run_converter.ps1 "D:\Документы" -Mode md
 #   .\run_converter.ps1 "D:\Документы" -Auto
 
-[CmdletBinding(PositionalBinding=$false)]
 param(
-    [Parameter(Position=0, ValueFromRemainingArguments=$true)]
-    [string[]]$Paths,
     [switch]$Auto,
     [string]$Mode = "",
     [string]$WordMode = "",
@@ -53,9 +50,9 @@ if ($DebugArgs) {
     Write-Host "=== ДИАГНОСТИКА АРГУМЕНТОВ ===" -ForegroundColor Yellow
     Write-Host "PSCommandPath: $PSCommandPath"
     Write-Host "CommandLine: $([Environment]::CommandLine)"
-    Write-Host "Paths.Count: $($Paths.Count)"
+    Write-Host "args.Count: $($args.Count)"
     $i = 0
-    foreach ($a in $Paths) {
+    foreach ($a in $args) {
         Write-Host "   args[$i] = '$a'"
         $i++
     }
@@ -63,8 +60,6 @@ if ($DebugArgs) {
     Write-Host ""
 }
 
-$exitCode = 1
-$listFile = $null
 $ErrorActionPreference = "Continue"
 
 # ============================================================
@@ -72,14 +67,31 @@ $ErrorActionPreference = "Continue"
 # ============================================================
 try {
     # sensitive-start
-    $pythonScript = Join-Path $PSScriptRoot "converter_unified.py"
+    $pythonScript = "D:\printer\converter_unified.py"
     # sensitive-end
 
     # ============================================================
-    # СБОР ПУТЕЙ ИЗ $Paths
+    # СБОР ПУТЕЙ ИЗ $args
     # ============================================================
+    $execPolicyValues = @('Bypass', 'Restricted', 'AllSigned',
+                          'RemoteSigned', 'Unrestricted', 'Undefined')
+    $flagsWithValue = @(
+        'File', 'Command', 'Mode', 'WordMode', 'Dpi', 'Quality',
+        'OcrLang', 'OcrEngine', 'ExecutionPolicy', 'WindowStyle'
+    )
+
     $rawPaths = @()
-    if ($Paths) { $rawPaths = $Paths }
+
+    # 1) Из $args (все позиционные аргументы)
+    if ($args -and $args.Count -gt 0) {
+        foreach ($a in $args) {
+            $s = "$a".Trim()
+            if (-not $s) { continue }
+            if ($s.StartsWith('-')) { continue }
+            if ($execPolicyValues -contains $s) { continue }
+            $rawPaths += $s
+        }
+    }
 
     # 2) Из env:CONVERTER_PATHS (fallback)
     if ($rawPaths.Count -eq 0 -and $env:CONVERTER_PATHS) {
@@ -88,6 +100,23 @@ try {
                 $rawPaths += "$p".Trim()
             }
         }
+    }
+
+    # 3) Из GetCommandLineArgs (крайний fallback)
+    if ($rawPaths.Count -eq 0) {
+        try {
+            $clArgs = [Environment]::GetCommandLineArgs()
+            for ($i = 1; $i -lt $clArgs.Count; $i++) {
+                $a = $clArgs[$i]
+                if ($a -match '^-(\w+)$') {
+                    $fn = $Matches[1]
+                    if ($flagsWithValue -contains $fn) { $i++ }
+                    continue
+                }
+                if ($execPolicyValues -contains $a) { continue }
+                if ($a -and "$a".Trim() -ne '') { $rawPaths += $a }
+            }
+        } catch {}
     }
 
     # Очистка
@@ -144,7 +173,7 @@ try {
     $pyVersion = & $pythonCmd --version 2>&1
     Write-Host "✅ Найден: $pyVersion" -ForegroundColor Green
 
-    if (-not (Test-Path -LiteralPath $pythonScript)) {
+    if (-not (Test-Path $pythonScript)) {
         Write-Host "❌ Python-скрипт не найден: $pythonScript" -ForegroundColor Red
         throw "Python script not found"
     }
@@ -152,7 +181,6 @@ try {
     # ============================================================
     # Интерактивный ввод пути (если аргументы не пришли)
     # ============================================================
-    if ($Auto -and $cleanPaths.Count -eq 0) { throw "Укажите файл или папку для -Auto" }
     if ($cleanPaths.Count -eq 0) {
         Write-Host ""
         Write-Host "============================================================" -ForegroundColor Cyan
@@ -170,7 +198,7 @@ try {
     # Проверка существования + отчёт
     $validPaths = @()
     foreach ($p in $cleanPaths) {
-        if (Test-Path -LiteralPath $p) {
+        if (Test-Path $p) {
             $validPaths += $p
         } else {
             Write-Host "⚠️  Путь не существует: $p" -ForegroundColor Yellow
@@ -199,7 +227,7 @@ try {
     # Временный файл со списком путей (UTF-8 без BOM)
     # ============================================================
     # sensitive-start
-    $listFile = [System.IO.Path]::GetTempFileName()
+    $listFile = [System.IO.Path]::GetTempFileName() + ".txt"
     # sensitive-end
     $utf8NoBom = New-Object System.Text.UTF8Encoding $false
     [System.IO.File]::WriteAllLines($listFile, $validPaths, $utf8NoBom)
@@ -209,7 +237,7 @@ try {
     # ============================================================
     $pyArgs = @($pythonScript, "--filelist", $listFile)
 
-    if ($Mode -and $Mode -in @('word', 'pdf', 'md', 'compress')) {
+    if ($Mode -and $Mode -in @('word', 'pdf', 'md')) {
         $pyArgs += @("--mode", $Mode)
     }
     if ($WordMode -and $WordMode -in @('normal','scan','safe-flatten','safe-asis','safe-transparent')) {
@@ -219,7 +247,7 @@ try {
     if ($Quality -gt 0) { $pyArgs += @("--quality", "$Quality") }
     if ($Grayscale)     { $pyArgs += "--grayscale" }
     if ($OcrLang)       { $pyArgs += @("--ocr-lang", $OcrLang) }
-    if ($OcrEngine -and $OcrEngine -in @('tesseract','easyocr','rapidocr')) {
+    if ($OcrEngine -and $OcrEngine -in @('tesseract','easyocr','paddleocr')) {
         $pyArgs += @("--ocr-engine", $OcrEngine)
     }
     if ($Auto)          { $pyArgs += "--auto" }
@@ -251,6 +279,12 @@ try {
         Write-Host "   $_" -ForegroundColor Red
     }
 
+    # Уборка
+    Start-Sleep -Milliseconds 500
+    if (Test-Path $listFile) {
+        Remove-Item $listFile -Force -ErrorAction SilentlyContinue
+    }
+
 } catch {
     Write-Host ""
     Write-Host "❌ Ошибка в лаунчере:" -ForegroundColor Red
@@ -259,10 +293,7 @@ try {
     Write-Host "Стек:" -ForegroundColor DarkGray
     Write-Host "   $($_.ScriptStackTrace)" -ForegroundColor DarkGray
 } finally {
-    if ($listFile) { Remove-Item -LiteralPath $listFile -Force -ErrorAction SilentlyContinue }
-    if (-not $Auto) {
-        Write-Host "Нажмите Enter для выхода..." -ForegroundColor Cyan
-        try { $null = Read-Host } catch {}
-    }
+    Write-Host ""
+    Write-Host "Нажмите Enter для выхода..." -ForegroundColor Cyan
+    try { $null = Read-Host } catch {}
 }
-exit $exitCode
