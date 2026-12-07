@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 for _stream in (sys.stdout, sys.stderr):
@@ -40,21 +41,43 @@ def run_exe(exe, cwd, *args, expect_code=0, timeout=120):
 
 
 def main():
-    if len(sys.argv) < 2:
-        raise SystemExit("Usage: python tests/smoke_exe.py <path-to-ConverterUnified.exe>")
-    exe = Path(sys.argv[1]).resolve()
+    args = [a for a in sys.argv[1:] if a != "--ci-notice"]
+    ci_notice = "--ci-notice" in sys.argv[1:]
+    if not args:
+        raise SystemExit(
+            "Usage: python tests/smoke_exe.py [--ci-notice] <path-to-ConverterUnified.exe>"
+        )
+    exe = Path(args[0]).resolve()
     if not exe.is_file():
         raise SystemExit(f"Executable not found: {exe}")
 
-    print(f"Smoke testing: {exe} ({exe.stat().st_size / (1024 * 1024):.1f} MB)")
+    exe_mb = exe.stat().st_size / (1024 * 1024)
+    internal_dir = exe.parent / "_internal"
+    bundle_kind = "onedir" if internal_dir.is_dir() else "onefile"
+    if internal_dir.is_dir():
+        total_mb = sum(
+            p.stat().st_size for p in exe.parent.rglob("*") if p.is_file()
+        ) / (1024 * 1024)
+        print(f"Smoke testing ({bundle_kind}): {exe} (exe {exe_mb:.1f} MB, dir {total_mb:.1f} MB)")
+    else:
+        total_mb = exe_mb
+        print(f"Smoke testing ({bundle_kind}): {exe} ({exe_mb:.1f} MB)")
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
 
-        # 1. --version, --help, --check
+        # 1. --version (cold + warm startup latency), --help, --check
+        t0 = time.perf_counter()
         ver = run_exe(exe, root, "--version")
+        cold_ms = (time.perf_counter() - t0) * 1000.0
         assert "Converter Unified" in ver.stdout, ver.stdout
-        print("  [OK] --version:", ver.stdout.strip())
+        t1 = time.perf_counter()
+        run_exe(exe, root, "--version")
+        warm_ms = (time.perf_counter() - t1) * 1000.0
+        print(
+            f"  [OK] --version: {ver.stdout.strip()} "
+            f"(cold {cold_ms:.0f} ms, warm {warm_ms:.0f} ms)"
+        )
 
         hlp = run_exe(exe, root, "--help")
         assert "--mode" in hlp.stdout and "compress" in hlp.stdout, hlp.stdout
@@ -161,6 +184,13 @@ def main():
             assert "invoice" in mixed_text.split("## Страница 4")[1].lower(), mixed_text
             print("  [OK] mixed PDF -> MD (native + selective OCR)")
 
+    if ci_notice:
+        print(
+            f"::notice title=EXE Smoke ({bundle_kind})::"
+            f"kind={bundle_kind} | exe={exe_mb:.1f}MB | total={total_mb:.1f}MB | "
+            f"start_cold={cold_ms:.0f}ms | start_warm={warm_ms:.0f}ms",
+            flush=True,
+        )
     print("ALL EXE SMOKE TESTS PASSED!")
 
 

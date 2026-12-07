@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Тег релиза (например v3.5.0)'
+        description: 'Тег релиза (например v3.6.0)'
         required: true
-        default: 'v3.5.0'
+        default: 'v3.6.0'
       prerelease:
         description: 'Отметить как pre-release'
         type: boolean
@@ -47,6 +47,19 @@ jobs:
         env:
           CONVERTER_TEST_OCR: "1"
 
+      - name: Run OCR benchmark and save report
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path -LiteralPath 'benchmarks/baseline-windows.json') {
+            python benchmarks/ocr_benchmark.py --ci-notice --compare benchmarks/baseline-windows.json --fail-on-regression 1.5 --save-json ocr-benchmark-windows.json
+          } else {
+            python benchmarks/ocr_benchmark.py --ci-notice --save-json ocr-benchmark-windows.json
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'OCR benchmark failed' }
+
       - name: Verify PowerShell launcher and SendTo shortcut
         shell: powershell
         run: |
@@ -62,33 +75,46 @@ jobs:
           }
           & "$env:GITHUB_WORKSPACE/tests/test_sendto.ps1"
 
-      - name: Generate icon and build ConverterUnified.exe
-        run: |
-          python scripts/make_icon.py ConverterUnified.ico
-          python -m PyInstaller --clean --noconfirm converter_unified.spec
+      - name: Generate icon
+        run: python scripts/make_icon.py ConverterUnified.ico
 
-      - name: Smoke test standalone ConverterUnified.exe
-        run: python tests/smoke_exe.py dist/ConverterUnified.exe
+      - name: Build slim onefile ConverterUnified.exe
+        env:
+          CONVERTER_BUILD_MODE: onefile
+        run: python -m PyInstaller --clean --noconfirm --distpath dist_onefile --workpath build_onefile converter_unified.spec
+
+      - name: Smoke test onefile ConverterUnified.exe
+        run: python tests/smoke_exe.py --ci-notice dist_onefile/ConverterUnified.exe
+        env:
+          CONVERTER_TEST_OCR: "1"
+          PYTHONUTF8: "1"
+
+      - name: Build fast-start onedir portable bundle
+        env:
+          CONVERTER_BUILD_MODE: onedir
+        run: python -m PyInstaller --clean --noconfirm --distpath dist_onedir --workpath build_onedir converter_unified.spec
+
+      - name: Smoke test onedir ConverterUnified.exe
+        run: python tests/smoke_exe.py --ci-notice dist_onedir/ConverterUnified/ConverterUnified.exe
         env:
           CONVERTER_TEST_OCR: "1"
           PYTHONUTF8: "1"
 
       - name: Package release assets and checksums
-        shell: powershell
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $stage = Join-Path $env:RUNNER_TEMP 'cu_release_stage'
+          $portableDir = 'dist_onedir\ConverterUnified'
           $out = 'release_assets'
-          if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
           if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
-          New-Item -ItemType Directory -Force -Path $stage, $out | Out-Null
-          Copy-Item -LiteralPath 'dist\ConverterUnified.exe' -Destination $stage
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
           foreach ($f in 'setup-ocr.ps1','sendto.ps1','install-sendto.cmd','remove-sendto.cmd','README.md','LICENSE') {
-            Copy-Item -LiteralPath $f -Destination $stage
+            Copy-Item -LiteralPath $f -Destination $portableDir
           }
-          Copy-Item -LiteralPath 'dist\ConverterUnified.exe' -Destination $out
+          Copy-Item -LiteralPath 'dist_onefile\ConverterUnified.exe' -Destination $out
           Copy-Item -LiteralPath 'setup-ocr.ps1' -Destination $out
-          Compress-Archive -Path "$stage\*" -DestinationPath "$out\ConverterUnified-windows-x64.zip" -Force
+          Copy-Item -LiteralPath 'ocr-benchmark-windows.json' -Destination $out
+          Compress-Archive -Path $portableDir -DestinationPath "$out\ConverterUnified-portable-windows-x64.zip" -Force
           Get-ChildItem -LiteralPath $out -File | Sort-Object Name | ForEach-Object {
             $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLower()
             "$h  $($_.Name)"
@@ -109,38 +135,53 @@ jobs:
           $tag = if ($env:REF_TYPE -eq 'tag') { $env:REF_NAME } else { $env:INPUT_TAG }
           if (-not $tag) { throw 'Release tag is empty' }
           $exeMb = [math]::Round((Get-Item -LiteralPath 'release_assets\ConverterUnified.exe').Length / 1MB, 1)
+          $zipMb = [math]::Round((Get-Item -LiteralPath 'release_assets\ConverterUnified-portable-windows-x64.zip').Length / 1MB, 1)
+          $bench = Get-Content -LiteralPath 'release_assets\ocr-benchmark-windows.json' -Raw | ConvertFrom-Json
+          $def = $bench.profiles.default.summary
+          $pre = $bench.profiles.preprocess.summary
+          $frc = $bench.profiles.force_ocr.summary
+          $cln = $bench.profiles.clean_md.summary
+          $benchTable = @(
+            "| Профиль | CER % | WER % | Время (с) | мс/стр |"
+            "| --- | ---: | ---: | ---: | ---: |"
+            "| ``default`` | $($def.micro_cer_pct)% | $($def.micro_wer_pct)% | $($def.total_seconds) | $($def.ms_per_page) |"
+            "| ``preprocess`` | $($pre.micro_cer_pct)% | $($pre.micro_wer_pct)% | $($pre.total_seconds) | $($pre.ms_per_page) |"
+            "| ``force_ocr`` | $($frc.micro_cer_pct)% | $($frc.micro_wer_pct)% | $($frc.total_seconds) | $($frc.ms_per_page) |"
+            "| ``clean_md`` | $($cln.micro_cer_pct)% | $($cln.micro_wer_pct)% | $($cln.total_seconds) | $($cln.ms_per_page) |"
+          ) -join "`n"
+
           $notes = @'
           ## Converter Unified __TAG__ (Windows x64)
 
           Автономная сборка **GUI (`tkinter`) + CLI** — Python не требуется.
 
-          ### Состав релиза
-          - **`ConverterUnified.exe`** (~__EXE_MB__ МБ) — готовое приложение:
-            - двойной клик или перетаскивание файлов/папок → открывается графическое окно;
-            - запуск с флагами (`--auto`, `--mode md|compress|pdf|word`, `--help`, `--check`, `--version`) → быстрый CLI;
-            - кнопка «Меню «Отправить»» прямо в окне программы.
-          - **`ConverterUnified-windows-x64.zip`** — `ConverterUnified.exe` + `setup-ocr.ps1` + скрипты меню «Отправить» (`install-sendto.cmd` / `remove-sendto.cmd`) + `README.md` + `LICENSE`.
-          - **`setup-ocr.ps1`** — опциональная установка Tesseract OCR и языковых моделей `rus` + `eng` в `%LOCALAPPDATA%\ConverterUnified\tessdata` (для текстовых документов не нужна).
+          ### Два варианта запуска (выберите удобный)
+          - **`ConverterUnified-portable-windows-x64.zip`** (~__ZIP_MB__ МБ, **рекомендуется для скорости**) — распакованная `--onedir` сборка (`ConverterUnified\ConverterUnified.exe` + `_internal\`) + `setup-ocr.ps1` + скрипты меню «Отправить» (`install-sendto.cmd` / `remove-sendto.cmd`) + `README.md` + `LICENSE`. **Мгновенный старт** без распаковки во временную папку при каждом запуске.
+          - **`ConverterUnified.exe`** (~__EXE_MB__ МБ) — облегчённый одиночный файл (`--onefile`, без UPX для снижения ложных срабатываний антивирусов). Удобно носить как один файл.
+          - **`setup-ocr.ps1`** — опциональная установка Tesseract OCR и языковых моделей `rus` + `eng` в `%LOCALAPPDATA%\ConverterUnified\tessdata`.
+          - **`ocr-benchmark-windows.json`** — полный машиночитаемый отчёт замера OCR (CER/WER/время) на Windows CI.
           - **`SHA256SUMS.txt`** — контрольные суммы SHA-256.
 
-          ### Что нового в v3.5.0
-          - Встроенный лёгкий GUI (`tkinter/ttk`) с прогрессом, отменой, журналом, диагностикой окружения, просмотром/экспортом базы исправлений OCR и настройкой меню «Отправить».
-          - Сжатие PDF без потери качества (`--mode compress`, `*_сжатый.pdf`) с атомарным откатом и защитой подписанных/запароленных PDF.
-          - Умная постраничная конвертация смешанных PDF (точный текст + OCR только для страниц-сканов).
-          - Ускорение пакетной работы: ленивые импорты (`--help`/`--version`/`--check` работают мгновенно), thread-local `MarkItDown`, прямой путь для `.txt`, кэш проверки Tesseract, SQLite WAL.
-          - Исправления надёжности и безопасности: безопасный Word COM (`ReadOnly=True`, `Close(False)`, `AutomationSecurity=3`), защита от гонок имён при многопоточности, корректные `parse_rules` (`range:`/`single:`), безопасные подстановки `apply_corrections`, сохранение чисел в `smart_clean_markdown`, автопоиск Tesseract и `tessdata`, честные коды возврата, исправленный `run_converter.ps1`.
+          ### Что нового
+          - **Уменьшен размер и ускорен старт `.exe`:** из PyInstaller-сборки исключены неиспользуемые `pymupdf/layout` (~51 МБ ONNX-моделей), `pymupdf/mupdf-devel` (C-заголовки), `networkx`, `pypdfium2`, `onnxruntime/{transformers,quantization,tools,datasets}` и `.pyi`/`.lib`/`.pdb` без потери функций. Добавлена быстрая `--onedir` portable-сборка.
+          - **Бенчмарк качества OCR и обезличенный корпус (`benchmarks/`):** 6 воспроизводимых сценариев (чистый двуязычный, наклон `+4°`, шум/низкий контраст, сложные коды `0/O` и `1/I/l`, табличный счёт, смешанный 4-стр. PDF), точные метрики CER/WER и мс/стр., сравнение «до/после» (`--compare`) и контроль регрессий в CI (`--fail-on-regression`).
+          - **Поддержка пользовательского корпуса:** `python benchmarks/ocr_benchmark.py --corpus <папка>` для пар `<имя>.pdf` + `<имя>.txt`.
+
+          ### Метрики OCR на этом релизе (`windows-latest`, Tesseract `rus+eng`, 300 DPI)
+          __BENCH_TABLE__
 
           ### Примечания
           - Для распознавания сканов (OCR) выполните `.\setup-ocr.ps1`.
           - Для экспорта Word/RTF → PDF (`--mode word`) требуется установленный настольный Microsoft Word.
-          '@.Replace('__TAG__', $tag).Replace('__EXE_MB__', "$exeMb")
+          '@.Replace('__TAG__', $tag).Replace('__EXE_MB__', "$exeMb").Replace('__ZIP_MB__', "$zipMb").Replace('__BENCH_TABLE__', $benchTable)
           $notesFile = Join-Path $env:RUNNER_TEMP 'release_notes.md'
           $notes | Set-Content -LiteralPath $notesFile -Encoding utf8
 
           $assets = @(
             'release_assets\ConverterUnified.exe',
-            'release_assets\ConverterUnified-windows-x64.zip',
+            'release_assets\ConverterUnified-portable-windows-x64.zip',
             'release_assets\setup-ocr.ps1',
+            'release_assets\ocr-benchmark-windows.json',
             'release_assets\SHA256SUMS.txt'
           )
 

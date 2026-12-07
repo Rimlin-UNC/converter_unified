@@ -1,7 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec для автономного Windows-файла ConverterUnified.exe (GUI + CLI)."""
+"""
+PyInstaller spec для Converter Unified (Windows x64, GUI + CLI).
+
+Режим сборки выбирается переменной окружения CONVERTER_BUILD_MODE:
+  • onefile (по умолчанию) — один автономный dist/ConverterUnified.exe
+  • onedir                 — быстрый старт без распаковки dist/ConverterUnified/
+"""
 
 import importlib.util
+import os
 from pathlib import Path
 from PyInstaller.utils.hooks import (
     collect_all,
@@ -13,6 +20,9 @@ from PyInstaller.utils.hooks import (
 
 ROOT = Path(SPECPATH).resolve()
 ICON_PATH = ROOT / "ConverterUnified.ico"
+BUILD_MODE = os.environ.get("CONVERTER_BUILD_MODE", "onefile").strip().lower()
+if BUILD_MODE not in ("onefile", "onedir"):
+    raise ValueError(f"Unsupported CONVERTER_BUILD_MODE={BUILD_MODE!r}")
 
 datas = []
 binaries = []
@@ -52,19 +62,64 @@ def _has(pkg):
         return False
 
 
+def _is_bloat_path(path_str):
+    """Отсекает неиспользуемые ONNX layout-модели, C-заголовки, стабы и тесты."""
+    norm = str(path_str).replace("\\", "/").lower()
+    skip_fragments = (
+        "pymupdf/layout/",
+        "pymupdf/layout",
+        "pymupdf_layout",
+        "pymupdf/mupdf-devel",
+        "mupdf-devel/",
+        "onnxruntime/transformers",
+        "onnxruntime/quantization",
+        "onnxruntime/tools",
+        "onnxruntime/datasets",
+        "onnxruntime/training",
+        "pypdfium2",
+        "networkx/",
+        "/__pycache__/",
+    )
+    if any(frag in norm for frag in skip_fragments):
+        return True
+    skip_exts = (".pyi", ".h", ".hpp", ".c", ".cpp", ".cc", ".lib", ".pdb", ".a")
+    if norm.endswith(skip_exts):
+        return True
+    return False
+
+
+def _filter_toc(entries):
+    kept = []
+    for entry in entries:
+        # В datas/binaries до Analysis это пары (src, dst); после Analysis — тройки (dst, src, kind)
+        if len(entry) == 2:
+            src, dst = entry
+            if _is_bloat_path(src) or _is_bloat_path(dst):
+                continue
+        else:
+            dst, src = entry[0], entry[1]
+            if _is_bloat_path(src) or _is_bloat_path(dst):
+                continue
+        kept.append(entry)
+    return kept
+
+
 def _add_collect_all(pkg):
     if not _has(pkg):
         return
     d, b, h = collect_all(pkg)
-    datas.extend(d)
-    binaries.extend(b)
-    hiddenimports.extend(h)
+    datas.extend(_filter_toc(d))
+    binaries.extend(_filter_toc(b))
+    hiddenimports.extend(
+        mod for mod in h
+        if not mod.startswith(("pymupdf.layout", "pymupdf_layout"))
+    )
 
 
 def _add_data(pkg):
     if _has(pkg):
         try:
-            datas.extend(collect_data_files(pkg))
+            datas.extend(_filter_toc(collect_data_files(pkg)))
         except Exception:
             pass
 
@@ -72,7 +127,7 @@ def _add_data(pkg):
 def _add_binaries(pkg):
     if _has(pkg):
         try:
-            binaries.extend(collect_dynamic_libs(pkg))
+            binaries.extend(_filter_toc(collect_dynamic_libs(pkg)))
         except Exception:
             pass
 
@@ -92,13 +147,11 @@ def _add_metadata(dist_name):
         pass
 
 
-# Ключевые пакеты с данными, ONNX-моделями и нативными DLL
+# Ключевые пакеты с данными, ONNX-моделями (magika) и нативными DLL
 _add_collect_all("magika")
 _add_collect_all("pymupdf")
 _add_collect_all("pymupdf4llm")
-_add_collect_all("pymupdf_layout")
 _add_binaries("onnxruntime")
-_add_data("onnxruntime")
 _add_submodules("onnxruntime.capi")
 _add_data("markitdown")
 _add_submodules("markitdown")
@@ -108,13 +161,24 @@ _add_data("docx")
 _add_data("pdfminer")
 _add_submodules("pdfminer")
 _add_submodules("pdfplumber")
-_add_binaries("pypdfium2")
 _add_submodules("charset_normalizer")
 
 if ICON_PATH.is_file():
     datas.append((str(ICON_PATH), "."))
 
 excludes = [
+    # Неиспользуемые тяжёлые зависимости PyMuPDF 2.2 / pdfplumber / onnxruntime
+    "pymupdf.layout",
+    "pymupdf_layout",
+    "networkx",
+    "pypdfium2",
+    "pypdfium2_raw",
+    "onnxruntime.transformers",
+    "onnxruntime.quantization",
+    "onnxruntime.tools",
+    "onnxruntime.datasets",
+    "onnxruntime.training",
+    # Неиспользуемые GUI / ML / научные / dev-пакеты
     "PySide6",
     "PyQt5",
     "PyQt6",
@@ -132,6 +196,13 @@ excludes = [
     "notebook",
     "pytest",
     "sphinx",
+    # Неиспользуемые крупные модули stdlib
+    "idlelib",
+    "turtledemo",
+    "tkinter.test",
+    "ensurepip",
+    "venv",
+    "lib2to3",
 ]
 
 a = Analysis(
@@ -148,28 +219,61 @@ a = Analysis(
     optimize=0,
 )
 
+# Повторная очистка после PyInstaller hooks (на случай транзитивного захвата)
+a.datas = _filter_toc(a.datas)
+a.binaries = _filter_toc(a.binaries)
+
 pyz = PYZ(a.pure)
 
 # console=True сохраняет полноценный stdout/stderr и exit code для CLI и CI;
 # при двойном клике/SendTo run.py автоматически скрывает собственную консоль для GUI.
-exe = EXE(
-    pyz,
-    a.scripts,
-    a.binaries,
-    a.datas,
-    [],
-    name="ConverterUnified",
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=False,
-    upx_exclude=[],
-    runtime_tmpdir=None,
-    console=True,
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-    icon=str(ICON_PATH) if ICON_PATH.is_file() else None,
-)
+if BUILD_MODE == "onedir":
+    exe = EXE(
+        pyz,
+        a.scripts,
+        [],
+        exclude_binaries=True,
+        name="ConverterUnified",
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        console=True,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+        icon=str(ICON_PATH) if ICON_PATH.is_file() else None,
+    )
+    coll = COLLECT(
+        exe,
+        a.binaries,
+        a.datas,
+        strip=False,
+        upx=False,
+        upx_exclude=[],
+        name="ConverterUnified",
+    )
+else:
+    exe = EXE(
+        pyz,
+        a.scripts,
+        a.binaries,
+        a.datas,
+        [],
+        name="ConverterUnified",
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        upx_exclude=[],
+        runtime_tmpdir=None,
+        console=True,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+        icon=str(ICON_PATH) if ICON_PATH.is_file() else None,
+    )

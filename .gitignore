@@ -40,6 +40,7 @@ MANIFEST
 .converter_corrections.db-*
 ConverterUnified.exe
 ConverterUnified.ico
+benchmarks/_generated/
 
 # Installer logs
 pip-log.txt
