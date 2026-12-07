@@ -109,13 +109,13 @@ jobs:
           $tag = if ($env:REF_TYPE -eq 'tag') { $env:REF_NAME } else { $env:INPUT_TAG }
           if (-not $tag) { throw 'Release tag is empty' }
           $exeMb = [math]::Round((Get-Item -LiteralPath 'release_assets\ConverterUnified.exe').Length / 1MB, 1)
-          $notes = @"
-          ## Converter Unified $tag (Windows x64)
+          $notes = @'
+          ## Converter Unified __TAG__ (Windows x64)
 
           Автономная сборка **GUI (`tkinter`) + CLI** — Python не требуется.
 
           ### Состав релиза
-          - **`ConverterUnified.exe`** (~$exeMb МБ) — готовое приложение:
+          - **`ConverterUnified.exe`** (~__EXE_MB__ МБ) — готовое приложение:
             - двойной клик или перетаскивание файлов/папок → открывается графическое окно;
             - запуск с флагами (`--auto`, `--mode md|compress|pdf|word`, `--help`, `--check`, `--version`) → быстрый CLI;
             - кнопка «Меню «Отправить»» прямо в окне программы.
@@ -133,7 +133,7 @@ jobs:
           ### Примечания
           - Для распознавания сканов (OCR) выполните `.\setup-ocr.ps1`.
           - Для экспорта Word/RTF → PDF (`--mode word`) требуется установленный настольный Microsoft Word.
-          "@
+          '@.Replace('__TAG__', $tag).Replace('__EXE_MB__', "$exeMb")
           $notesFile = Join-Path $env:RUNNER_TEMP 'release_notes.md'
           $notes | Set-Content -LiteralPath $notesFile -Encoding utf8
 
