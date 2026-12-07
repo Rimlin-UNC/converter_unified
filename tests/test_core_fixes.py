@@ -83,29 +83,99 @@ class CoreFixesTests(unittest.TestCase):
         self.assertIn('5 000 руб.', cleaned)
 
     def test_convert_word_to_pdf_opens_readonly_and_never_saves_source(self):
-        fake_doc = MagicMock()
-        fake_word = MagicMock()
-        fake_word.Documents.Open.return_value = fake_doc
-        fake_client = MagicMock()
-        fake_client.Dispatch.return_value = fake_word
-        fake_client.DispatchEx.return_value = fake_word
-        fake_wc = types.SimpleNamespace(client=fake_client)
-
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / 'contract.docx'
             dst = Path(tmp) / 'contract.pdf'
             src.write_bytes(b'PK')
+
+            def write_pdf(*args, **kwargs):
+                target = Path(kwargs.get('OutputFileName') or args[0])
+                target.write_bytes(b'%PDF-1.4\n%%EOF\n')
+
+            fake_doc = MagicMock()
+            fake_doc.ExportAsFixedFormat.side_effect = write_pdf
+            fake_word = MagicMock()
+            fake_word.Documents.Open.return_value = fake_doc
+            fake_client = MagicMock()
+            fake_client.Dispatch.return_value = fake_word
+            fake_client.DispatchEx.return_value = fake_word
+            fake_wc = types.SimpleNamespace(client=fake_client)
+
             with patch.object(cu, '_ensure_win32com', return_value=(fake_wc, object())):
                 for use_export in (False, True):
+                    dst.unlink(missing_ok=True)
+                    fake_client.reset_mock()
                     fake_word.reset_mock()
                     fake_doc.reset_mock()
+                    fake_doc.ExportAsFixedFormat.side_effect = write_pdf
                     self.assertTrue(cu.convert_word_to_pdf(src, dst, use_export=use_export))
+                    fake_client.DispatchEx.assert_called_once_with(cu.WORD_COM_APP_EX)
                     self.assertEqual(fake_word.AutomationSecurity, cu.WORD_AUTOMATION_SECURITY)
                     _, kwargs = fake_word.Documents.Open.call_args
                     self.assertTrue(kwargs.get('ReadOnly'))
                     self.assertFalse(kwargs.get('AddToRecentFiles'))
                     self.assertFalse(kwargs.get('Visible'))
+                    self.assertFalse(kwargs.get('ConfirmConversions'))
+                    _, exp_kwargs = fake_doc.ExportAsFixedFormat.call_args
+                    self.assertEqual(exp_kwargs.get('ExportFormat'), cu.WORD_PDF_FORMAT)
+                    self.assertNotIn('FileFormat', exp_kwargs)
                     fake_doc.Close.assert_called_once_with(False)
+
+    def test_convert_word_to_pdf_fallbacks_and_protected_view_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'doc.docx'
+            dst = Path(tmp) / 'doc.pdf'
+            src.write_bytes(b'PK')
+
+            # Fallback: ExportAsFixedFormat -> SaveAs2 -> SaveAs
+            fake_doc = MagicMock()
+            fake_doc.ExportAsFixedFormat.side_effect = RuntimeError('no export')
+            fake_doc.SaveAs2.side_effect = RuntimeError('no saveas2')
+            fake_doc.SaveAs.side_effect = lambda out, FileFormat=17: Path(out).write_bytes(b'%PDF-1.4')
+            fake_word = MagicMock()
+            fake_word.Documents.Open.return_value = fake_doc
+            fake_client = MagicMock()
+            fake_client.DispatchEx.side_effect = RuntimeError('no dispatchex')
+            fake_client.Dispatch.return_value = fake_word
+            fake_wc = types.SimpleNamespace(client=fake_client)
+
+            with patch.object(cu, '_ensure_win32com', return_value=(fake_wc, object())):
+                self.assertTrue(cu.convert_word_to_pdf(src, dst, retries=1, use_export=False))
+                fake_doc.SaveAs.assert_called_once()
+                fake_doc.Close.assert_called_once_with(False)
+
+            # Protected View (Documents.Open returns None) gives actionable Russian error
+            fake_word.Documents.Open.return_value = None
+            with patch.object(cu, '_ensure_win32com', return_value=(fake_wc, object())):
+                with self.assertRaises(RuntimeError) as ctx:
+                    cu.convert_word_to_pdf(src, dst, retries=1, use_export=False)
+                self.assertIn('Защищённый просмотр', str(ctx.exception))
+
+            # Silent 0-byte output raises RuntimeError
+            dst.unlink(missing_ok=True)
+            empty_doc = MagicMock()
+            empty_doc.ExportAsFixedFormat.side_effect = lambda **kw: Path(kw['OutputFileName']).write_bytes(b'')
+            fake_word.Documents.Open.return_value = empty_doc
+            with patch.object(cu, '_ensure_win32com', return_value=(fake_wc, object())):
+                with self.assertRaises(RuntimeError) as ctx:
+                    cu.convert_word_to_pdf(src, dst, retries=1, use_export=False)
+                self.assertIn('без создания PDF', str(ctx.exception))
+
+    def test_scan_paths_continues_after_unreadable_subfolder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            good = root / 'ok.docx'
+            good.write_bytes(b'PK')
+
+            def fake_walk(top, onerror=None):
+                if onerror is not None:
+                    err = PermissionError(13, 'Access denied', str(root / 'secret'))
+                    onerror(err)
+                yield str(root), ['secret'], ['ok.docx']
+
+            with patch('converter_unified.os.walk', side_effect=fake_walk):
+                res = cu.scan_paths([str(root)])
+            self.assertEqual(res['word'], [good])
 
     def test_scan_paths_skips_generated_scan_and_compressed_in_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -133,13 +203,14 @@ class CoreFixesTests(unittest.TestCase):
             src.write_text('hello', encoding='utf-8')
             cancel = threading.Event()
             cancel.set()
-            stats = cu.run_batch_tasks(
-                [('file_md', False, src, 0.0, 0.0)],
-                use_cache=False,
-                threads=1,
-                log_callback=lambda _m: None,
-                cancel_event=cancel,
-            )
+            with patch.object(cu, 'CORRECTIONS_DB_NAME', str(Path(tmp) / '.test_corr.db')):
+                stats = cu.run_batch_tasks(
+                    [('file_md', False, src, 0.0, 0.0)],
+                    use_cache=False,
+                    threads=1,
+                    log_callback=lambda _m: None,
+                    cancel_event=cancel,
+                )
             self.assertTrue(stats['cancelled'])
             self.assertEqual(stats['success'], 0)
             self.assertFalse(src.with_suffix('.md').exists())
@@ -157,6 +228,13 @@ class CoreFixesTests(unittest.TestCase):
         self.assertEqual(launcher.decide_launch_mode(['--cli', 'a.pdf']), ('cli', ['a.pdf']))
         self.assertEqual(launcher.decide_launch_mode(['--gui', 'a.pdf']), ('gui', ['a.pdf']))
         self.assertEqual(launcher.decide_launch_mode(['--gui-smoke']), ('gui_smoke', []))
+        with tempfile.TemporaryDirectory() as tmp:
+            dash_file = Path(tmp) / '-отчёт.docx'
+            dash_file.write_bytes(b'PK')
+            self.assertEqual(
+                launcher.decide_launch_mode([str(dash_file)]),
+                ('gui', [str(dash_file)]),
+            )
 
     def test_smart_ocr_fallback_does_not_repeat_uninstalled_engines(self):
         calls = []

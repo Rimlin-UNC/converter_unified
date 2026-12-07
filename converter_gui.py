@@ -4,36 +4,571 @@
 converter_gui.py — лёгкий графический интерфейс Converter Unified (tkinter/ttk).
 
 Использует общую логику converter_unified.py без дублирования обработки.
+По умолчанию выбран режим Word / RTF → PDF с эффектами сканера (scan).
 """
 
+from dataclasses import dataclass
 import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
 
 import converter_unified as cu
 
+DEFAULT_MODE = "word"
+DEFAULT_WORD_MODE = "scan"
+
+MODE_ITEMS = [
+    (
+        "word",
+        "Word / RTF → PDF (скан)",
+        "Экспорт .docx, .doc, .rtf через Microsoft Word (Windows)",
+    ),
+    (
+        "pdf",
+        "PDF → PDF с эффектами скана",
+        "Растеризация PDF: DPI, JPEG, поворот, артефакты",
+    ),
+    (
+        "compress",
+        "Сжать PDF без потерь",
+        "Оптимизация структуры (*_сжатый.pdf), текст сохранён",
+    ),
+    (
+        "md",
+        "Конвертировать в Markdown",
+        "Word, PDF (текст + OCR сканов), HTML, TXT, EPUB",
+    ),
+]
+
+MODE_TITLES = {key: title for key, title, _ in MODE_ITEMS}
+
 WORD_MODE_ITEMS = [
+    ("scan", "scan — PDF с эффектами сканера (по умолчанию)"),
     ("normal", "normal — обычный PDF"),
-    ("scan", "scan — PDF с эффектами сканера"),
     ("safe-flatten", "safe-flatten — сплющить страницы в растр"),
     ("safe-asis", "safe-asis — экспорт как есть (без метаданных)"),
     ("safe-transparent", "safe-transparent — прозрачные заглушки вместо фото"),
 ]
 
+CATEGORY_LABELS = {
+    "word": "Word/RTF",
+    "pdf": "PDF",
+    "text": "TXT",
+    "html": "HTML",
+    "data": "Данные",
+    "epub": "EPUB",
+}
+
+CATEGORY_ORDER = ("word", "pdf", "text", "html", "data", "epub")
+
+SUPPORTED_EXTS_DISPLAY = (
+    ".docx, .doc, .rtf, .pdf, .txt, .html, .htm, .csv, .json, .xml, .epub"
+)
+
 SUPPORTED_DIALOG_TYPES = [
     (
         "Поддерживаемые документы",
-        "*.pdf *.docx *.doc *.rtf *.txt *.html *.htm *.csv *.json *.xml *.epub",
+        "*.docx *.doc *.rtf *.pdf *.txt *.html *.htm *.csv *.json *.xml *.epub",
     ),
-    ("PDF", "*.pdf"),
     ("Word / RTF", "*.docx *.doc *.rtf"),
+    ("PDF", "*.pdf"),
     ("Текст и веб", "*.txt *.html *.htm *.csv *.json *.xml *.epub"),
     ("Все файлы", "*.*"),
 ]
+
+CHECK_ON = "\u2611"   # ☑ (BMP — безопасен для Tcl/Tk 8.6)
+CHECK_OFF = "\u2610"  # ☐ (BMP — безопасен для Tcl/Tk 8.6)
+
+_ASTRAL_REPLACEMENTS = {
+    "\U0001f4c1": "[Папка]",
+    "\U0001f4c2": "[Папка]",
+    "\U0001f4c4": "[Файл]",
+    "\U0001f4be": "[Кэш]",
+    "\U0001f504": "[>>]",
+    "\U0001f4da": "[База]",
+    "\U0001f4dd": "[*]",
+    "\U0001f4ca": "[*]",
+    "\U0001f680": "[>>]",
+    "\U0001f4d5": "[PDF]",
+    "\U0001f310": "[HTML]",
+    "\U0001f4d6": "[EPUB]",
+    "\U0001f5a8": "[*]",
+    "\U0001f9e0": "[*]",
+    "\U0001f4cc": "[*]",
+    "\U0001f4cb": "[*]",
+    "\U0001f4ed": "[*]",
+    "\U0001f50d": "[*]",
+}
+
+
+def tk_safe(text):
+    """Заменяет символы выше BMP (U+FFFF) для совместимости со всеми сборками Tcl/Tk."""
+    s = str(text)
+    if all(ord(ch) <= 0xFFFF for ch in s):
+        return s
+    out = []
+    for ch in s:
+        if ord(ch) <= 0xFFFF:
+            out.append(ch)
+        else:
+            out.append(_ASTRAL_REPLACEMENTS.get(ch, ""))
+    return "".join(out)
+
+
+def clean_raw_path(raw):
+    """Нормализует путь, не ломая имена файлов с апострофами и пробелами."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    candidate = Path(text)
+    if not candidate.exists() and len(text) >= 2:
+        if (text[0] == '"' and text[-1] == '"') or (text[0] == "'" and text[-1] == "'"):
+            unquoted = text[1:-1].strip()
+            if unquoted:
+                text = unquoted
+    return Path(os.path.normpath(text))
+
+
+def _split_tcl_list(text):
+    """Разбирает строку Tcl-списка вида '{C:/dir a/1.docx} C:/2.docx' без экземпляра Tk."""
+    items = []
+    buf = []
+    in_brace = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and not in_brace and i + 1 < n and text[i + 1] in (" ", "\t", "{", "}"):
+            buf.append(text[i + 1])
+            i += 2
+            continue
+        if ch == "{":
+            if in_brace > 0:
+                buf.append(ch)
+            in_brace += 1
+            i += 1
+            continue
+        if ch == "}" and in_brace > 0:
+            in_brace -= 1
+            if in_brace > 0:
+                buf.append(ch)
+            elif buf or not items:
+                items.append("".join(buf))
+                buf = []
+            i += 1
+            continue
+        if ch.isspace() and in_brace == 0:
+            if buf:
+                items.append("".join(buf))
+                buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    if buf:
+        items.append("".join(buf))
+    return [item for item in items if item]
+
+
+def split_dialog_paths(chosen, splitlist=None):
+    """Безопасно преобразует результат filedialog.askopenfilenames в list[str]."""
+    if not chosen:
+        return []
+    if isinstance(chosen, os.PathLike):
+        text = str(chosen)
+        return [text] if text else []
+    if isinstance(chosen, str):
+        stripped = chosen.strip()
+        if not stripped:
+            return []
+        if Path(stripped).exists():
+            return [stripped]
+        if splitlist is not None:
+            try:
+                return [str(x) for x in splitlist(chosen) if str(x)]
+            except Exception:
+                pass
+        return _split_tcl_list(stripped)
+    return [str(x) for x in chosen if str(x)]
+
+
+def format_file_size(num_bytes):
+    """Форматирует размер файла в компактный русский вид."""
+    size = max(0, int(num_bytes))
+    if size < 1024:
+        return f"{size} Б"
+    for unit in ("КБ", "МБ", "ГБ"):
+        size /= 1024.0
+        if size < 1024.0 or unit == "ГБ":
+            return f"{size:.0f} {unit}" if size >= 100 else f"{size:.1f} {unit}"
+    return f"{num_bytes} Б"
+
+
+def _path_key(path):
+    try:
+        return os.path.normcase(str(path.resolve()))
+    except OSError:
+        return os.path.normcase(os.path.abspath(str(path)))
+
+
+@dataclass
+class FileEntry:
+    path: Path
+    key: str
+    category: str
+    size_bytes: int
+    explicit: bool
+    location_label: str
+    is_compressed_artifact: bool = False
+    is_scan_artifact: bool = False
+    checked: bool = True
+
+    @property
+    def name(self):
+        return self.path.name
+
+
+def is_entry_compatible(entry, mode):
+    """Проверяет, подходит ли файл под выбранный режим обработки."""
+    if mode == "word":
+        return entry.category == "word"
+    if mode == "pdf":
+        return entry.category == "pdf" and (entry.explicit or not entry.is_scan_artifact)
+    if mode == "compress":
+        return entry.category == "pdf" and (
+            entry.explicit or not entry.is_compressed_artifact
+        )
+    if mode == "md":
+        return entry.category in CATEGORY_LABELS and (
+            entry.explicit or not entry.is_scan_artifact
+        )
+    return False
+
+
+def entry_status_label(entry, mode):
+    """Короткая подпись статуса файла в таблице для активного режима."""
+    if is_entry_compatible(entry, mode):
+        return "К обработке" if entry.checked else "Не отмечен"
+    if mode == "compress" and entry.is_compressed_artifact and not entry.explicit:
+        return "Уже сжатый"
+    if entry.category == "word" and mode in ("pdf", "compress"):
+        return "Нужен Word → PDF"
+    if entry.category == "pdf" and mode == "word":
+        return "Нужен режим PDF"
+    return "Нужен Markdown"
+
+
+def format_category_breakdown(entries):
+    counts = {}
+    for entry in entries:
+        counts[entry.category] = counts.get(entry.category, 0) + 1
+    parts = []
+    for key in CATEGORY_ORDER:
+        cnt = counts.get(key, 0)
+        if cnt:
+            parts.append(f"{CATEGORY_LABELS[key]}: {cnt}")
+    return ", ".join(parts)
+
+
+def suggest_mode_for_entries(entries, current_mode):
+    """Подбирает подходящий режим, если отмеченные файлы несовместимы с текущим."""
+    if not entries:
+        return None
+    cats = {e.category for e in entries}
+    if cats == {"word"} and current_mode != "word":
+        return "word", MODE_TITLES["word"]
+    if cats == {"pdf"}:
+        if current_mode == "compress" and any(
+            not e.is_compressed_artifact or e.explicit for e in entries
+        ):
+            return None
+        if current_mode != "pdf":
+            return "pdf", MODE_TITLES["pdf"]
+    if current_mode != "md":
+        return "md", MODE_TITLES["md"]
+    return None
+
+
+def scan_input_paths(raw_paths):
+    """
+    Сканирует список файлов/папок в потокобезопасном режиме.
+
+    Возвращает (entries: list[FileEntry], warnings: list[str]).
+    Явно выбранные файлы помечаются explicit=True и не отбрасываются по маске
+    *_сжатый.pdf / *_скан_123KB.pdf.
+    """
+    entries = []
+    warnings = []
+    local_seen = {}
+
+    def _add(entry):
+        prev = local_seen.get(entry.key)
+        if prev is not None:
+            if entry.explicit and not prev.explicit:
+                prev.explicit = True
+                prev.checked = True
+            return
+        local_seen[entry.key] = entry
+        entries.append(entry)
+
+    for raw in raw_paths:
+        p = clean_raw_path(raw)
+        if p is None:
+            continue
+        if not p.exists():
+            warnings.append(f"⚠️  Путь не найден: {p}")
+            continue
+
+        if p.is_file():
+            if p.name.startswith("~$"):
+                warnings.append(f"⚠️  Временный файл Word пропущен: {p.name}")
+                continue
+            category = cu.classify_file_category(p)
+            if category is None:
+                ext = p.suffix or "(без расширения)"
+                warnings.append(
+                    f"⚠️  Неподдерживаемый формат {ext}: {p.name} "
+                    f"(поддерживаются: {SUPPORTED_EXTS_DISPLAY})"
+                )
+                continue
+            try:
+                size = p.stat().st_size
+            except OSError:
+                size = 0
+            _add(
+                FileEntry(
+                    path=p,
+                    key=_path_key(p),
+                    category=category,
+                    size_bytes=size,
+                    explicit=True,
+                    location_label=str(p.parent),
+                    is_compressed_artifact=cu.is_compressed_pdf(p),
+                    is_scan_artifact=cu.is_generated_scan_pdf(p),
+                    checked=True,
+                )
+            )
+            continue
+
+        if p.is_dir():
+            folder_entries = []
+            access_errors = []
+            root_name = p.name or str(p)
+            for f in cu._iter_dir_files_safe(
+                p,
+                on_error=lambda err: access_errors.append(
+                    str(getattr(err, "filename", p))
+                ),
+            ):
+                if cu.is_generated_scan_pdf(f):
+                    continue
+                category = cu.classify_file_category(f)
+                if category is None:
+                    continue
+                try:
+                    size = f.stat().st_size
+                except OSError:
+                    size = 0
+                try:
+                    rel_parent = f.parent.relative_to(p)
+                    loc = (
+                        root_name
+                        if str(rel_parent) in ("", ".")
+                        else os.path.join(root_name, str(rel_parent))
+                    )
+                except ValueError:
+                    loc = str(f.parent)
+                folder_entries.append(
+                    FileEntry(
+                        path=f,
+                        key=_path_key(f),
+                        category=category,
+                        size_bytes=size,
+                        explicit=False,
+                        location_label=loc,
+                        is_compressed_artifact=cu.is_compressed_pdf(f),
+                        is_scan_artifact=False,
+                        checked=True,
+                    )
+                )
+            for bad_dir in access_errors[:5]:
+                warnings.append(f"⚠️  Нет доступа к папке: {bad_dir}")
+            if len(access_errors) > 5:
+                warnings.append(
+                    f"⚠️  И ещё папок без доступа: {len(access_errors) - 5}"
+                )
+            if not folder_entries:
+                warnings.append(
+                    f"⚠️  В папке не найдено поддерживаемых документов: {p}"
+                )
+            folder_entries.sort(
+                key=lambda e: (e.location_label.lower(), e.name.lower())
+            )
+            for entry in folder_entries:
+                _add(entry)
+            continue
+
+        warnings.append(f"⚠️  Пропущен неподдерживаемый объект: {p}")
+
+    return entries, warnings
+
+
+class FileSelectionModel:
+    """Модель списка файлов с индивидуальными галочками (не зависит от tkinter)."""
+
+    def __init__(self):
+        self._entries = []
+        self._by_key = {}
+
+    def __len__(self):
+        return len(self._entries)
+
+    @property
+    def entries(self):
+        return list(self._entries)
+
+    def get(self, key):
+        return self._by_key.get(key)
+
+    def merge_entries(self, new_entries):
+        """Добавляет новые файлы без сброса уже выставленных галочек."""
+        added = 0
+        upgraded = 0
+        for entry in new_entries:
+            existing = self._by_key.get(entry.key)
+            if existing is not None:
+                if entry.explicit and not existing.explicit:
+                    existing.explicit = True
+                    existing.checked = True
+                    upgraded += 1
+                continue
+            self._by_key[entry.key] = entry
+            self._entries.append(entry)
+            added += 1
+        return added, upgraded
+
+    def ingest_paths(self, raw_paths):
+        """Синхронно сканирует и добавляет пути (удобно для тестов и smoke-проверки)."""
+        scanned, warnings = scan_input_paths(raw_paths)
+        added, upgraded = self.merge_entries(scanned)
+        return added, upgraded, warnings
+
+    def toggle(self, key):
+        entry = self._by_key.get(key)
+        if entry is None:
+            return None
+        entry.checked = not entry.checked
+        return entry.checked
+
+    def set_checked(self, keys, value):
+        flag = bool(value)
+        changed = 0
+        for key in keys:
+            entry = self._by_key.get(key)
+            if entry is not None and entry.checked != flag:
+                entry.checked = flag
+                changed += 1
+        return changed
+
+    def toggle_group(self, keys):
+        """Если среди keys есть хотя бы один снятый — отмечает все; иначе снимает все."""
+        valid = [self._by_key[k] for k in keys if k in self._by_key]
+        if not valid:
+            return False
+        target = any(not e.checked for e in valid)
+        for entry in valid:
+            entry.checked = target
+        return target
+
+    def remove(self, keys):
+        to_remove = set(keys)
+        if not to_remove:
+            return 0
+        before = len(self._entries)
+        self._entries = [e for e in self._entries if e.key not in to_remove]
+        for key in to_remove:
+            self._by_key.pop(key, None)
+        return before - len(self._entries)
+
+    def clear(self):
+        self._entries.clear()
+        self._by_key.clear()
+
+    def get_visible_entries(self, mode, only_compatible=False, query=""):
+        q = (query or "").strip().lower()
+        out = []
+        for entry in self._entries:
+            if only_compatible and not is_entry_compatible(entry, mode):
+                continue
+            if q:
+                haystack = (
+                    f"{entry.name} {entry.location_label} "
+                    f"{CATEGORY_LABELS.get(entry.category, '')}"
+                ).lower()
+                if q not in haystack:
+                    continue
+            out.append(entry)
+        return out
+
+    def get_runnable_files(self, mode):
+        return [
+            e.path
+            for e in self._entries
+            if e.checked and is_entry_compatible(e, mode)
+        ]
+
+    def get_checked_incompatible(self, mode):
+        return [
+            e
+            for e in self._entries
+            if e.checked and not is_entry_compatible(e, mode)
+        ]
+
+    def count_stats(self, mode):
+        total = len(self._entries)
+        compatible_total = 0
+        runnable = 0
+        checked_total = 0
+        checked_incompatible = 0
+        for entry in self._entries:
+            compat = is_entry_compatible(entry, mode)
+            if compat:
+                compatible_total += 1
+            if entry.checked:
+                checked_total += 1
+                if compat:
+                    runnable += 1
+                else:
+                    checked_incompatible += 1
+        return {
+            "total": total,
+            "compatible_total": compatible_total,
+            "incompatible_total": total - compatible_total,
+            "checked_total": checked_total,
+            "runnable": runnable,
+            "checked_incompatible": checked_incompatible,
+        }
+
+    def format_summary(self, mode):
+        stats = self.count_stats(mode)
+        if stats["total"] == 0:
+            return "Файлы не выбраны", "muted"
+        parts = [f"Отмечено к запуску: {stats['runnable']} из {stats['compatible_total']}"]
+        if stats["incompatible_total"] > 0:
+            parts.append(f"другой формат: {stats['incompatible_total']}")
+        parts.append(f"всего: {stats['total']}")
+        breakdown = format_category_breakdown(self._entries)
+        if breakdown:
+            parts.append(breakdown)
+        tone = "ok" if stats["runnable"] > 0 else "warn"
+        return "  •  ".join(parts), tone
 
 
 def _enable_windows_hidpi():
@@ -69,7 +604,10 @@ def _open_in_file_manager(path):
         return
     try:
         if sys.platform == "win32":
-            os.startfile(str(folder))
+            if target.is_file():
+                subprocess.Popen(["explorer", "/select,", str(target)])
+            else:
+                os.startfile(str(folder))
         elif sys.platform == "darwin":
             subprocess.Popen(["open", str(folder)])
         else:
@@ -161,18 +699,10 @@ def _format_scan_summary(scan_result):
     if total == 0:
         return "Поддерживаемых файлов не найдено"
     parts = [f"Всего: {total}"]
-    labels = [
-        ("pdf", "PDF"),
-        ("word", "Word/RTF"),
-        ("text", "TXT"),
-        ("html", "HTML"),
-        ("data", "Данные"),
-        ("epub", "EPUB"),
-    ]
-    for key, label in labels:
+    for key in CATEGORY_ORDER:
         cnt = len(scan_result.get(key, ()))
         if cnt:
-            parts.append(f"{label}: {cnt}")
+            parts.append(f"{CATEGORY_LABELS[key]}: {cnt}")
     return "  •  ".join(parts)
 
 
@@ -196,8 +726,8 @@ class ConverterApp:
         self.ttk = ttk
         self.root = root
         self.root.title(f"Converter Unified v{cu.VERSION}")
-        self.root.geometry("920x700")
-        self.root.minsize(780, 580)
+        self.root.geometry("980x740")
+        self.root.minsize(820, 620)
         self.root.configure(bg=self.BG)
 
         icon_path = _find_icon_path()
@@ -207,9 +737,9 @@ class ConverterApp:
             except Exception:
                 pass
 
-        self.paths = []
-        self._path_keys = set()
-        self._scan_token = 0
+        self.model = FileSelectionModel()
+        self._active_scans = 0
+        self._clear_epoch = 0
         self._ui_queue = queue.Queue()
         self._running = False
         self._cancel_event = threading.Event()
@@ -218,12 +748,17 @@ class ConverterApp:
         self._run_started = 0.0
         self._run_errors = 0
         self._run_cache = 0
+        self._mode_radios = []
+        self._visible_keys = []
+        self._iid_to_key = {}
+        self._key_to_iid = {}
+        self._next_iid = 0
 
         self.font_family = "Segoe UI" if sys.platform == "win32" else "TkDefaultFont"
         self.mono_family = "Consolas" if sys.platform == "win32" else "TkFixedFont"
 
-        # Переменные формы
-        self.mode_var = tk.StringVar(value="md")
+        # Переменные формы — по умолчанию Word / RTF → PDF с эффектом скана
+        self.mode_var = tk.StringVar(value=DEFAULT_MODE)
         self.word_mode_var = tk.StringVar(value=WORD_MODE_ITEMS[0][1])
         self.ocr_engine_var = tk.StringVar(value="tesseract")
         self.ocr_lang_var = tk.StringVar(value=cu.OCR_LANG_DEFAULT)
@@ -234,6 +769,9 @@ class ConverterApp:
         self.auto_source_var = tk.BooleanVar(value=False)
         self.use_cache_var = tk.BooleanVar(value=True)
         self.grayscale_var = tk.BooleanVar(value=False)
+
+        self.only_compatible_var = tk.BooleanVar(value=False)
+        self.filter_var = tk.StringVar(value="")
 
         self.dpi_var = tk.StringVar(value="100")
         self.quality_var = tk.StringVar(value="50")
@@ -251,6 +789,9 @@ class ConverterApp:
         self._setup_styles()
         self._build_layout()
         self._render_mode_options()
+        self._refresh_tree()
+
+        self.filter_var.trace_add("write", lambda *_a: self._refresh_tree())
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(60, self._poll_queue)
@@ -302,6 +843,18 @@ class ConverterApp:
             font=(self.font_family, 8),
         )
         style.configure(
+            "CardOk.TLabel",
+            background=self.CARD,
+            foreground=self.OK,
+            font=(self.font_family, 8, "bold"),
+        )
+        style.configure(
+            "CardWarn.TLabel",
+            background=self.CARD,
+            foreground=self.WARN,
+            font=(self.font_family, 8, "bold"),
+        )
+        style.configure(
             "Card.TRadiobutton",
             background=self.CARD,
             foreground=self.TEXT,
@@ -313,28 +866,44 @@ class ConverterApp:
             foreground=self.TEXT,
             font=(self.font_family, 9),
         )
-        style.configure("TButton", font=(self.font_family, 9), padding=(10, 5))
+        style.configure("TButton", font=(self.font_family, 9), padding=(10, 4))
+        style.configure("Small.TButton", font=(self.font_family, 8), padding=(7, 2))
+        style.configure(
+            "Files.Treeview",
+            font=(self.font_family, 9),
+            rowheight=24,
+            background="#ffffff",
+            fieldbackground="#ffffff",
+            foreground=self.TEXT,
+        )
+        style.configure(
+            "Files.Treeview.Heading",
+            font=(self.font_family, 8, "bold"),
+        )
         style.configure("TProgressbar", thickness=14)
 
     def _make_card(self, parent):
-        outer = self.tk.Frame(
-            parent, bg=self.CARD,
-            highlightbackground=self.BORDER, highlightthickness=1,
-            bd=0, padx=14, pady=10,
+        return self.tk.Frame(
+            parent,
+            bg=self.CARD,
+            highlightbackground=self.BORDER,
+            highlightthickness=1,
+            bd=0,
+            padx=14,
+            pady=10,
         )
-        return outer
 
     def _build_layout(self):
         tk, ttk = self.tk, self.ttk
-        container = ttk.Frame(self.root, style="App.TFrame", padding=14)
+        container = ttk.Frame(self.root, style="App.TFrame", padding=12)
         container.pack(fill="both", expand=True)
         container.columnconfigure(0, weight=1)
-        container.rowconfigure(1, weight=2)
-        container.rowconfigure(4, weight=3)
+        container.rowconfigure(1, weight=4)
+        container.rowconfigure(4, weight=2)
 
         # ---- 0. Шапка ----
         header = ttk.Frame(container, style="App.TFrame")
-        header.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         header.columnconfigure(0, weight=1)
 
         title_box = ttk.Frame(header, style="App.TFrame")
@@ -346,7 +915,7 @@ class ConverterApp:
         ).pack(anchor="w")
         ttk.Label(
             title_box,
-            text="Пакетная конвертация, сжатие PDF и OCR-распознавание документов",
+            text="Word → PDF с эффектом скана, обработка PDF и OCR-распознавание документов",
             style="Sub.TLabel",
         ).pack(anchor="w")
 
@@ -360,20 +929,21 @@ class ConverterApp:
             env_box, text="Диагностика", command=self._show_diagnostics
         ).pack(side="left")
 
-        # ---- 1. Файлы и папки ----
+        # ---- 1. Файлы и папки (таблица с галочками) ----
         files_card = self._make_card(container)
-        files_card.grid(row=1, column=0, sticky="nsew", pady=(0, 10))
+        files_card.grid(row=1, column=0, sticky="nsew", pady=(0, 8))
         files_card.columnconfigure(0, weight=1)
-        files_card.rowconfigure(1, weight=1)
+        files_card.rowconfigure(2, weight=1)
 
         top_bar = ttk.Frame(files_card, style="Card.TFrame")
-        top_bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        top_bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         ttk.Label(
-            top_bar, text="Документы и папки", style="CardTitle.TLabel"
+            top_bar, text="Документы для обработки", style="CardTitle.TLabel"
         ).pack(side="left")
-        ttk.Label(
+        self.summary_label = ttk.Label(
             top_bar, textvariable=self.summary_var, style="CardMuted.TLabel"
-        ).pack(side="left", padx=(12, 0))
+        )
+        self.summary_label.pack(side="left", padx=(12, 0))
 
         btn_bar = ttk.Frame(top_bar, style="Card.TFrame")
         btn_bar.pack(side="right")
@@ -394,70 +964,135 @@ class ConverterApp:
         )
         self.btn_clear.pack(side="left")
 
-        list_wrap = tk.Frame(
-            files_card, bg="#f8fafc",
-            highlightbackground="#e2e8f0", highlightthickness=1,
+        # Панель галочек и фильтрации
+        check_bar = ttk.Frame(files_card, style="Card.TFrame")
+        check_bar.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        self.btn_check_all = ttk.Button(
+            check_bar,
+            text=f"{CHECK_ON} Выбрать все",
+            style="Small.TButton",
+            command=self._check_all_visible,
         )
-        list_wrap.grid(row=1, column=0, sticky="nsew")
-        list_wrap.columnconfigure(0, weight=1)
-        list_wrap.rowconfigure(0, weight=1)
+        self.btn_check_all.pack(side="left", padx=(0, 6))
+        self.btn_uncheck_all = ttk.Button(
+            check_bar,
+            text=f"{CHECK_OFF} Снять все",
+            style="Small.TButton",
+            command=self._uncheck_all_visible,
+        )
+        self.btn_uncheck_all.pack(side="left", padx=(0, 12))
+        self.chk_only_compat = ttk.Checkbutton(
+            check_bar,
+            text="Только подходящие для режима",
+            variable=self.only_compatible_var,
+            style="Card.TCheckbutton",
+            command=self._refresh_tree,
+        )
+        self.chk_only_compat.pack(side="left")
 
-        self.listbox = tk.Listbox(
-            list_wrap,
-            selectmode="extended",
-            activestyle="none",
-            borderwidth=0,
-            highlightthickness=0,
-            bg="#f8fafc",
-            fg=self.TEXT,
-            selectbackground="#dbeafe",
-            selectforeground=self.TEXT,
-            font=(self.font_family, 9),
-            height=5,
+        search_box = ttk.Frame(check_bar, style="Card.TFrame")
+        search_box.pack(side="right")
+        ttk.Label(search_box, text="Поиск:", style="CardMuted.TLabel").pack(
+            side="left", padx=(0, 4)
         )
-        self.listbox.grid(row=0, column=0, sticky="nsew", padx=6, pady=4)
-        self.listbox.bind("<Delete>", lambda _e: self._remove_selected())
-        self.listbox.bind("<Double-Button-1>", self._open_selected_folder)
+        self.filter_entry = ttk.Entry(
+            search_box, textvariable=self.filter_var, width=22
+        )
+        self.filter_entry.pack(side="left")
+
+        tree_wrap = tk.Frame(
+            files_card,
+            bg="#ffffff",
+            highlightbackground="#cbd5e1",
+            highlightthickness=1,
+        )
+        tree_wrap.grid(row=2, column=0, sticky="nsew")
+        tree_wrap.columnconfigure(0, weight=1)
+        tree_wrap.rowconfigure(0, weight=1)
+
+        cols = ("check", "name", "kind", "status", "size", "location")
+        self.file_tree = ttk.Treeview(
+            tree_wrap,
+            columns=cols,
+            show="headings",
+            selectmode="extended",
+            style="Files.Treeview",
+            height=8,
+        )
+        self.file_tree.heading("check", text=CHECK_ON, anchor="center")
+        self.file_tree.heading("name", text="Файл", anchor="w")
+        self.file_tree.heading("kind", text="Тип", anchor="center")
+        self.file_tree.heading("status", text="Для режима", anchor="center")
+        self.file_tree.heading("size", text="Размер", anchor="e")
+        self.file_tree.heading("location", text="Папка", anchor="w")
+
+        self.file_tree.column("check", width=42, minwidth=36, stretch=False, anchor="center")
+        self.file_tree.column("name", width=260, minwidth=140, stretch=True, anchor="w")
+        self.file_tree.column("kind", width=82, minwidth=64, stretch=False, anchor="center")
+        self.file_tree.column("status", width=136, minwidth=105, stretch=False, anchor="center")
+        self.file_tree.column("size", width=78, minwidth=60, stretch=False, anchor="e")
+        self.file_tree.column("location", width=220, minwidth=120, stretch=True, anchor="w")
+
+        self.file_tree.tag_configure("compat_checked", foreground=self.TEXT, background="#ffffff")
+        self.file_tree.tag_configure("compat_unchecked", foreground="#64748b", background="#f8fafc")
+        self.file_tree.tag_configure("incompat", foreground=self.WARN, background="#fffbeb")
+
+        self.file_tree.grid(row=0, column=0, sticky="nsew")
+        self.file_tree.bind("<Button-1>", self._on_tree_click)
+        self.file_tree.bind("<Double-Button-1>", self._on_tree_double_click)
+        self.file_tree.bind("<space>", self._on_tree_space)
+        self.file_tree.bind("<Delete>", lambda _e: self._remove_selected())
+        self.file_tree.bind("<Button-3>", self._on_tree_context_menu)
 
         sb_files = ttk.Scrollbar(
-            list_wrap, orient="vertical", command=self.listbox.yview
+            tree_wrap, orient="vertical", command=self.file_tree.yview
         )
         sb_files.grid(row=0, column=1, sticky="ns")
-        self.listbox.configure(yscrollcommand=sb_files.set)
+        self.file_tree.configure(yscrollcommand=sb_files.set)
+
+        self._tree_menu = tk.Menu(self.root, tearoff=0)
+        self._tree_menu.add_command(
+            label=f"{CHECK_ON} Отметить выделенные",
+            command=lambda: self._set_selected_checked(True),
+        )
+        self._tree_menu.add_command(
+            label=f"{CHECK_OFF} Снять отметку",
+            command=lambda: self._set_selected_checked(False),
+        )
+        self._tree_menu.add_separator()
+        self._tree_menu.add_command(
+            label="Открыть папку с файлом",
+            command=self._open_selected_folder,
+        )
+        self._tree_menu.add_command(
+            label="Убрать из списка",
+            command=self._remove_selected,
+        )
 
         ttk.Label(
             files_card,
             text=(
-                "Совет: папки сканируются рекурсивно, дубликаты пропускаются, "
-                "результат сохраняется рядом с исходником (оригиналы не изменяются). "
-                "Можно перетаскивать файлы прямо на ConverterUnified.exe."
+                f"Клик по {CHECK_ON} (или двойной клик / Пробел) — отметить или снять файл  •  "
+                "Shift/Ctrl — выделить несколько  •  ПКМ — открыть папку  •  "
+                "Обрабатываются только отмеченные файлы, оригиналы не изменяются."
             ),
             style="CardMuted.TLabel",
-        ).grid(row=2, column=0, sticky="w", pady=(6, 0))
+        ).grid(row=3, column=0, sticky="w", pady=(5, 0))
 
         # ---- 2. Режим и параметры ----
         opts_card = self._make_card(container)
-        opts_card.grid(row=2, column=0, sticky="ew", pady=(0, 10))
-        opts_card.columnconfigure(0, weight=0, minsize=290)
+        opts_card.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+        opts_card.columnconfigure(0, weight=0, minsize=305)
         opts_card.columnconfigure(1, weight=1)
 
         modes_col = ttk.Frame(opts_card, style="Card.TFrame")
         modes_col.grid(row=0, column=0, sticky="nw", padx=(0, 18))
         ttk.Label(
             modes_col, text="Режим обработки", style="CardTitle.TLabel"
-        ).pack(anchor="w", pady=(0, 6))
+        ).pack(anchor="w", pady=(0, 5))
 
-        modes = [
-            ("md", "Конвертировать в Markdown",
-             "Word, PDF (текст + OCR сканов), HTML, TXT, EPUB"),
-            ("compress", "Сжать PDF без потерь",
-             "Оптимизация структуры (*_сжатый.pdf), текст сохранён"),
-            ("pdf", "PDF → PDF с эффектами скана",
-             "Растеризация, DPI, JPEG, поворот, артефакты"),
-            ("word", "Word / RTF → PDF",
-             "Экспорт через настольный Microsoft Word (Windows)"),
-        ]
-        for value, title, desc in modes:
+        self._mode_radios = []
+        for value, title, desc in MODE_ITEMS:
             rb = ttk.Radiobutton(
                 modes_col,
                 text=title,
@@ -467,9 +1102,10 @@ class ConverterApp:
                 command=self._on_mode_change,
             )
             rb.pack(anchor="w", pady=(2, 0))
+            self._mode_radios.append(rb)
             ttk.Label(
                 modes_col, text=desc, style="CardMuted.TLabel"
-            ).pack(anchor="w", padx=(22, 0), pady=(0, 4))
+            ).pack(anchor="w", padx=(22, 0), pady=(0, 3))
 
         sep = tk.Frame(opts_card, bg="#e2e8f0", width=1)
         sep.grid(row=0, column=0, sticky="nse", padx=(0, 8))
@@ -481,7 +1117,7 @@ class ConverterApp:
 
         # ---- 3. Панель действий ----
         actions = ttk.Frame(container, style="App.TFrame")
-        actions.grid(row=3, column=0, sticky="ew", pady=(0, 10))
+        actions.grid(row=3, column=0, sticky="ew", pady=(0, 8))
 
         self.btn_start = tk.Button(
             actions,
@@ -545,11 +1181,13 @@ class ConverterApp:
             maximum=100.0,
             variable=self.progress_var,
         )
-        self.progress.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        self.progress.grid(row=1, column=0, sticky="ew", pady=(0, 6))
 
         log_wrap = tk.Frame(
-            log_card, bg="#0f172a",
-            highlightbackground="#334155", highlightthickness=1,
+            log_card,
+            bg="#0f172a",
+            highlightbackground="#334155",
+            highlightthickness=1,
         )
         log_wrap.grid(row=2, column=0, sticky="nsew")
         log_wrap.columnconfigure(0, weight=1)
@@ -564,7 +1202,7 @@ class ConverterApp:
             bg="#0f172a",
             fg="#e2e8f0",
             font=(self.mono_family, 9),
-            height=9,
+            height=6,
             padx=8,
             pady=6,
         )
@@ -586,7 +1224,7 @@ class ConverterApp:
         for key, text in WORD_MODE_ITEMS:
             if label == text or label == key:
                 return key
-        return "normal"
+        return DEFAULT_WORD_MODE
 
     def _on_mode_change(self):
         mode = self.mode_var.get()
@@ -602,7 +1240,7 @@ class ConverterApp:
                 self.dpi_var.set("100")
                 self.quality_var.set("50")
         self._render_mode_options()
-        self._schedule_scan()
+        self._refresh_tree()
 
     def _render_mode_options(self):
         ttk = self.ttk
@@ -612,7 +1250,7 @@ class ConverterApp:
         mode = self.mode_var.get()
         ttk.Label(
             self.params_col, text="Параметры режима", style="CardTitle.TLabel"
-        ).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 8))
+        ).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
 
         if mode == "md":
             ttk.Label(self.params_col, text="OCR-движок:", style="Card.TLabel").grid(
@@ -641,29 +1279,41 @@ class ConverterApp:
             ).grid(row=2, column=1, sticky="w", pady=3)
 
             ttk.Checkbutton(
-                self.params_col, text="Использовать кэш",
-                variable=self.use_cache_var, style="Card.TCheckbutton",
+                self.params_col,
+                text="Использовать кэш",
+                variable=self.use_cache_var,
+                style="Card.TCheckbutton",
             ).grid(row=2, column=2, columnspan=2, sticky="w", padx=(16, 0), pady=3)
 
             ttk.Checkbutton(
-                self.params_col, text="Принудительный OCR для всех страниц PDF",
-                variable=self.force_ocr_var, style="Card.TCheckbutton",
-            ).grid(row=3, column=0, columnspan=4, sticky="w", pady=(6, 2))
+                self.params_col,
+                text="Принудительный OCR для всех страниц PDF",
+                variable=self.force_ocr_var,
+                style="Card.TCheckbutton",
+            ).grid(row=3, column=0, columnspan=4, sticky="w", pady=(5, 2))
             ttk.Checkbutton(
-                self.params_col, text="Smart OCR (резервный движок при низком качестве)",
-                variable=self.smart_ocr_var, style="Card.TCheckbutton",
+                self.params_col,
+                text="Smart OCR (резервный движок при низком качестве)",
+                variable=self.smart_ocr_var,
+                style="Card.TCheckbutton",
             ).grid(row=4, column=0, columnspan=4, sticky="w", pady=2)
             ttk.Checkbutton(
-                self.params_col, text="Автоочистка Markdown (regex-исправления OCR)",
-                variable=self.clean_md_var, style="Card.TCheckbutton",
+                self.params_col,
+                text="Автоочистка Markdown (regex-исправления OCR)",
+                variable=self.clean_md_var,
+                style="Card.TCheckbutton",
             ).grid(row=5, column=0, columnspan=2, sticky="w", pady=2)
             ttk.Checkbutton(
-                self.params_col, text="Препроцессинг для Tesseract",
-                variable=self.preprocess_tess_var, style="Card.TCheckbutton",
+                self.params_col,
+                text="Препроцессинг для Tesseract",
+                variable=self.preprocess_tess_var,
+                style="Card.TCheckbutton",
             ).grid(row=5, column=2, columnspan=2, sticky="w", padx=(16, 0), pady=2)
             ttk.Checkbutton(
-                self.params_col, text="Автообучение OCR по парному исходнику (.docx/.doc/.rtf)",
-                variable=self.auto_source_var, style="Card.TCheckbutton",
+                self.params_col,
+                text="Автообучение OCR по парному исходнику (.docx/.doc/.rtf)",
+                variable=self.auto_source_var,
+                style="Card.TCheckbutton",
             ).grid(row=6, column=0, columnspan=4, sticky="w", pady=2)
 
         elif mode == "compress":
@@ -688,16 +1338,24 @@ class ConverterApp:
                 row=1, column=0, sticky="w", padx=(0, 8), pady=4
             )
             ttk.Spinbox(
-                self.params_col, from_=10, to=1200, increment=10,
-                textvariable=self.dpi_var, width=9,
+                self.params_col,
+                from_=10,
+                to=1200,
+                increment=10,
+                textvariable=self.dpi_var,
+                width=9,
             ).grid(row=1, column=1, sticky="w", pady=4)
 
             ttk.Label(self.params_col, text="Качество JPEG (0–100):", style="Card.TLabel").grid(
                 row=1, column=2, sticky="w", padx=(16, 8), pady=4
             )
             ttk.Spinbox(
-                self.params_col, from_=0, to=100, increment=5,
-                textvariable=self.quality_var, width=9,
+                self.params_col,
+                from_=0,
+                to=100,
+                increment=5,
+                textvariable=self.quality_var,
+                width=9,
             ).grid(row=1, column=3, sticky="w", pady=4)
 
             ttk.Label(self.params_col, text="Поворот (°):", style="Card.TLabel").grid(
@@ -711,8 +1369,12 @@ class ConverterApp:
                 row=2, column=2, sticky="w", padx=(16, 8), pady=4
             )
             ttk.Spinbox(
-                self.params_col, from_=0, to=100, increment=5,
-                textvariable=self.artifact_var, width=9,
+                self.params_col,
+                from_=0,
+                to=100,
+                increment=5,
+                textvariable=self.artifact_var,
+                width=9,
             ).grid(row=2, column=3, sticky="w", pady=4)
 
             ttk.Label(self.params_col, text="Потоков:", style="Card.TLabel").grid(
@@ -723,8 +1385,10 @@ class ConverterApp:
             ).grid(row=3, column=1, sticky="w", pady=4)
 
             ttk.Checkbutton(
-                self.params_col, text="Использовать кэш",
-                variable=self.use_cache_var, style="Card.TCheckbutton",
+                self.params_col,
+                text="Использовать кэш",
+                variable=self.use_cache_var,
+                style="Card.TCheckbutton",
             ).grid(row=3, column=2, columnspan=2, sticky="w", padx=(16, 0), pady=4)
 
             ttk.Label(self.params_col, text="Правила (опц.):", style="Card.TLabel").grid(
@@ -748,7 +1412,7 @@ class ConverterApp:
                 textvariable=self.word_mode_var,
                 values=[text for _, text in WORD_MODE_ITEMS],
                 state="readonly",
-                width=44,
+                width=46,
             )
             cb.grid(row=1, column=1, columnspan=3, sticky="ew", pady=4)
             cb.bind("<<ComboboxSelected>>", lambda _e: self._on_mode_change())
@@ -760,15 +1424,23 @@ class ConverterApp:
                     row=row, column=0, sticky="w", padx=(0, 8), pady=4
                 )
                 ttk.Spinbox(
-                    self.params_col, from_=10, to=1200, increment=10,
-                    textvariable=self.dpi_var, width=9,
+                    self.params_col,
+                    from_=10,
+                    to=1200,
+                    increment=10,
+                    textvariable=self.dpi_var,
+                    width=9,
                 ).grid(row=row, column=1, sticky="w", pady=4)
                 ttk.Label(self.params_col, text="JPEG (0–100):", style="Card.TLabel").grid(
                     row=row, column=2, sticky="w", padx=(16, 8), pady=4
                 )
                 ttk.Spinbox(
-                    self.params_col, from_=0, to=100, increment=5,
-                    textvariable=self.quality_var, width=9,
+                    self.params_col,
+                    from_=0,
+                    to=100,
+                    increment=5,
+                    textvariable=self.quality_var,
+                    width=9,
                 ).grid(row=row, column=3, sticky="w", pady=4)
                 row += 1
             if wm == "scan":
@@ -782,99 +1454,338 @@ class ConverterApp:
                     row=row, column=2, sticky="w", padx=(16, 8), pady=4
                 )
                 ttk.Spinbox(
-                    self.params_col, from_=0, to=100, increment=5,
-                    textvariable=self.artifact_var, width=9,
+                    self.params_col,
+                    from_=0,
+                    to=100,
+                    increment=5,
+                    textvariable=self.artifact_var,
+                    width=9,
                 ).grid(row=row, column=3, sticky="w", pady=4)
                 row += 1
             if wm == "safe-flatten":
                 ttk.Checkbutton(
-                    self.params_col, text="Чёрно-белый (grayscale)",
-                    variable=self.grayscale_var, style="Card.TCheckbutton",
+                    self.params_col,
+                    text="Чёрно-белый (grayscale)",
+                    variable=self.grayscale_var,
+                    style="Card.TCheckbutton",
                 ).grid(row=row, column=0, columnspan=2, sticky="w", pady=4)
                 row += 1
 
             ttk.Checkbutton(
-                self.params_col, text="Использовать кэш",
-                variable=self.use_cache_var, style="Card.TCheckbutton",
+                self.params_col,
+                text="Использовать кэш",
+                variable=self.use_cache_var,
+                style="Card.TCheckbutton",
             ).grid(row=row, column=0, columnspan=4, sticky="w", pady=4)
             ttk.Label(
                 self.params_col,
-                text="Файлы открываются в Word строго ReadOnly (без макросов и сохранения).",
+                text=(
+                    "По умолчанию создаётся *_скан.pdf. "
+                    "Файлы открываются в изолированном Word строго ReadOnly (без макросов)."
+                ),
                 style="CardMuted.TLabel",
-            ).grid(row=row + 1, column=0, columnspan=4, sticky="w", pady=(4, 0))
+            ).grid(row=row + 1, column=0, columnspan=4, sticky="w", pady=(3, 0))
 
-    # ---- Управление списком путей ----
-    def add_paths(self, new_paths):
-        added = 0
-        for raw in new_paths:
-            p = Path(str(raw).strip().strip('"').strip("'"))
-            if not str(p) or not p.exists():
-                self._append_log(f"⚠️  Путь не найден: {p}")
-                continue
-            key = os.path.normcase(str(p.resolve()))
-            if key in self._path_keys:
-                continue
-            self._path_keys.add(key)
-            self.paths.append(p)
-            prefix = "📁 " if p.is_dir() else "📄 "
-            self.listbox.insert("end", f"{prefix}{p}")
-            added += 1
-        if added:
-            self._schedule_scan()
+    # ---- Управление таблицей файлов и галочками ----
+    def _row_values_and_tag(self, entry, mode):
+        compat = is_entry_compatible(entry, mode)
+        mark = CHECK_ON if entry.checked else CHECK_OFF
+        values = (
+            mark,
+            tk_safe(entry.name),
+            CATEGORY_LABELS.get(entry.category, entry.category),
+            entry_status_label(entry, mode),
+            format_file_size(entry.size_bytes),
+            tk_safe(entry.location_label),
+        )
+        if not compat:
+            tag = "incompat"
+        elif entry.checked:
+            tag = "compat_checked"
+        else:
+            tag = "compat_unchecked"
+        return values, tag
+
+    def _iid_for_key(self, key):
+        iid = self._key_to_iid.get(key)
+        if iid is None:
+            self._next_iid += 1
+            iid = f"f{self._next_iid}"
+            self._key_to_iid[key] = iid
+            self._iid_to_key[iid] = key
+        return iid
+
+    def _selected_keys(self):
+        out = []
+        for iid in self.file_tree.selection():
+            key = self._iid_to_key.get(iid)
+            if key is not None:
+                out.append(key)
+        return out
+
+    def _update_single_row(self, key):
+        entry = self.model.get(key)
+        iid = self._key_to_iid.get(key)
+        if entry is None or iid is None or not self.file_tree.exists(iid):
+            return
+        values, tag = self._row_values_and_tag(entry, self.mode_var.get())
+        self.file_tree.item(iid, values=values, tags=(tag,))
+
+    def _update_summary_and_button(self):
+        mode = self.mode_var.get()
+        if self._active_scans > 0:
+            self.summary_var.set("Сканирование выбранных путей…")
+            self.summary_label.configure(style="CardMuted.TLabel")
+        else:
+            text, tone = self.model.format_summary(mode)
+            self.summary_var.set(tk_safe(text))
+            style_name = {
+                "ok": "CardOk.TLabel",
+                "warn": "CardWarn.TLabel",
+                "muted": "CardMuted.TLabel",
+            }[tone]
+            self.summary_label.configure(style=style_name)
+
+        stats = self.model.count_stats(mode)
+        if stats["runnable"] > 0:
+            self.btn_start.configure(text=f"▶  Запустить ({stats['runnable']})")
+        else:
+            self.btn_start.configure(text="▶  Запустить обработку")
+
+        # Заголовок колонки галочек показывает состояние видимых строк
+        if self._visible_keys:
+            vis = [self.model.get(k) for k in self._visible_keys]
+            vis = [e for e in vis if e is not None]
+            compat_vis = [e for e in vis if is_entry_compatible(e, mode)]
+            target = compat_vis or vis
+            all_on = bool(target) and all(e.checked for e in target)
+            self.file_tree.heading("check", text=CHECK_ON if all_on else CHECK_OFF)
+        else:
+            self.file_tree.heading("check", text=CHECK_ON)
+
+    def _refresh_tree(self):
+        mode = self.mode_var.get()
+        selected_keys = set(self._selected_keys())
+        existing = self.file_tree.get_children()
+        if existing:
+            self.file_tree.delete(*existing)
+        visible = self.model.get_visible_entries(
+            mode,
+            only_compatible=self.only_compatible_var.get(),
+            query=self.filter_var.get(),
+        )
+        self._visible_keys = []
+        restore_iids = []
+        for entry in visible:
+            iid = self._iid_for_key(entry.key)
+            values, tag = self._row_values_and_tag(entry, mode)
+            self.file_tree.insert("", "end", iid=iid, values=values, tags=(tag,))
+            self._visible_keys.append(entry.key)
+            if entry.key in selected_keys:
+                restore_iids.append(iid)
+        if restore_iids:
+            self.file_tree.selection_set(restore_iids)
+        self._update_summary_and_button()
+
+    def _on_tree_click(self, event):
+        region = self.file_tree.identify_region(event.x, event.y)
+        col = self.file_tree.identify_column(event.x)
+        if region == "heading" and col == "#1":
+            if not self._running:
+                self._toggle_all_visible()
+            return "break"
+        if region == "cell" and col == "#1":
+            if self._running:
+                return "break"
+            iid = self.file_tree.identify_row(event.y)
+            key = self._iid_to_key.get(iid) if iid else None
+            if key is not None:
+                self.model.toggle(key)
+                self._update_single_row(key)
+                self._update_summary_and_button()
+            return "break"
+        return None
+
+    def _on_tree_double_click(self, event):
+        if self._running:
+            return "break"
+        region = self.file_tree.identify_region(event.x, event.y)
+        col = self.file_tree.identify_column(event.x)
+        if region == "cell" and col != "#1":
+            iid = self.file_tree.identify_row(event.y)
+            key = self._iid_to_key.get(iid) if iid else None
+            if key is not None:
+                self.model.toggle(key)
+                self._update_single_row(key)
+                self._update_summary_and_button()
+            return "break"
+        return None
+
+    def _on_tree_space(self, _event=None):
+        if self._running:
+            return "break"
+        keys = self._selected_keys()
+        if not keys:
+            return "break"
+        self.model.toggle_group(keys)
+        for key in keys:
+            self._update_single_row(key)
+        self._update_summary_and_button()
+        return "break"
+
+    def _on_tree_context_menu(self, event):
+        iid = self.file_tree.identify_row(event.y)
+        if iid and iid not in self.file_tree.selection():
+            self.file_tree.selection_set(iid)
+        if not self.file_tree.selection():
+            return
+        state = "disabled" if self._running else "normal"
+        self._tree_menu.entryconfig(0, state=state)
+        self._tree_menu.entryconfig(1, state=state)
+        self._tree_menu.entryconfig(4, state=state)
+        try:
+            self._tree_menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self._tree_menu.grab_release()
+
+    def _set_selected_checked(self, value):
+        if self._running:
+            return
+        keys = self._selected_keys()
+        if not keys:
+            return
+        self.model.set_checked(keys, value)
+        for key in keys:
+            self._update_single_row(key)
+        self._update_summary_and_button()
+
+    def _check_all_visible(self):
+        if self._running or not self._visible_keys:
+            return
+        mode = self.mode_var.get()
+        compat_keys = [
+            k for k in self._visible_keys
+            if (e := self.model.get(k)) is not None and is_entry_compatible(e, mode)
+        ]
+        targets = compat_keys or list(self._visible_keys)
+        self.model.set_checked(targets, True)
+        for key in targets:
+            self._update_single_row(key)
+        self._update_summary_and_button()
+
+    def _uncheck_all_visible(self):
+        if self._running or not self._visible_keys:
+            return
+        self.model.set_checked(self._visible_keys, False)
+        for key in self._visible_keys:
+            self._update_single_row(key)
+        self._update_summary_and_button()
+
+    def _toggle_all_visible(self):
+        if self._running or not self._visible_keys:
+            return
+        mode = self.mode_var.get()
+        compat_keys = [
+            k for k in self._visible_keys
+            if (e := self.model.get(k)) is not None and is_entry_compatible(e, mode)
+        ]
+        targets = compat_keys or list(self._visible_keys)
+        all_on = all(
+            (e := self.model.get(k)) is not None and e.checked for k in targets
+        )
+        if all_on:
+            self._uncheck_all_visible()
+        else:
+            self._check_all_visible()
+
+    def add_paths(self, new_paths, sync=False):
+        items = split_dialog_paths(
+            new_paths, splitlist=getattr(self.root.tk, "splitlist", None)
+        )
+        if not items:
+            return
+        if sync:
+            scanned, warnings = scan_input_paths(items)
+            self._apply_scan_batch(scanned, warnings)
+            return
+        epoch = self._clear_epoch
+        self._active_scans += 1
+        self._update_summary_and_button()
+
+        def worker():
+            try:
+                scanned, warnings = scan_input_paths(items)
+            except Exception as exc:
+                scanned, warnings = [], [f"❌ Ошибка сканирования: {exc}"]
+            self._ui_queue.put(("ingest_done", (epoch, scanned, warnings)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_scan_batch(self, scanned, warnings):
+        for msg in warnings:
+            self._append_log(msg)
+        added, upgraded = self.model.merge_entries(scanned)
+        if added or upgraded:
+            mode = self.mode_var.get()
+            incompat_added = sum(
+                1 for e in scanned if not is_entry_compatible(e, mode)
+            )
+            if self.only_compatible_var.get() and incompat_added:
+                self._append_log(
+                    f"[ИНФО] Добавлено файлов другого формата: {incompat_added}. "
+                    "Снимите «Только подходящие для режима» или переключите режим."
+                )
+        self._refresh_tree()
 
     def _pick_files(self):
         from tkinter import filedialog
         chosen = filedialog.askopenfilenames(
-            title="Выберите документы", filetypes=SUPPORTED_DIALOG_TYPES
+            parent=self.root,
+            title="Выберите документы",
+            filetypes=SUPPORTED_DIALOG_TYPES,
         )
         if chosen:
             self.add_paths(chosen)
 
     def _pick_folder(self):
         from tkinter import filedialog
-        folder = filedialog.askdirectory(title="Выберите папку с документами")
+        folder = filedialog.askdirectory(
+            parent=self.root,
+            title="Выберите папку с документами",
+        )
         if folder:
             self.add_paths([folder])
 
     def _remove_selected(self):
         if self._running:
             return
-        indices = list(self.listbox.curselection())
-        for idx in reversed(indices):
-            removed = self.paths.pop(idx)
-            self._path_keys.discard(os.path.normcase(str(removed.resolve())))
-            self.listbox.delete(idx)
-        self._schedule_scan()
+        keys = self._selected_keys()
+        if not keys:
+            return
+        self.model.remove(keys)
+        for key in keys:
+            iid = self._key_to_iid.pop(key, None)
+            if iid is not None:
+                self._iid_to_key.pop(iid, None)
+        self._refresh_tree()
 
     def _clear_paths(self):
         if self._running:
             return
-        self.paths.clear()
-        self._path_keys.clear()
-        self.listbox.delete(0, "end")
-        self.summary_var.set("Файлы не выбраны")
+        self._clear_epoch += 1
+        self._active_scans = 0
+        self.model.clear()
+        self._iid_to_key.clear()
+        self._key_to_iid.clear()
+        self._refresh_tree()
 
     def _open_selected_folder(self, _event=None):
-        sel = self.listbox.curselection()
-        if not sel:
+        keys = self._selected_keys()
+        if not keys:
             return
-        _open_in_file_manager(self.paths[sel[0]])
-
-    def _schedule_scan(self):
-        self._scan_token += 1
-        token = self._scan_token
-        if not self.paths:
-            self.summary_var.set("Файлы не выбраны")
-            return
-        snapshot = list(self.paths)
-        compress = self.mode_var.get() == "compress"
-        self.summary_var.set("Подсчёт файлов…")
-
-        def worker():
-            res = cu.scan_paths(snapshot, compress=compress)
-            self._ui_queue.put(("scan_done", (token, _format_scan_summary(res))))
-
-        threading.Thread(target=worker, daemon=True).start()
+        entry = self.model.get(keys[0])
+        if entry is not None:
+            _open_in_file_manager(entry.path)
 
     # ---- Окружение и утилиты ----
     def _check_env_async(self):
@@ -888,7 +1799,9 @@ class ConverterApp:
         self._env_info = info
         self._update_env_badge(info)
         cu.print_environment_report(info, log_callback=lines.append)
-        messagebox.showinfo("Диагностика окружения", "\n".join(lines), parent=self.root)
+        messagebox.showinfo(
+            "Диагностика окружения", tk_safe("\n".join(lines)), parent=self.root
+        )
 
     def _update_env_badge(self, info):
         texe = info["tesseract_exe"]
@@ -899,7 +1812,7 @@ class ConverterApp:
             ocr_txt = "OCR: нет Tesseract"
         if sys.platform == "win32":
             word_txt = "Word COM: OK" if info["modules"]["pywin32"] else "Word COM: нет"
-            self.env_badge_var.set(f"{ocr_txt}  |  {word_txt}")
+            self.env_badge_var.set(f"{word_txt}  |  {ocr_txt}")
         else:
             self.env_badge_var.set(ocr_txt)
 
@@ -934,10 +1847,10 @@ class ConverterApp:
         else:
             ok, msg = _manage_sendto_shortcut(remove=False)
         if ok:
-            messagebox.showinfo("Меню «Отправить»", msg, parent=self.root)
+            messagebox.showinfo("Меню «Отправить»", tk_safe(msg), parent=self.root)
             self._append_log(f"✅ {msg.splitlines()[0]}")
         else:
-            messagebox.showerror("Меню «Отправить»", msg, parent=self.root)
+            messagebox.showerror("Меню «Отправить»", tk_safe(msg), parent=self.root)
             self._append_log(f"❌ {msg}")
 
     def _show_corrections(self):
@@ -975,9 +1888,13 @@ class ConverterApp:
             try:
                 rows = cu.load_corrections()
                 for err, corr, eng, freq in rows:
-                    tree.insert("", "end", values=(err, corr, eng or "любой", freq))
+                    tree.insert(
+                        "",
+                        "end",
+                        values=(tk_safe(err), tk_safe(corr), tk_safe(eng or "любой"), freq),
+                    )
             except Exception as exc:
-                messagebox.showerror("Ошибка", str(exc), parent=win)
+                messagebox.showerror("Ошибка", tk_safe(str(exc)), parent=win)
 
         def export_rows():
             dest = filedialog.asksaveasfilename(
@@ -1079,23 +1996,91 @@ class ConverterApp:
             state=state, bg="#64748b" if active else self.ACCENT
         )
         self.btn_stop.configure(state="normal" if active else "disabled")
-        for btn in (
-            self.btn_add_files, self.btn_add_dir, self.btn_remove,
-            self.btn_clear, self.btn_clear_cache, self.btn_corrections,
+        for widget in (
+            self.btn_add_files,
+            self.btn_add_dir,
+            self.btn_remove,
+            self.btn_clear,
+            self.btn_check_all,
+            self.btn_uncheck_all,
+            self.btn_clear_cache,
+            self.btn_corrections,
+            *self._mode_radios,
         ):
-            btn.configure(state=state)
+            widget.configure(state=state)
 
     def _start(self):
         from tkinter import messagebox
         if self._running:
             return
-        if not self.paths:
+        if self._active_scans > 0:
+            messagebox.showinfo(
+                "Сканирование",
+                "Идёт сканирование выбранных путей. Дождитесь завершения и нажмите снова.",
+                parent=self.root,
+            )
+            return
+        if len(self.model) == 0:
             messagebox.showwarning(
                 "Нет файлов",
                 "Добавьте хотя бы один файл или папку для обработки.",
                 parent=self.root,
             )
             return
+
+        mode = self.mode_var.get()
+        stats = self.model.count_stats(mode)
+        runnable = self.model.get_runnable_files(mode)
+
+        if not runnable:
+            if stats["compatible_total"] > 0:
+                messagebox.showwarning(
+                    "Файлы не отмечены",
+                    f"В списке есть подходящие файлы ({stats['compatible_total']}), "
+                    "но ни один не отмечен галочкой.\n\n"
+                    f"Поставьте галочки ({CHECK_ON}) напротив нужных файлов "
+                    "или нажмите «Выбрать все».",
+                    parent=self.root,
+                )
+                return
+
+            checked_incompat = self.model.get_checked_incompatible(mode)
+            candidates = checked_incompat or self.model.entries
+            suggestion = suggest_mode_for_entries(candidates, mode)
+            breakdown = format_category_breakdown(candidates) or "нет"
+            cur_title = MODE_TITLES.get(mode, mode)
+            if suggestion is not None:
+                sug_key, sug_title = suggestion
+                if sug_key == "word" and self._selected_word_mode_key() != "scan":
+                    sug_title = f"Word / RTF → PDF ({self._selected_word_mode_key()})"
+                if messagebox.askyesno(
+                    "Другой формат файлов",
+                    f"Для режима «{cur_title}» нет подходящих файлов.\n"
+                    f"Выбрано: {breakdown}.\n\n"
+                    f"Переключиться на «{sug_title}» и запустить обработку?",
+                    parent=self.root,
+                ):
+                    if not checked_incompat:
+                        self.model.set_checked([e.key for e in candidates], True)
+                    self.mode_var.set(sug_key)
+                    self._on_mode_change()
+                    mode = sug_key
+                    stats = self.model.count_stats(mode)
+                    runnable = self.model.get_runnable_files(mode)
+                else:
+                    self._append_log(
+                        f"⚠️  Режим «{cur_title}» не подходит для выбранных файлов ({breakdown})."
+                    )
+                    return
+            if not runnable:
+                messagebox.showwarning(
+                    "Нет подходящих файлов",
+                    f"В режиме «{cur_title}» нет подходящих файлов ({breakdown}).\n"
+                    "Выберите другой режим обработки.",
+                    parent=self.root,
+                )
+                return
+
         try:
             params = self._parse_params()
         except ValueError as exc:
@@ -1110,17 +2095,22 @@ class ConverterApp:
             )
             return
 
+        if stats["checked_incompatible"] > 0:
+            self._append_log(
+                f"[ИНФО] Пропущено отмеченных файлов другого формата: "
+                f"{stats['checked_incompatible']}"
+            )
+
         self._cancel_event.clear()
         self._run_started = time.monotonic()
         self._run_errors = 0
         self._run_cache = 0
         self.progress_var.set(0.0)
-        self.status_var.set("Сканирование выбранных путей…")
+        self.status_var.set(f"Запуск: {len(runnable)} файлов…")
         self._set_running(True)
 
-        snapshot = list(self.paths)
         self._worker = threading.Thread(
-            target=self._run_worker, args=(snapshot, params), daemon=True
+            target=self._run_worker, args=(list(runnable), params), daemon=True
         )
         self._worker.start()
 
@@ -1132,7 +2122,7 @@ class ConverterApp:
         self.status_var.set("Остановка… завершаем текущие файлы")
         self._append_log("⏹️  Запрошена остановка обработки…")
 
-    def _run_worker(self, paths, params):
+    def _run_worker(self, selected_files, params):
         def log(msg):
             self._ui_queue.put(("log", str(msg)))
 
@@ -1142,54 +2132,68 @@ class ConverterApp:
             )
 
         mode = params["mode"]
+        mode_label = (
+            f"WORD ({params['word_mode']})" if mode == "word" else mode.upper()
+        )
         log("=" * 58)
-        log(f"▶ Запуск режима: {mode.upper()}")
+        log(f"▶ Запуск режима: {mode_label}  •  файлов: {len(selected_files)}")
         try:
-            scan = cu.scan_paths(paths, compress=(mode == "compress"))
+            # Работаем строго по отмеченным пользователем файлам (папки не пересканируем)
+            existing_files = []
+            for f in selected_files:
+                if f.is_file():
+                    existing_files.append(f)
+                else:
+                    log(f"⚠️  Файл исчез с диска и пропущен: {f}")
+
+            if not existing_files:
+                log("⚠️  Нет доступных файлов для выбранного режима.")
+                self._ui_queue.put(("done", (0, 0, 0, False, 0.0)))
+                return
+
             if mode == "compress":
-                pdfs = scan["pdf"]
-                if not pdfs:
-                    log("⚠️  PDF-файлы для сжатия не найдены.")
-                    self._ui_queue.put(("done", (0, 0, 0, False, 0.0)))
-                    return
                 started = time.monotonic()
                 rc = cu.compress_batch(
-                    pdfs,
+                    existing_files,
                     log_callback=log,
                     progress_callback=on_progress,
                     cancel_event=self._cancel_event,
                 )
                 elapsed = time.monotonic() - started
                 self._ui_queue.put(
-                    ("done", (len(pdfs), len(pdfs) if rc == 0 else -1,
-                              0, self._cancel_event.is_set(), elapsed))
+                    (
+                        "done",
+                        (
+                            len(existing_files),
+                            len(existing_files) if rc == 0 else -1,
+                            0,
+                            self._cancel_event.is_set(),
+                            elapsed,
+                        ),
+                    )
                 )
                 return
 
             tasks = []
             if mode == "word":
-                files = scan["word"]
                 wm = params["word_mode"]
-                for idx, f in enumerate(files):
+                for idx, f in enumerate(existing_files):
                     rot, art = (
-                        cu.get_params_for_file(f, idx, params["rules"], len(files))
+                        cu.get_params_for_file(
+                            f, idx, params["rules"], len(existing_files)
+                        )
                         if wm == "scan"
                         else (0.0, 0.0)
                     )
                     tasks.append(("word_pdf", wm, f, rot, art))
             elif mode == "pdf":
-                files = scan["pdf"]
-                for idx, f in enumerate(files):
+                for idx, f in enumerate(existing_files):
                     rot, art = cu.get_params_for_file(
-                        f, idx, params["rules"], len(files)
+                        f, idx, params["rules"], len(existing_files)
                     )
                     tasks.append(("pdf_scan", None, f, rot, art))
             elif mode == "md":
-                files = (
-                    scan["pdf"] + scan["word"] + scan["html"]
-                    + scan["text"] + scan["data"] + scan["epub"]
-                )
-                for f in files:
+                for f in existing_files:
                     if f.suffix.lower() == ".pdf":
                         tasks.append(("pdf_md", params["force_ocr"], f, 0.0, 0.0))
                     else:
@@ -1223,8 +2227,16 @@ class ConverterApp:
                 f"(кэш: {stats['cache_hits']}, время: {stats['elapsed']:.1f} с)"
             )
             self._ui_queue.put(
-                ("done", (stats["total"], stats["success"], stats["cache_hits"],
-                          stats["cancelled"], stats["elapsed"]))
+                (
+                    "done",
+                    (
+                        stats["total"],
+                        stats["success"],
+                        stats["cache_hits"],
+                        stats["cancelled"],
+                        stats["elapsed"],
+                    ),
+                )
             )
         except Exception as exc:
             log(f"❌ Критическая ошибка: {exc}")
@@ -1234,22 +2246,23 @@ class ConverterApp:
 
     # ---- Очередь UI и журнал ----
     def _append_log(self, msg):
+        safe_msg = tk_safe(msg)
         tag = None
-        if "❌" in msg or "[ОШИБКА]" in msg or "Ошибка" in msg:
+        if "❌" in safe_msg or "[ОШИБКА]" in safe_msg or "Ошибка" in safe_msg:
             tag = "err"
-        elif "⚠️" in msg or "ПРЕДУПРЕЖДЕНИЕ" in msg:
+        elif "⚠" in safe_msg or "ПРЕДУПРЕЖДЕНИЕ" in safe_msg:
             tag = "warn"
-        elif "⏩" in msg or "[КЭШ]" in msg:
+        elif "⏩" in safe_msg or "[КЭШ]" in safe_msg:
             tag = "cache"
-        elif "✅" in msg:
+        elif "✅" in safe_msg:
             tag = "ok"
-        elif "[ИНФО]" in msg or msg.startswith("▶"):
+        elif "[ИНФО]" in safe_msg or safe_msg.startswith("▶"):
             tag = "info"
         self.log_text.configure(state="normal")
         if tag:
-            self.log_text.insert("end", msg + "\n", tag)
+            self.log_text.insert("end", safe_msg + "\n", tag)
         else:
-            self.log_text.insert("end", msg + "\n")
+            self.log_text.insert("end", safe_msg + "\n")
         self.log_text.see("end")
         self.log_text.configure(state="disabled")
 
@@ -1273,10 +2286,11 @@ class ConverterApp:
                 elif kind == "env_done":
                     self._env_info = payload
                     self._update_env_badge(payload)
-                elif kind == "scan_done":
-                    token, text = payload
-                    if token == self._scan_token:
-                        self.summary_var.set(text)
+                elif kind == "ingest_done":
+                    epoch, scanned, warnings = payload
+                    if epoch == self._clear_epoch:
+                        self._active_scans = max(0, self._active_scans - 1)
+                        self._apply_scan_batch(scanned, warnings)
                 elif kind == "progress":
                     done, total, ok, _fname, _msg, from_cache = payload
                     if not ok:
@@ -1300,7 +2314,9 @@ class ConverterApp:
                     else:
                         if success < 0:
                             success = max(0, total - self._run_errors)
-                        self.progress_var.set(100.0 if not cancelled else self.progress_var.get())
+                        self.progress_var.set(
+                            100.0 if not cancelled else self.progress_var.get()
+                        )
                         prefix = "Остановлено" if cancelled else "Готово"
                         self.status_var.set(
                             f"{prefix}: {success} / {total}  •  "
@@ -1309,7 +2325,17 @@ class ConverterApp:
                         )
         except queue.Empty:
             pass
-        self.root.after(60, self._poll_queue)
+        except Exception as exc:
+            try:
+                self._append_log(f"⚠️  Внутреннее предупреждение UI: {exc}")
+            except Exception:
+                pass
+        finally:
+            try:
+                if self.root.winfo_exists():
+                    self.root.after(60, self._poll_queue)
+            except Exception:
+                pass
 
     def _on_close(self):
         from tkinter import messagebox
@@ -1350,7 +2376,26 @@ def launch_gui(initial_paths=None, smoke_test=False):
 
     app = ConverterApp(root, initial_paths=initial_paths)
     if smoke_test:
-        for mode in ("md", "compress", "pdf", "word"):
+        assert app.mode_var.get() == "word", f"Expected default mode 'word', got {app.mode_var.get()}"
+        assert app._selected_word_mode_key() == "scan", (
+            f"Expected default word_mode 'scan', got {app._selected_word_mode_key()}"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            (tdir / "договор [1].docx").write_bytes(b"PK")
+            (tdir / "акт {2} & копия.docx").write_bytes(b"PK")
+            (tdir / "скан.pdf").write_bytes(b"%PDF-1.4")
+            (tdir / "заметка.txt").write_text("hi", encoding="utf-8")
+            app.add_paths([str(tdir)], sync=True)
+            assert len(app.file_tree.get_children()) == 4
+            assert len(app.model.get_runnable_files("word")) == 2
+            first_word = [e.key for e in app.model.entries if e.category == "word"][0]
+            app.model.toggle(first_word)
+            app._update_single_row(first_word)
+            app._update_summary_and_button()
+            assert len(app.model.get_runnable_files("word")) == 1
+            app._append_log("💾 Проверка non-BMP 📄 📁 🔄")
+        for mode in ("word", "pdf", "compress", "md"):
             app.mode_var.set(mode)
             app._on_mode_change()
             if mode == "word":

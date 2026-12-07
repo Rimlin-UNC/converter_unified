@@ -50,6 +50,7 @@ hiddenimports = [
     "charset_normalizer",
     "win32com",
     "win32com.client",
+    "win32com.client.dynamic",
     "pythoncom",
     "pywintypes",
 ]

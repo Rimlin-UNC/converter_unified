@@ -61,8 +61,9 @@ def decide_launch_mode(argv):
         return "version", []
     if args == ["--check"]:
         return "check", []
-    # Любой флаг командной строки (-h, --help, --auto, --mode, --filelist и т.д.) → CLI
-    if any(a.startswith("-") for a in args):
+    # Любой флаг командной строки (-h, --help, --auto, --mode, --filelist и т.д.) → CLI,
+    # но реальный файл/папка, чьё имя начинается с дефиса, открывается в GUI.
+    if any(a.startswith("-") and not Path(a).exists() for a in args):
         return "cli", args
     # Пустой запуск или только файлы/папки (drag-and-drop / SendTo) → GUI
     return "gui", args

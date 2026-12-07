@@ -19,6 +19,14 @@ converter_unified.py  —  v3.6.0
 Единый конвертер документов в PDF и Markdown.
 
 Новое в 3.6.0:
+  * GUI (converter_gui.py): режим по умолчанию — Word / RTF → PDF с эффектами сканера (scan);
+    таблица файлов с галочками (☑/☐) при выборе папок и отдельных файлов, кнопки «Выбрать все» /
+    «Снять все», фильтр «Только подходящие» и поиск; явная индикация несовместимых форматов и
+    предложение в один клик переключить режим при несовпадении (фикс «Нет подходящих файлов» из 3.5.0);
+    безопасный разбор путей из filedialog, санитизация non-BMP эмодзи и отказоустойчивая очередь UI
+  * Word COM (convert_word_to_pdf): исправлен параметр ExportFormat в ExportAsFixedFormat,
+    изолированный запуск через DispatchEx (не трогает открытый Word), каскад ExportAsFixedFormat →
+    SaveAs2 → SaveAs и диагностика защищённого просмотра / пустого PDF
   * Бенчмарк качества и скорости OCR (benchmarks/ocr_benchmark.py):
     точные метрики CER / WER и мс/стр., сравнение профилей и контроль регрессий
   * Детерминированный обезличенный корпус сканов (benchmarks/ocr_corpus.py):
@@ -460,7 +468,10 @@ def check_environment():
             "pytesseract": _has("pytesseract", _ensure_pytesseract),
             "easyocr": _has("easyocr"),
             "rapidocr": _has("rapidocr"),
-            "pywin32": (sys.platform == "win32" and _has("win32com")),
+            "pywin32": (
+                sys.platform == "win32"
+                and _has("win32com", lambda: _ensure_win32com()[0])
+            ),
         },
         "tesseract_exe": texe,
         "tesseract_langs": tlangs,
@@ -508,6 +519,20 @@ def print_environment_report(info=None, log_callback=print):
     return mods["pymupdf"]
 
 
+def _fallback_db_path(filename):
+    if sys.platform == "win32":
+        base = Path(
+            os.environ.get("LOCALAPPDATA")
+            or os.environ.get("APPDATA")
+            or Path.home()
+        )
+        fallback_dir = base / "ConverterUnified"
+    else:
+        fallback_dir = Path.home() / ".config" / "ConverterUnified"
+    fallback_dir.mkdir(parents=True, exist_ok=True)
+    return fallback_dir / filename
+
+
 def _resolve_db_path(filename):
     """Хранит БД в cwd (совместимо с README/тестами), с fallback в профиль если cwd read-only."""
     primary = Path(filename)
@@ -518,13 +543,7 @@ def _resolve_db_path(filename):
                 return primary
     except OSError:
         pass
-    if sys.platform == "win32":
-        base = Path(os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or Path.home())
-        fallback_dir = base / "ConverterUnified"
-    else:
-        fallback_dir = Path.home() / ".config" / "ConverterUnified"
-    fallback_dir.mkdir(parents=True, exist_ok=True)
-    return fallback_dir / filename
+    return _fallback_db_path(filename)
 
 
 def _open_sqlite(db_path):
@@ -536,6 +555,18 @@ def _open_sqlite(db_path):
     except sqlite3.DatabaseError:
         pass
     return conn
+
+
+def _open_sqlite_with_fallback(filename):
+    """Открывает БД в cwd; при read-only NTFS ACL (Windows) переключается в профиль."""
+    db_path = _resolve_db_path(filename)
+    try:
+        return _open_sqlite(db_path)
+    except (sqlite3.OperationalError, OSError):
+        fallback = _fallback_db_path(filename)
+        if fallback == db_path:
+            raise
+        return _open_sqlite(fallback)
 
 
 def atomic_write_text(path, text, encoding='utf-8'):
@@ -620,8 +651,7 @@ _CORRECTIONS_LOCK = threading.Lock()
 # БАЗА ДАННЫХ ИСПРАВЛЕНИЙ
 # ============================================================
 def init_corrections_db():
-    db_path = _resolve_db_path(CORRECTIONS_DB_NAME)
-    conn = _open_sqlite(db_path)
+    conn = _open_sqlite_with_fallback(CORRECTIONS_DB_NAME)
     cursor = conn.cursor()
     cursor.execute("PRAGMA user_version")
     user_version = cursor.fetchone()[0]
@@ -1440,8 +1470,7 @@ def resolve_actual_engine(requested_engine):
 
 
 def init_cache_db():
-    db_path = _resolve_db_path(CACHE_DB_NAME)
-    conn = _open_sqlite(db_path)
+    conn = _open_sqlite_with_fallback(CACHE_DB_NAME)
     cursor = conn.cursor()
     cursor.execute("PRAGMA user_version")
     user_version = cursor.fetchone()[0]
@@ -2026,6 +2055,55 @@ def make_temp_dir(base_dir, prefix):
 # ============================================================
 # SCAN
 # ============================================================
+def classify_file_category(file_path):
+    """Возвращает категорию файла ('word'|'pdf'|'html'|'text'|'data'|'epub') или None."""
+    p = Path(file_path)
+    if p.name.startswith('~$'):
+        return None
+    ext = p.suffix.lower()
+    if ext in WORD_EXTS:
+        return 'word'
+    if ext == '.pdf':
+        return 'pdf'
+    if ext in HTML_EXTS:
+        return 'html'
+    if ext in TEXT_EXTS:
+        return 'text'
+    if ext in DATA_EXTS:
+        return 'data'
+    if ext in EPUB_EXTS:
+        return 'epub'
+    return None
+
+
+def is_generated_scan_pdf(file_path):
+    """True для PDF, созданных режимом PDF → PDF с эффектами скана (*_скан_123KB.pdf)."""
+    return bool(re.search(r'_скан_\d+KB(?:_\d+)?\.pdf$', Path(file_path).name, re.I))
+
+
+def is_compressed_pdf(file_path):
+    """True для PDF, созданных режимом compress (*_сжатый.pdf)."""
+    p = Path(file_path)
+    return p.suffix.lower() == '.pdf' and p.stem.lower().endswith('_сжатый')
+
+
+def _iter_dir_files_safe(root_dir, on_error=None):
+    """Рекурсивно перечисляет файлы, не прерывая обход при ошибке доступа в подпапке."""
+    def _handle_err(err):
+        if on_error is not None:
+            on_error(err)
+
+    for dirpath, _dirnames, filenames in os.walk(str(root_dir), onerror=_handle_err):
+        base = Path(dirpath)
+        for name in filenames:
+            candidate = base / name
+            try:
+                if candidate.is_file():
+                    yield candidate
+            except OSError:
+                continue
+
+
 def scan_paths(paths, compress=False):
     result = {'word': [], 'pdf': [], 'html': [], 'text': [],
               'data': [], 'epub': []}
@@ -2035,40 +2113,30 @@ def scan_paths(paths, compress=False):
         if not p.exists():
             print(f"⚠️  Путь не существует: {p}")
             continue
+        is_dir = p.is_dir()
         if p.is_file():
             files = [p]
-        elif p.is_dir():
-            try:
-                files = [f for f in p.rglob('*') if f.is_file()]
-            except PermissionError:
-                print(f"⚠️  Нет доступа: {p}")
-                continue
+        elif is_dir:
+            files = _iter_dir_files_safe(
+                p, on_error=lambda err: print(f"⚠️  Нет доступа: {getattr(err, 'filename', p)}")
+            )
         else:
             continue
         for f in files:
-            if compress and p.is_dir() and f.stem.lower().endswith('_сжатый'):
+            if compress and is_dir and is_compressed_pdf(f):
                 continue
-            rp = f.resolve()
-            if p.is_dir() and re.search(r'_скан_\d+KB(?:_\d+)?\.pdf$', f.name, re.I):
+            if is_dir and is_generated_scan_pdf(f):
                 continue  # Не сканировать результат PDF → PDF повторно при обходе папки.
-            if rp in seen:
+            try:
+                rp_key = os.path.normcase(str(f.resolve()))
+            except OSError:
+                rp_key = os.path.normcase(os.path.abspath(str(f)))
+            if rp_key in seen:
                 continue
-            seen.add(rp)
-            ext = f.suffix.lower()
-            if f.name.startswith('~$'):
-                continue
-            if ext in WORD_EXTS:
-                result['word'].append(f)
-            elif ext == '.pdf':
-                result['pdf'].append(f)
-            elif ext in HTML_EXTS:
-                result['html'].append(f)
-            elif ext in TEXT_EXTS:
-                result['text'].append(f)
-            elif ext in DATA_EXTS:
-                result['data'].append(f)
-            elif ext in EPUB_EXTS:
-                result['epub'].append(f)
+            seen.add(rp_key)
+            category = classify_file_category(f)
+            if category is not None:
+                result[category].append(f)
     for k in result:
         result[k].sort(key=lambda x: str(x).lower())
     return result
@@ -2378,9 +2446,11 @@ def convert_word_to_pdf(input_file, output_pdf, retries=3, use_export=False):
         doc = None
         try:
             # sensitive-start
-            if use_export:
+            # DispatchEx создаёт изолированный скрытый экземпляр Word и не закрывает
+            # уже открытые документы пользователя; при ошибке пробуем Dispatch.
+            try:
                 word = wc.client.DispatchEx(WORD_COM_APP_EX)
-            else:
+            except Exception:
                 word = wc.client.Dispatch(WORD_COM_APP)
             word.Visible = False
             word.DisplayAlerts = 0
@@ -2389,18 +2459,33 @@ def convert_word_to_pdf(input_file, output_pdf, retries=3, use_export=False):
             except Exception:
                 pass
             # sensitive-end
-            doc = word.Documents.Open(
-                str(input_file),
-                ReadOnly=True,
-                AddToRecentFiles=False,
-                Visible=False,
-            )
+            try:
+                doc = word.Documents.Open(
+                    str(input_file),
+                    ConfirmConversions=False,
+                    ReadOnly=True,
+                    AddToRecentFiles=False,
+                    Visible=False,
+                )
+            except TypeError:
+                doc = word.Documents.Open(
+                    str(input_file),
+                    ReadOnly=True,
+                    AddToRecentFiles=False,
+                    Visible=False,
+                )
+            if doc is None:
+                raise RuntimeError(
+                    "Microsoft Word не смог открыть документ "
+                    "(возможно, включён «Защищённый просмотр» для файла из интернета — "
+                    "разблокируйте файл в Свойствах Windows)."
+                )
             if use_export:
                 try:
                     # sensitive-start
                     doc.ExportAsFixedFormat(
                         OutputFileName=str(output_pdf),
-                        FileFormat=WORD_PDF_FORMAT,
+                        ExportFormat=WORD_PDF_FORMAT,
                         OpenAfterExport=False, OptimizeFor=1,
                         IncludeDocProps=False, CreateBookmarks=0,
                         DocStructureTags=False, BitmapMissingFonts=False,
@@ -2412,13 +2497,27 @@ def convert_word_to_pdf(input_file, output_pdf, retries=3, use_export=False):
                     doc.SaveAs(str(output_pdf), FileFormat=WORD_PDF_FORMAT)
                     # sensitive-end
             else:
-                # sensitive-start
-                doc.SaveAs(str(output_pdf), FileFormat=WORD_PDF_FORMAT)
-                # sensitive-end
+                try:
+                    doc.ExportAsFixedFormat(
+                        OutputFileName=str(output_pdf),
+                        ExportFormat=WORD_PDF_FORMAT,
+                        OpenAfterExport=False,
+                    )
+                except Exception:
+                    try:
+                        doc.SaveAs2(str(output_pdf), FileFormat=WORD_PDF_FORMAT)
+                    except Exception:
+                        # sensitive-start
+                        doc.SaveAs(str(output_pdf), FileFormat=WORD_PDF_FORMAT)
+                        # sensitive-end
             doc.Close(False)
             doc = None
             word.Quit()
             word = None
+            if not output_pdf.is_file() or output_pdf.stat().st_size == 0:
+                raise RuntimeError(
+                    f"Microsoft Word завершил экспорт без создания PDF: {output_pdf.name}"
+                )
             return True
         except Exception as e:
             if doc:

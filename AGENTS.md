@@ -113,7 +113,8 @@
 - [x] **Добавить PEP 723 (`# /// script`)** в шапку `converter_unified.py`.
 
 ### Этап 2 (P2 — Согласование лаунчеров и гигиена репозитория)
-- [x] **Обновить `run.py` и добавить `converter_gui.py` (`tkinter/ttk`):** единая точка входа GUI + CLI без битых ссылок на `PySide6`/`gui.main` и без автоустановки `pip`.
+- [x] **Обновить `run.py` и добавить `converter_gui.py` (`tkinter/ttk`):** единая точка входа GUI + CLI без битых ссылок на `PySide6`/`gui.main` и без автоустановки `pip`; режим по умолчанию — `Word / RTF → PDF (scan)`, таблица файлов с галочками (`☑`/`☐`) для папок и отдельных файлов, подсветка совместимости и автопредложение режима при несовпадении, защита от Tcl-строк из `filedialog` и non-BMP эмодзи.
+- [x] **Улучшить Word COM (`convert_word_to_pdf`):** исправлен `ExportFormat` в `ExportAsFixedFormat`, изолированный `DispatchEx` (не закрывает открытый Word), каскад `ExportAsFixedFormat → SaveAs2 → SaveAs`, диагностика «Защищённого просмотра» и пустого PDF.
 - [x] **Очистить репозиторий:** удалены `.converter_cache.db`, `.converter_corrections.db` и неполный `ConverterUnified.exe`; добавлены правила в `.gitignore`.
 - [x] **Расширить `tests/` и CI:** добавлены `tests/test_core_fixes.py` (включая мок Word COM, `parse_rules`, `apply_corrections`, `smart_clean_markdown`, `cancel_event`, маршрутизацию `run.py`) и `tests/smoke_exe.py` для проверки собранного `.exe`.
 
