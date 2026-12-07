@@ -489,8 +489,8 @@ namespace ConverterUnified
             split.Panel2MinSize = 40;
             split.SplitterDistance = 240;
             split.Dock = DockStyle.Fill;
-            split.Panel1Padding = new Padding(12, 2, 12, 4);
-            split.Panel2Padding = new Padding(12, 2, 12, 4);
+            split.Panel1.Padding = new Padding(12, 2, 12, 4);
+            split.Panel2.Padding = new Padding(12, 2, 12, 4);
             Load += delegate
             {
                 int avail = split.Height - split.Panel2MinSize - split.SplitterWidth;
