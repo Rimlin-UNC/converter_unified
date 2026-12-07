@@ -1,11 +1,15 @@
 """Tests for OCR benchmark metrics and deterministic anonymized corpus generator."""
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import pymupdf
 
+import converter_unified as cu
+from benchmarks import ocr_benchmark
 from benchmarks.ocr_benchmark import (
     compute_error_rates,
     format_markdown_report,
@@ -13,6 +17,8 @@ from benchmarks.ocr_benchmark import (
     normalize_for_eval,
 )
 from benchmarks.ocr_corpus import build_synthetic_corpus, load_custom_corpus
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class OcrBenchmarkTests(unittest.TestCase):
@@ -102,6 +108,92 @@ class OcrBenchmarkTests(unittest.TestCase):
         self.assertIn('01_clean', md)
         self.assertIn('-1.00', md)
         self.assertIn('-20.0%', md)
+
+    def test_benchmark_cli_save_compare_and_regression_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            corpus = root / 'corpus'
+            corpus.mkdir()
+            pdf_path = corpus / 'sample.pdf'
+            with pymupdf.open() as doc:
+                doc.new_page().insert_text((40, 60), 'Reference OCR sample text 12345')
+                doc.save(pdf_path)
+            (corpus / 'sample.txt').write_text(
+                'Reference OCR sample text 12345\n', encoding='utf-8'
+            )
+
+            base_json = root / 'baseline.json'
+            summary_md = root / 'summary.md'
+
+            def good_pdf_to_md(_pdf, out_md, **_kw):
+                Path(out_md).write_text(
+                    '## Страница 1\n\nReference OCR sample text 12345\n',
+                    encoding='utf-8',
+                )
+                return True
+
+            def worse_pdf_to_md(_pdf, out_md, **_kw):
+                Path(out_md).write_text(
+                    '## Страница 1\n\nRxfxrxncx XCR sxmplx txkt 99999\n',
+                    encoding='utf-8',
+                )
+                return True
+
+            fake_tess = ('/usr/bin/tesseract', ['eng', 'rus'], None)
+            with patch.object(cu, 'detect_tesseract_info', return_value=fake_tess), \
+                 patch.object(cu, 'process_pdf_to_md', side_effect=good_pdf_to_md), \
+                 patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': str(summary_md)}):
+                rc = ocr_benchmark.main([
+                    '--corpus', str(corpus),
+                    '--profiles', 'default,preprocess,clean_md',
+                    '--save-json', str(base_json),
+                    '--ci-notice',
+                ])
+            self.assertEqual(rc, 0)
+            self.assertTrue(base_json.is_file())
+            saved = json.loads(base_json.read_text(encoding='utf-8'))
+            self.assertEqual(saved['profiles']['default']['summary']['micro_cer_pct'], 0.0)
+            self.assertIn('OCR Benchmark', summary_md.read_text(encoding='utf-8'))
+
+            with patch.object(cu, 'detect_tesseract_info', return_value=fake_tess), \
+                 patch.object(cu, 'process_pdf_to_md', side_effect=worse_pdf_to_md):
+                rc_bad = ocr_benchmark.main([
+                    '--corpus', str(corpus),
+                    '--profiles', 'default',
+                    '--compare', str(base_json),
+                    '--fail-on-regression', '1.0',
+                ])
+            self.assertEqual(rc_bad, 1)
+
+    def test_pyinstaller_spec_bloat_filter(self):
+        spec_src = (ROOT / 'converter_unified.spec').read_text(encoding='utf-8')
+        ns = {'os': os, 'Path': Path}
+        start = spec_src.index('def _is_bloat_path')
+        end = spec_src.index('def _add_collect_all')
+        exec(spec_src[start:end], ns)
+        is_bloat = ns['_is_bloat_path']
+
+        # Должны отсекаться неиспользуемые ONNX layout-модели, C-заголовки и стабы
+        for path in (
+            'site-packages/pymupdf/layout/resources/onnx/table_grid_model_v3.onnx',
+            r'C:\venv\Lib\site-packages\pymupdf\mupdf-devel\include\fitz.h',
+            'site-packages/onnxruntime/transformers/optimizer.py',
+            'site-packages/pypdfium2_raw/pdfium.dll',
+            'site-packages/networkx/classes/graph.py',
+            'site-packages/cv2/__init__.pyi',
+            'site-packages/pymupdf/mupdf.lib',
+        ):
+            self.assertTrue(is_bloat(path), f'Expected bloat path to be skipped: {path}')
+
+        # Критичные рантайм-файлы должны сохраняться
+        for path in (
+            'site-packages/magika/models/standard_v3_3/model.onnx',
+            'site-packages/pymupdf/_mupdf.pyd',
+            'site-packages/onnxruntime/capi/onnxruntime_pybind11_state.pyd',
+            'site-packages/cv2/cv2.pyd',
+            'site-packages/pymupdf4llm/__init__.py',
+        ):
+            self.assertFalse(is_bloat(path), f'Critical file must be kept: {path}')
 
 
 if __name__ == '__main__':

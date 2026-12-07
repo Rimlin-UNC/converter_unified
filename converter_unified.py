@@ -14,9 +14,18 @@
 # ]
 # ///
 """
-converter_unified.py  —  v3.5.0
+converter_unified.py  —  v3.6.0
 
 Единый конвертер документов в PDF и Markdown.
+
+Новое в 3.6.0:
+  * Бенчмарк качества и скорости OCR (benchmarks/ocr_benchmark.py):
+    точные метрики CER / WER и мс/стр., сравнение профилей и контроль регрессий
+  * Детерминированный обезличенный корпус сканов (benchmarks/ocr_corpus.py):
+    6 сценариев (чистый, наклон +4°, шум/малый контраст, коды 0/O и 1/I/l, таблица, смешанный PDF)
+  * Облегчённая сборка PyInstaller (исключены pymupdf/layout, mupdf-devel, networkx, pypdfium2,
+    лишние подмодули onnxruntime) + быстрая портативная --onedir сборка без распаковки при старте
+  * Локальный сценарий сборки Windows-релиза (scripts/build-windows.ps1)
 
 Новое в 3.5.0:
   * Сжатие PDF без потери качества (--mode compress) с атомарной записью и откатом
@@ -567,7 +576,7 @@ def reserve_markdown_path(source):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "3.5.0"
+VERSION = "3.6.0"
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
 CACHE_SCHEMA_VERSION = 2

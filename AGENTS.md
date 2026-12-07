@@ -38,7 +38,7 @@
 
 ## 3. КОНТЕКСТ ПРОЕКТА И КАРТА РЕПОЗИТОРИЯ
 
-**Текущая версия ядра:** `3.5.0` (`converter_unified.py`).
+**Текущая версия ядра:** `3.6.0` (`converter_unified.py`).
 
 ### Поддерживаемые форматы и режимы
 - **Входные форматы:** Word/RTF (`.doc`, `.docx`, `.rtf`), PDF (`.pdf`), HTML (`.html`, `.htm`), текст (`.txt`), данные (`.csv`, `.json`, `.xml`), книги (`.epub`). Временные файлы Word (`~$*`) игнорируются.
@@ -57,8 +57,10 @@
 | `converter_unified.py` | Основное ядро CLI и пакетного исполнителя (`run_batch_tasks`, `compress_batch`, OCR, кэш, база исправлений) |
 | `converter_gui.py` | Лёгкий графический интерфейс на встроенном `tkinter/ttk` (общая логика с `converter_unified.py`) |
 | `run.py` | Единая точка входа (GUI + CLI) и главный скрипт для `ConverterUnified.exe` (скрытие пустой консоли на Windows) |
-| `converter_unified.spec` | Конфигурация PyInstaller (`--onefile`, `upx=False`) для сборки автономного `ConverterUnified.exe` |
+| `converter_unified.spec` | Конфигурация PyInstaller (`onefile` и быстрый `onedir`, `upx=False`, фильтрация `pymupdf/layout`, `mupdf-devel`, `networkx`, `pypdfium2`) |
 | `scripts/make_icon.py` | Генератор многоразмерной иконки `ConverterUnified.ico` на этапе сборки |
+| `scripts/build-windows.ps1` | Локальная сборка `onefile` + `onedir` ZIP, тесты, OCR-бенчмарк, `SHA256SUMS.txt` и опциональная публикация в Releases |
+| `benchmarks/` | Обезличенный синтетический корпус сканов (`ocr_corpus.py`, 6 сценариев) и бенчмарк CER/WER/мс на страницу (`ocr_benchmark.py`) |
 | `run_converter.ps1` | PowerShell-лаунчер (`$Paths`, `$PSScriptRoot`, `-LiteralPath`, честный exit code) |
 | `converter.cmd` | Обёртка drag-and-drop / двойной клик поверх `.venv` и `run_converter.ps1` |
 | `setup.cmd` | Создание `.venv` (Python 3.12 через `py -3.12`) и установка `requirements-windows.txt` |
@@ -116,13 +118,16 @@
 - [x] **Расширить `tests/` и CI:** добавлены `tests/test_core_fixes.py` (включая мок Word COM, `parse_rules`, `apply_corrections`, `smart_clean_markdown`, `cancel_event`, маршрутизацию `run.py`) и `tests/smoke_exe.py` для проверки собранного `.exe`.
 
 ### Этап 3 (P2 — Качество OCR по метрикам)
-- [ ] Собрать небольшой набор **обезличенных** сканов (чистый скан, наклон, шум, смешанный PDF, таблицы, `0/O`, `1/I/l`, кириллица + латиница) и эталонных текстов.
-- [ ] Добавить простой скрипт бенчмарка (CER/WER и время обработки на страницу).
-- [ ] Любые изменения `analyze_scan_quality`, `smart_preprocess`, `score_ocr_result`, `--smart-ocr` и автообучения принимать **только** после сравнения метрик «до/после» на одном и том же наборе, а не на одном примере.
+- [x] **Собрать обезличенный корпус сканов (`benchmarks/ocr_corpus.py`):** детерминированный генератор (`seed=42`, без бинарников в Git) на 6 сценариев (чистый двуязычный, наклон `+4°`, шум/низкий контраст, сложные коды `0/O` и `1/I/l`, табличный счёт, смешанный 4-стр. PDF) + поддержка пользовательских папок (`--corpus`).
+- [x] **Добавить скрипт бенчмарка (`benchmarks/ocr_benchmark.py`):** точные CER/WER (Левенштейн), время и мс/стр., сравнение профилей (`default`, `preprocess`, `force_ocr`, `clean_md`), `--save-json`, `--compare`, `--fail-on-regression`, `--ci-notice`, автотесты (`tests/test_benchmark.py`).
+- [ ] **Зафиксировать `benchmarks/baseline-windows.json` на Windows с Tesseract `rus+eng`** (заблокировано лимитом минут GitHub Actions на приватном аккаунте — выполните `.\scripts\build-windows.ps1 -Benchmark -SaveBaseline` локально или после восстановления квоты Actions).
+- [ ] **Проверить гипотезы по метрикам «до/после»** (не менять эвристики без `--compare`!):
+  - проверить, не ухудшает ли `cv2.equalizeHist` в `smart_preprocess()` шумный малоконтрастный фон (`03_noisy_low_contrast`: `p50=128`, `std=74.0`) — сравнить с CLAHE / нормализацией перцентилей;
+  - проверить влияние `cyrillic_ratio` в `score_ocr_result()` на чисто англоязычные документы.
 
 ### Этап 4 (P3 — Архитектура и сопровождение)
 - [ ] По мере роста кода оценить аккуратное разделение `converter_unified.py` на логические модули (CLI, scan, word COM, PDF render/compress, OCR, cache/corrections) — **только** если это не ломает требования к простоте развёртывания (`setup.cmd`, `SendTo`, standalone-скрипт).
-- [x] **Настроить воспроизводимую сборку `.exe`:** `converter_unified.spec`, `scripts/make_icon.py`, job `build-exe` в `.github/workflows/windows.yml` и публикация в GitHub Releases через `.github/workflows/release.yml`.
+- [x] **Оптимизация и воспроизводимая сборка `.exe`:** `converter_unified.spec` поддерживает `onefile` и быстрый `onedir` ZIP (исключено ~85.6 МБ `datas+binaries` + ~28 МБ `networkx`/`onnxruntime` extras), добавлен локальный `scripts/build-windows.ps1`, CI `windows.yml` и автопубликация `release.yml`.
 
 ---
 

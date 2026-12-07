@@ -41,6 +41,13 @@ MANIFEST
 ConverterUnified.exe
 ConverterUnified.ico
 benchmarks/_generated/
+dist_onefile/
+dist_onedir/
+build_onefile/
+build_onedir/
+release_out/
+release_artifacts/
+release_assets/
 
 # Installer logs
 pip-log.txt

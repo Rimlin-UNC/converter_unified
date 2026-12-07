@@ -175,7 +175,12 @@ class CoreFixesTests(unittest.TestCase):
         self.assertEqual(text, 'x')
 
     def test_non_ascii_ps1_scripts_have_utf8_bom_for_powershell_5(self):
-        for ps1 in list(ROOT.glob('*.ps1')) + list((ROOT / 'tests').glob('*.ps1')):
+        ps1_files = (
+            list(ROOT.glob('*.ps1'))
+            + list((ROOT / 'tests').glob('*.ps1'))
+            + list((ROOT / 'scripts').glob('*.ps1'))
+        )
+        for ps1 in ps1_files:
             raw = ps1.read_bytes()
             if any(b >= 128 for b in raw):
                 self.assertTrue(
