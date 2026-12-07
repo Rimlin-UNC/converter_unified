@@ -640,6 +640,42 @@ namespace ConverterUnified
             return null;
         }
 
+        public static string FindTessdataDir(string tessExe)
+        {
+            string envDir = Environment.GetEnvironmentVariable("TESSDATA_PREFIX");
+            if (!string.IsNullOrWhiteSpace(envDir) && Directory.Exists(envDir.Trim()))
+            {
+                return envDir.Trim();
+            }
+
+            string localPrivate = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ConverterUnified", "tessdata");
+            if (Directory.Exists(localPrivate) &&
+                Directory.GetFiles(localPrivate, "*.traineddata").Length > 0)
+            {
+                return localPrivate;
+            }
+
+            string besideExe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tessdata");
+            if (Directory.Exists(besideExe) &&
+                Directory.GetFiles(besideExe, "*.traineddata").Length > 0)
+            {
+                return besideExe;
+            }
+
+            if (!string.IsNullOrEmpty(tessExe))
+            {
+                string tessDir = Path.GetDirectoryName(tessExe);
+                if (!string.IsNullOrEmpty(tessDir))
+                {
+                    string stdData = Path.Combine(tessDir, "tessdata");
+                    if (Directory.Exists(stdData)) return stdData;
+                }
+            }
+            return null;
+        }
+
         private static bool ConvertPdfToMarkdown(
             string pdfPath,
             string outputMd,
@@ -648,96 +684,150 @@ namespace ConverterUnified
             Action<string> log)
         {
             PdfEngine.RequireAvailable();
-            if (!opts.ForceOcr && PdfEngine.IsTextPdf(pdfPath, 3, 50))
+            List<string> nativePages = PdfEngine.ExtractTextPages(pdfPath);
+            int totalPages = nativePages.Count;
+            if (totalPages == 0)
+            {
+                throw new InvalidOperationException("PDF не содержит страниц: " + Path.GetFileName(pdfPath));
+            }
+
+            bool[] needsOcr = new bool[totalPages];
+            int ocrCount = 0;
+            for (int i = 0; i < totalPages; i++)
+            {
+                string trimmed = (nativePages[i] ?? string.Empty).Trim();
+                int nonWs = 0;
+                for (int k = 0; k < trimmed.Length; k++)
+                {
+                    if (!char.IsWhiteSpace(trimmed[k])) nonWs++;
+                }
+                if (opts.ForceOcr || nonWs < 12)
+                {
+                    needsOcr[i] = true;
+                    ocrCount++;
+                }
+            }
+
+            string[] finalPages = new string[totalPages];
+            for (int i = 0; i < totalPages; i++)
+            {
+                finalPages[i] = needsOcr[i] ? string.Empty : (nativePages[i] ?? string.Empty).Trim();
+            }
+
+            if (ocrCount == 0)
             {
                 if (log != null) log("   [ИНФО] PDF текстовый — прямое извлечение через PDFium...");
-                List<string> pages = PdfEngine.ExtractTextPages(pdfPath);
-                List<string> parts = new List<string>();
-                bool multi = pages.Count > 1;
-                for (int i = 0; i < pages.Count; i++)
-                {
-                    if (string.IsNullOrWhiteSpace(pages[i])) continue;
-                    parts.Add(multi ? string.Format("## Страница {0}\n\n{1}", i + 1, pages[i]) : pages[i]);
-                }
-                if (parts.Count > 0)
-                {
-                    AtomicFile.WriteAllTextUtf8(outputMd, string.Join("\n\n", parts.ToArray()) + "\n");
-                    return true;
-                }
             }
-
-            string tessExe = FindTesseractExe();
-            if (string.IsNullOrEmpty(tessExe))
+            else
             {
+                string tessExe = FindTesseractExe();
+                if (string.IsNullOrEmpty(tessExe))
+                {
+                    if (log != null)
+                    {
+                        log("   [ОШИБКА] Для распознавания сканов требуется Tesseract OCR. " +
+                            "Установите через setup-ocr.ps1.");
+                    }
+                    return false;
+                }
+
+                string tessdataDir = FindTessdataDir(tessExe);
                 if (log != null)
                 {
-                    log("   [ОШИБКА] PDF является сканом, но Tesseract OCR не найден. " +
-                        "Установите Tesseract через setup-ocr.ps1.");
+                    string kind = ocrCount == totalPages
+                        ? "сканированный"
+                        : string.Format("смешанный (OCR для {0} из {1} стр.)", ocrCount, totalPages);
+                    log(string.Format("   [ИНФО] PDF {0} — Tesseract ({1}, {2} DPI)...",
+                        kind, opts.OcrLang, opts.OcrDpi));
                 }
-                return false;
+
+                string tempDir = Path.Combine(Path.GetTempPath(), "cu_ocr_" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(tempDir);
+                try
+                {
+                    PdfEngine.RenderPdfPages(
+                        pdfPath,
+                        opts.OcrDpi,
+                        delegate(int idx) { return needsOcr[idx]; },
+                        delegate(int idx, int total, Bitmap bmp, double wPt, double hPt)
+                        {
+                            if (isCancelled != null && isCancelled()) return false;
+                            string pngPath = Path.Combine(tempDir, string.Format("page_{0}.png", idx + 1));
+                            bmp.Save(pngPath, ImageFormat.Png);
+                            string pageText = RunTesseractOnImage(tessExe, tessdataDir, pngPath, opts.OcrLang);
+                            AtomicFile.TryDelete(pngPath);
+                            finalPages[idx] = (pageText ?? string.Empty).Trim();
+                            if (log != null && total > 1)
+                            {
+                                log(string.Format("   [OCR] Страница {0}/{1}", idx + 1, total));
+                            }
+                            return true;
+                        });
+                }
+                finally
+                {
+                    AtomicFile.TryDeleteDirectory(tempDir);
+                }
             }
 
-            if (log != null) log(string.Format("   [ИНФО] OCR через Tesseract ({0}, {1} DPI)...", opts.OcrLang, opts.OcrDpi));
-            List<string> ocrParts = new List<string>();
-            string tempDir = Path.Combine(Path.GetTempPath(), "cu_ocr_" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(tempDir);
-            try
-            {
-                int pageTotal = 0;
-                PdfEngine.RenderPdfPages(pdfPath, opts.OcrDpi, delegate(int idx, int total, Bitmap bmp, double wPt, double hPt)
-                {
-                    if (isCancelled != null && isCancelled()) return false;
-                    pageTotal = total;
-                    string pngPath = Path.Combine(tempDir, string.Format("page_{0}.png", idx + 1));
-                    bmp.Save(pngPath, ImageFormat.Png);
-                    string pageText = RunTesseractOnImage(tessExe, pngPath, opts.OcrLang);
-                    AtomicFile.TryDelete(pngPath);
-                    if (!string.IsNullOrWhiteSpace(pageText))
-                    {
-                        ocrParts.Add(total > 1
-                            ? string.Format("## Страница {0}\n\n{1}", idx + 1, pageText.Trim())
-                            : pageText.Trim());
-                    }
-                    if (log != null && total > 1)
-                    {
-                        log(string.Format("   [OCR] Страница {0}/{1}", idx + 1, total));
-                    }
-                    return true;
-                });
+            if (isCancelled != null && isCancelled()) return false;
 
-                if (isCancelled != null && isCancelled()) return false;
-                string joined = ocrParts.Count > 0 ? string.Join("\n\n", ocrParts.ToArray()) + "\n" : string.Empty;
-                AtomicFile.WriteAllTextUtf8(outputMd, joined);
-                if (log != null && pageTotal > 0)
-                {
-                    log(string.Format("   [OK] OCR завершён ({0} стр.)", pageTotal));
-                }
-                return true;
-            }
-            finally
+            List<string> parts = new List<string>();
+            bool multi = totalPages > 1;
+            for (int i = 0; i < totalPages; i++)
             {
-                AtomicFile.TryDeleteDirectory(tempDir);
+                if (string.IsNullOrWhiteSpace(finalPages[i])) continue;
+                parts.Add(multi
+                    ? string.Format("## Страница {0}\n\n{1}", i + 1, finalPages[i])
+                    : finalPages[i]);
             }
+            string joined = parts.Count > 0 ? string.Join("\n\n", parts.ToArray()) + "\n" : string.Empty;
+            AtomicFile.WriteAllTextUtf8(outputMd, joined);
+            return true;
         }
 
-        private static string RunTesseractOnImage(string tessExe, string imagePath, string lang)
+        private static string RunTesseractOnImage(string tessExe, string tessdataDir, string imagePath, string lang)
         {
             ProcessStartInfo psi = new ProcessStartInfo();
             psi.FileName = tessExe;
-            psi.Arguments = string.Format("\"{0}\" stdout -l {1} --psm 3", imagePath, lang);
+            string extraDirArg = !string.IsNullOrEmpty(tessdataDir)
+                ? string.Format("--tessdata-dir \"{0}\" ", tessdataDir)
+                : string.Empty;
+            psi.Arguments = string.Format("\"{0}\" stdout {1}-l {2} --psm 3", imagePath, extraDirArg, lang);
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
             psi.RedirectStandardOutput = true;
             psi.RedirectStandardError = true;
             psi.StandardOutputEncoding = Encoding.UTF8;
             psi.StandardErrorEncoding = Encoding.UTF8;
+            if (!string.IsNullOrEmpty(tessdataDir))
+            {
+                psi.EnvironmentVariables["TESSDATA_PREFIX"] = tessdataDir;
+            }
 
             using (Process proc = Process.Start(psi))
             {
                 if (proc == null) throw new InvalidOperationException("Не удалось запустить tesseract.exe");
+                StringBuilder errSb = new StringBuilder();
+                proc.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e)
+                {
+                    if (e.Data != null) errSb.AppendLine(e.Data);
+                };
+                proc.BeginErrorReadLine();
                 string stdout = proc.StandardOutput.ReadToEnd();
-                proc.StandardError.ReadToEnd();
-                proc.WaitForExit(180000);
+                if (!proc.WaitForExit(180000))
+                {
+                    try { proc.Kill(); } catch { }
+                    throw new TimeoutException("Превышено время ожидания Tesseract OCR (180 с).");
+                }
+                proc.WaitForExit();
+                if (proc.ExitCode != 0)
+                {
+                    string errText = errSb.ToString().Trim();
+                    throw new InvalidOperationException(string.Format(
+                        "Tesseract завершился с кодом {0} (язык '{1}'): {2}",
+                        proc.ExitCode, lang, string.IsNullOrEmpty(errText) ? "проверьте модели tessdata" : errText));
+                }
                 return stdout ?? string.Empty;
             }
         }

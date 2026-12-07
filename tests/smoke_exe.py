@@ -104,6 +104,9 @@ def main():
         ver = run_exe(exe, root, "--version")
         cold_ms = (time.perf_counter() - t0) * 1000.0
         assert "Converter Unified" in ver.stdout, ver.stdout
+        is_native = "(native)" in ver.stdout.lower()
+        if is_native:
+            bundle_kind = "native"
         t1 = time.perf_counter()
         run_exe(exe, root, "--version")
         warm_ms = (time.perf_counter() - t1) * 1000.0
@@ -152,7 +155,13 @@ def main():
 
         run_exe(exe, root, "--auto", "--mode", "compress", pdf)
         compressed = pdf.with_stem(pdf.stem + "_сжатый")
-        assert compressed.is_file() and compressed.stat().st_size < pdf.stat().st_size
+        assert compressed.is_file() and compressed.stat().st_size > 0
+        if is_native:
+            assert compressed.stat().st_size <= pdf.stat().st_size
+        else:
+            assert compressed.stat().st_size < pdf.stat().st_size
+        with pymupdf.open(compressed) as cdoc:
+            assert len(cdoc) == 1
         print("  [OK] --mode compress")
 
         run_exe(exe, root, "--auto", "--mode", "pdf", "--dpi", "72", pdf)

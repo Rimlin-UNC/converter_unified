@@ -469,6 +469,15 @@ namespace ConverterUnified
             int dpi,
             Func<int, int, Bitmap, double, double, bool> onPageRendered)
         {
+            RenderPdfPages(pdfPath, dpi, null, onPageRendered);
+        }
+
+        public static void RenderPdfPages(
+            string pdfPath,
+            int dpi,
+            Func<int, bool> pageFilter,
+            Func<int, int, Bitmap, double, double, bool> onPageRendered)
+        {
             int safeDpi = Math.Max(48, Math.Min(600, dpi));
             double scale = safeDpi / 72.0;
 
@@ -476,6 +485,7 @@ namespace ConverterUnified
             {
                 for (int i = 0; i < doc.PageCount; i++)
                 {
+                    if (pageFilter != null && !pageFilter(i)) continue;
                     IntPtr page = FPDF_LoadPage(doc.Handle, i);
                     if (page == IntPtr.Zero) continue;
                     try

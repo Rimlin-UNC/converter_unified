@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Тег релиза (например v3.6.0)'
+        description: 'Тег релиза (например v4.0.0)'
         required: true
-        default: 'v3.6.0'
+        default: 'v4.0.0'
       prerelease:
         description: 'Отметить как pre-release'
         type: boolean
