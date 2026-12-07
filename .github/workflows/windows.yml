@@ -1,5 +1,9 @@
 name: Windows converter
-on: [push, pull_request]
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
 jobs:
   test:
     runs-on: windows-latest
@@ -75,10 +79,5 @@ jobs:
             $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLower()
             "$h  $($_.Name)"
           } | Set-Content -LiteralPath "$out\SHA256SUMS.txt" -Encoding ascii
+          Get-ChildItem -LiteralPath $out -File | Format-Table Name, Length -AutoSize
           Get-Content -LiteralPath "$out\SHA256SUMS.txt"
-      - name: Upload built Windows artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ConverterUnified-windows-x64
-          path: release_artifacts/
-          retention-days: 14
