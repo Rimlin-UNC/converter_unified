@@ -29,7 +29,27 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+
+function Write-CiError([string]$Message) {
+    $flat = ($Message -replace "[\r\n]+", " | ")
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($ch in $flat.ToCharArray()) {
+        $code = [int]$ch
+        if ($code -ge 32 -and $code -le 126) {
+            [void]$sb.Append($ch)
+        } else {
+            [void]$sb.AppendFormat("\u{0:x4}", $code)
+        }
+    }
+    $text = $sb.ToString()
+    if ($text.Length -gt 900) { $text = $text.Substring(0, 900) }
+    Write-Host "::error::$text"
+}
+trap {
+    Write-CiError "$($_.Exception.Message) @ line $($_.InvocationInfo.ScriptLineNumber)"
+    break
+}
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Split-Path -Parent $ScriptDir
@@ -39,6 +59,7 @@ if ([string]::IsNullOrWhiteSpace($OutDir)) {
 if (-not (Test-Path $OutDir)) {
     New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 }
+$OutDir = (Resolve-Path $OutDir).Path
 
 # По умолчанию, если не указаны -SkipPdfium и -NoEmbed, скачиваем и встраиваем pdfium.dll
 $doDownload = $DownloadPdfium.IsPresent -or (-not $SkipPdfium.IsPresent -and [string]::IsNullOrWhiteSpace($PdfiumPath))
@@ -197,8 +218,12 @@ if (-not [string]::IsNullOrWhiteSpace($deflateRes) -and (Test-Path $deflateRes))
 $cscArgs += $csFiles
 
 Write-Host "Компиляция -> $outExe ..." -ForegroundColor Cyan
-& $csc @cscArgs
+$cscOut = (& $csc @cscArgs 2>&1 | Out-String)
+if (-not [string]::IsNullOrWhiteSpace($cscOut)) {
+    Write-Host $cscOut
+}
 if ($LASTEXITCODE -ne 0) {
+    Write-CiError "csc.exe exit $LASTEXITCODE : $cscOut"
     throw "Ошибка компиляции csc.exe (код выхода: $LASTEXITCODE)."
 }
 
@@ -212,10 +237,11 @@ Write-Host ""
 Write-Host "ГОТОВО: $outExe ($exeSizeMb МБ / $exeSizeKb КБ)" -ForegroundColor Green
 
 # Быстрая проверка --version и --gui-smoke
-$verOut = & $outExe --version
+$verOut = (& $outExe --version 2>&1 | Out-String).Trim()
 Write-Host "  --version: $verOut"
-$smokeOut = & $outExe --gui-smoke
+$smokeOut = (& $outExe --gui-smoke 2>&1 | Out-String).Trim()
 Write-Host "  --gui-smoke: $smokeOut"
 if ($smokeOut -notmatch "GUI_SMOKE_OK") {
+    Write-CiError "native --gui-smoke failed (exit $LASTEXITCODE): $smokeOut | ver=$verOut"
     throw "GUI smoke test не прошёл: $smokeOut"
 }

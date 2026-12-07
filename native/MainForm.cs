@@ -259,7 +259,10 @@ namespace ConverterUnified
             _trkIntensity.Size = new Size(150, 32);
             _trkIntensity.ValueChanged += delegate
             {
-                _lblIntensityVal.Text = string.Format("{0:0.00}", _trkIntensity.Value / 100.0);
+                if (_lblIntensityVal != null)
+                {
+                    _lblIntensityVal.Text = string.Format("{0:0.00}", _trkIntensity.Value / 100.0);
+                }
             };
             _pnlScanParams.Controls.Add(_trkIntensity);
 
@@ -480,11 +483,23 @@ namespace ConverterUnified
 
             // Разделитель: список файлов (сверху) и журнал (снизу)
             SplitContainer split = new SplitContainer();
-            split.Dock = DockStyle.Fill;
+            split.Size = new Size(1004, 380);
             split.Orientation = Orientation.Horizontal;
-            split.SplitterDistance = 285;
+            split.Panel1MinSize = 60;
+            split.Panel2MinSize = 40;
+            split.SplitterDistance = 240;
+            split.Dock = DockStyle.Fill;
             split.Panel1Padding = new Padding(12, 2, 12, 4);
             split.Panel2Padding = new Padding(12, 2, 12, 4);
+            Load += delegate
+            {
+                int avail = split.Height - split.Panel2MinSize - split.SplitterWidth;
+                if (avail > split.Panel1MinSize)
+                {
+                    int target = (int)(split.Height * 0.65);
+                    split.SplitterDistance = Math.Max(split.Panel1MinSize, Math.Min(avail, target));
+                }
+            };
 
             _listFiles = new BufferedListView();
             _listFiles.Dock = DockStyle.Fill;
