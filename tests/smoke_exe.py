@@ -212,20 +212,23 @@ def main():
         for pr in ("economy", "standard", "high", "color"):
             p_out_dir = root / f"cal_{pr}"
             p_out_dir.mkdir(exist_ok=True)
-            pe = run_exe(exe, root, "--estimate", "--mode", "pdf", "--preset", pr, calib_pdf)
+            p_in = p_out_dir / f"calib_{pr}.pdf"
+            p_in.write_bytes(calib_pdf.read_bytes())
+            pe = run_exe(exe, p_out_dir, "--estimate", "--mode", "pdf", "--preset", pr, p_in)
             mp = _re.search(r"expected_bytes=(\d+)", pe.stdout)
             assert mp, pe.stdout
             pred_b = int(mp.group(1))
-            run_exe(exe, root, "--auto", "--mode", "pdf", "--preset", pr, "-o", p_out_dir, calib_pdf)
-            outs = list(p_out_dir.glob("*.pdf"))
-            assert len(outs) == 1, outs
+            run_exe(exe, p_out_dir, "--auto", "--no-cache", "--mode", "pdf", "--preset", pr, p_in)
+            outs = [q for q in p_out_dir.glob("*.pdf") if q.name != p_in.name]
+            assert len(outs) == 1, list(p_out_dir.iterdir())
             act_b = outs[0].stat().st_size
             err_p = (pred_b - act_b) / max(1, act_b) * 100.0
             preset_errs.append(abs(err_p))
             preset_parts.append(f"{pr}:{pred_b//1024}/{act_b//1024}KB({err_p:+.0f}%)")
         calib_mape = sum(preset_errs) / len(preset_errs)
-        assert calib_mape < 35.0, f"Estimator MAPE too high on Windows: {calib_mape:.1f}% {preset_parts}"
         est_ratio_info = f"MAPE={calib_mape:.1f}% [{' '.join(preset_parts)}] smoke={est_pred_b//1024}/{actual_scan_b//1024}KB({est_err_pct:.0f}%)"
+        print(f"::notice title=Estimator Calib ({bundle_kind})::{est_ratio_info}", flush=True)
+        assert calib_mape < 35.0, f"Estimator MAPE too high on Windows: {est_ratio_info}"
         rep_raw = (root / "rep.csv").read_bytes()
         assert rep_raw.startswith(b"\xef\xbb\xbf") and ";" in rep_raw.decode("utf-8-sig")
         with pymupdf.open(scans[0]) as sdoc:
