@@ -38,6 +38,7 @@
     <Compile Include="PdfEngine.cs" />
     <Compile Include="PdfWriter.cs" />
     <Compile Include="Program.cs" />
+    <Compile Include="RuntimeProfile.cs" />
     <Compile Include="ScanEffects.cs" />
     <Compile Include="WordInterop.cs" />
   </ItemGroup>

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Тесты облегчённого ядра v4.0.0: встроенные Markdown-конвертеры и Pillow-fallback без NumPy/OpenCV/MarkItDown."""
+"""Тесты облегчённого ядра v4.1.0: встроенные Markdown-конвертеры, Pillow-fallback, целостность и PDF-утилиты."""
 
 import sys
 import tempfile
@@ -64,8 +64,103 @@ def _write_epub(path: Path):
 
 
 class TestSlimCoreV4(unittest.TestCase):
-    def test_version_is_4_0_0(self):
-        self.assertEqual(cu.VERSION, "4.0.0")
+    def test_version_is_4_1_0(self):
+        self.assertEqual(cu.VERSION, "4.1.0")
+
+    def test_runtime_profile_integrity_and_tamper_resistance(self):
+        import _rt_profile as rtp
+        import run as entry
+
+        rtp._reset_cache_for_test()
+        self.assertTrue(rtp.ensure_verified())
+        self.assertEqual(rtp.owner_name(), 'ООО "Ямастер"')
+        self.assertEqual(rtp.site_url(), "https://ymaster.ru/")
+        self.assertEqual(rtp.release_year(), "2026")
+        self.assertEqual(len(rtp.key_fingerprint()), 16)
+        self.assertIn('ООО "Ямастер"', rtp.format_pdf_producer(cu.VERSION))
+        self.assertIn("https://ymaster.ru/", rtp.format_pdf_producer(cu.VERSION))
+
+        # В исходниках Python не должно быть открытых литералов бренда
+        for py_name in ("_rt_profile.py", "converter_unified.py", "converter_gui.py", "run.py"):
+            src = (ROOT / py_name).read_text(encoding="utf-8").lower()
+            self.assertNotIn("ямастер", src, f"Plaintext owner found in {py_name}")
+            self.assertNotIn("ymaster.ru", src, f"Plaintext URL found in {py_name}")
+
+        # Подмена любого байта ключа/слота должна блокировать запуск с кодом 77
+        bad_vec = (0x46, 0x91, 0x2C, 0xE5, 0x18, 0x73, 0xBA, 0x0F)
+        try:
+            with patch.object(cu, "_rt_slot_alpha", return_value=bad_vec):
+                rtp._reset_cache_for_test()
+                self.assertFalse(rtp.ensure_verified())
+                with self.assertRaises(rtp.ProfileIntegrityError):
+                    rtp.require_valid()
+                self.assertEqual(cu.main(["--version"]), rtp.INTEGRITY_EXIT_CODE)
+                self.assertEqual(entry.main(["--version"]), rtp.INTEGRITY_EXIT_CODE)
+        finally:
+            rtp._reset_cache_for_test()
+        self.assertTrue(rtp.ensure_verified())
+
+    def test_parse_page_range_presets_stamp_merge_split_and_csv(self):
+        self.assertIsNone(cu.parse_page_range("", 10))
+        self.assertEqual(cu.parse_page_range("1-3,5,8-", 10), [0, 1, 2, 4, 7, 8, 9])
+        self.assertEqual(cu.parse_page_range("5-2; 1", 6), [0, 1, 2, 3, 4])
+        self.assertEqual(cu.parse_page_range("99", 5), [])
+        for pid in ("economy", "standard", "high", "color", "ocr"):
+            self.assertIn(pid, cu.SCAN_PRESETS)
+
+        # Штамп (угловой и диагональный) на чистом Pillow изменяет пиксели
+        blank = Image.new("RGB", (400, 300), (255, 255, 255))
+        stamped = cu.apply_office_stamp(blank, "КОПИЯ ВЕРНА", color_stamp=True)
+        self.assertEqual(stamped.size, blank.size)
+        self.assertNotEqual(stamped.tobytes(), blank.tobytes())
+        diag = cu.apply_office_stamp(blank.convert("L"), "/ЧЕРНОВИК", color_stamp=False)
+        self.assertEqual(diag.mode, "L")
+        self.assertNotEqual(diag.tobytes(), blank.convert("L").tobytes())
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            p1 = root / "a.pdf"
+            p2 = root / "b.pdf"
+            for pdf_p, label in ((p1, "DOC-A"), (p2, "DOC-B")):
+                with pymupdf.open() as d:
+                    for n in range(1, 3):
+                        d.new_page().insert_text((40, 60), f"{label}-P{n}")
+                    d.save(pdf_p)
+
+            merged = root / "merged.pdf"
+            out_p, total_pg = cu.merge_pdfs_lossless([p1, p2], merged, log_callback=lambda *_: None)
+            self.assertEqual(out_p, merged)
+            self.assertEqual(total_pg, 4)
+            with pymupdf.open(merged) as md:
+                self.assertEqual(len(md), 4)
+                meta = md.metadata or {}
+                self.assertIn("ymaster.ru", meta.get("producer", ""))
+
+            parts = cu.split_pdf_lossless(
+                merged, output_dir=root / "parts", split_every=2,
+                log_callback=lambda *_: None,
+            )
+            self.assertEqual(len(parts), 2)
+            for pt in parts:
+                with pymupdf.open(pt) as pd:
+                    self.assertEqual(len(pd), 2)
+
+            parts_range = cu.split_pdf_lossless(
+                merged, output_dir=root / "parts_r", split_every=1,
+                page_range="1,4", log_callback=lambda *_: None,
+            )
+            self.assertEqual(len(parts_range), 2)
+
+            csv_out = root / "report.csv"
+            cu.write_csv_report(csv_out, [{
+                "file": "a.pdf", "status": "Готово", "input_bytes": 1000,
+                "output_bytes": 500, "elapsed": 1.25, "message": "ok",
+            }])
+            raw = csv_out.read_bytes()
+            self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))
+            txt = raw.decode("utf-8-sig")
+            self.assertIn("Файл;Статус;", txt)
+            self.assertIn("50.0", txt)
 
     def test_docx_builtin_headings_styles_list_and_table(self):
         with tempfile.TemporaryDirectory() as td:

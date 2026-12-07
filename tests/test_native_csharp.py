@@ -188,6 +188,69 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
 
         batch_cs = (NATIVE_DIR / "BatchProcessor.cs").read_text(encoding="utf-8")
         self.assertIn("Из кэша:", batch_cs)
+        self.assertIn("RuntimeProfile.RequireValid()", batch_cs)
+
+        # Версия 4.1.0 + потоковый StreamingPdfWriter + WordComSession + PdfiumLock
+        self.assertIn('Version = "4.1.0"', models_cs)
+        self.assertIn("WordComSession", word_cs)
+        self.assertIn("PdfiumLock", pdf_cs)
+        self.assertIn("SplitPdfLossless", pdf_cs)
+        writer_cs = (NATIVE_DIR / "PdfWriter.cs").read_text(encoding="utf-8")
+        self.assertIn("class StreamingPdfWriter", writer_cs)
+
+        # Проверка распределённой маскировки бренда (без открытых литералов вне AssemblyInfo.cs)
+        import hashlib
+        for cs_path in sorted(NATIVE_DIR.glob("*.cs")):
+            if cs_path.name == "AssemblyInfo.cs":
+                asm = cs_path.read_text(encoding="utf-8")
+                self.assertIn('ООО \\"Ямастер\\"', asm)
+                self.assertIn("https://ymaster.ru/", asm)
+                self.assertIn("2026", asm)
+                continue
+            low = cs_path.read_text(encoding="utf-8").lower()
+            self.assertNotIn("ямастер", low, f"Plaintext owner in {cs_path.name}")
+            self.assertNotIn("ymaster.ru", low, f"Plaintext URL in {cs_path.name}")
+
+        def _extract(fn, sym):
+            src = (NATIVE_DIR / fn).read_text(encoding="utf-8")
+            m = re.search(rf'{re.escape(sym)}[^{{]*\{{([^}}]+)\}}', src, re.S)
+            self.assertIsNotNone(m, f"Missing {sym} in {fn}")
+            return bytes(int(x, 16) for x in re.findall(r'0x[0-9A-Fa-f]{2}', m.group(1)))
+
+        k0 = _extract("Models.cs", "GetProfileVector0")
+        k1 = _extract("PdfWriter.cs", "GetProfileVector1")
+        k2 = _extract("ScanEffects.cs", "GetProfileVector2")
+        s_a = _extract("RuntimeProfile.cs", "SlotA1") + _extract("RuntimeProfile.cs", "SlotA2")
+        s_b = _extract("RuntimeProfile.cs", "SlotB")
+        s_c = _extract("RuntimeProfile.cs", "SlotC")
+        ref = _extract("RuntimeProfile.cs", "RefHi") + _extract("RuntimeProfile.cs", "RefLo")
+
+        def _unmask(data, tag):
+            out = bytearray()
+            ctr = 0
+            pos = 0
+            while pos < len(data):
+                ks = hashlib.sha256(k0 + tag + k1 + k2 + bytes([ctr & 0xFF])).digest()
+                for j in range(min(len(ks), len(data) - pos)):
+                    idx = pos + j
+                    r = data[idx]
+                    unrot = ((r >> 3) | ((r << 5) & 0xFF)) & 0xFF
+                    out.append(unrot ^ ks[j] ^ ((idx * 29 + 11) & 0xFF))
+                pos += len(ks)
+                ctr += 1
+            return bytes(out)
+
+        owner = _unmask(s_a, b"v0").decode("utf-8")
+        url = _unmask(s_b, b"u1").decode("utf-8")
+        year = _unmask(s_c, b"y2").decode("utf-8")
+        expected_hash = _unmask(ref, b"d3")
+        self.assertEqual(owner, 'ООО "Ямастер"')
+        self.assertEqual(url, "https://ymaster.ru/")
+        self.assertEqual(year, "2026")
+        self.assertEqual(
+            hashlib.sha256(f"{owner}|{url}|{year}|Converter Unified".encode("utf-8")).digest(),
+            expected_hash,
+        )
 
         # Проверка UTF-8 BOM на всех PowerShell 5.1 скриптах с кириллицей
         for ps1 in (

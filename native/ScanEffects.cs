@@ -16,6 +16,11 @@ namespace ConverterUnified
     {
         private static readonly ImageCodecInfo JpegCodec = FindJpegCodec();
 
+        internal static byte[] GetProfileVector2()
+        {
+            return new byte[] { 0x19, 0x8B, 0xF3, 0x42, 0x6D, 0x0A, 0xE1, 0x55 };
+        }
+
         public static byte[] ProcessPageToJpeg(
             Bitmap source,
             double intensity,
@@ -23,6 +28,18 @@ namespace ConverterUnified
             bool grayscale,
             double maxRotateDeg,
             Random rng)
+        {
+            return ProcessPageToJpeg(source, intensity, quality, grayscale, maxRotateDeg, rng, null);
+        }
+
+        public static byte[] ProcessPageToJpeg(
+            Bitmap source,
+            double intensity,
+            int quality,
+            bool grayscale,
+            double maxRotateDeg,
+            Random rng,
+            string stampText)
         {
             if (rng == null) rng = new Random();
             int clampedQuality = Math.Max(10, Math.Min(98, quality));
@@ -41,14 +58,28 @@ namespace ConverterUnified
                     working = CloneAs32bpp(source);
                 }
 
-                bool doGray = grayscale || clampedIntensity > 0.0;
-                if (doGray && clampedIntensity > 0.0)
+                if (!string.IsNullOrWhiteSpace(stampText))
                 {
-                    ApplyGrayBlurAndNoise(working, clampedIntensity, rng);
-                    DrawSpotsAndHairs(working, clampedIntensity, rng);
-                    using (Bitmap gray8 = Convert32bppLumaTo8bppIndexed(working))
+                    DrawOfficeStamp(working, stampText.Trim(), !grayscale);
+                }
+
+                bool doGray = grayscale;
+                if (clampedIntensity > 0.0)
+                {
+                    if (doGray)
                     {
-                        return EncodeJpeg(gray8, clampedQuality);
+                        ApplyGrayBlurAndNoise(working, clampedIntensity, rng);
+                        DrawSpotsAndHairs(working, clampedIntensity, rng);
+                        using (Bitmap gray8 = Convert32bppLumaTo8bppIndexed(working))
+                        {
+                            return EncodeJpeg(gray8, clampedQuality);
+                        }
+                    }
+                    else
+                    {
+                        ApplyColorNoise(working, clampedIntensity, rng);
+                        DrawSpotsAndHairs(working, clampedIntensity * 0.6, rng);
+                        return EncodeJpeg(working, clampedQuality);
                     }
                 }
                 if (grayscale)
@@ -63,6 +94,98 @@ namespace ConverterUnified
             finally
             {
                 if (working != null) working.Dispose();
+            }
+        }
+
+        private static void DrawOfficeStamp(Bitmap bmp, string text, bool colorStamp)
+        {
+            int w = bmp.Width;
+            int h = bmp.Height;
+            if (w < 80 || h < 80) return;
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                bool diagonal = text.StartsWith("/", StringComparison.Ordinal);
+                string label = diagonal ? text.Substring(1).Trim() : text;
+                if (label.Length == 0) return;
+
+                Color ink = colorStamp
+                    ? Color.FromArgb(diagonal ? 48 : 165, 25, 65, 165)
+                    : Color.FromArgb(diagonal ? 46 : 155, 55, 55, 55);
+
+                if (diagonal)
+                {
+                    float fontSize = Math.Max(14f, Math.Min(w, h) / 14f);
+                    using (Font font = new Font("Segoe UI", fontSize, FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (Brush br = new SolidBrush(ink))
+                    {
+                        SizeF sz = g.MeasureString(label, font);
+                        g.TranslateTransform(w * 0.5f, h * 0.5f);
+                        g.RotateTransform(-32f);
+                        g.DrawString(label, font, br, -sz.Width * 0.5f, -sz.Height * 0.5f);
+                    }
+                }
+                else
+                {
+                    float fontSize = Math.Max(11f, Math.Min(28f, w / 42f));
+                    using (Font font = new Font("Segoe UI", fontSize, FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (Brush br = new SolidBrush(ink))
+                    using (Pen pen = new Pen(ink, Math.Max(1.5f, fontSize / 9f)))
+                    {
+                        SizeF sz = g.MeasureString(label, font);
+                        float padX = fontSize * 0.65f;
+                        float padY = fontSize * 0.35f;
+                        float boxW = sz.Width + padX * 2f;
+                        float boxH = sz.Height + padY * 2f;
+                        float margin = Math.Max(16f, w * 0.03f);
+                        float x = Math.Max(8f, w - boxW - margin);
+                        float y = Math.Max(8f, h - boxH - margin);
+                        g.TranslateTransform(x + boxW * 0.5f, y + boxH * 0.5f);
+                        g.RotateTransform(-3.5f);
+                        g.DrawRectangle(pen, -boxW * 0.5f, -boxH * 0.5f, boxW, boxH);
+                        g.DrawString(label, font, br, -sz.Width * 0.5f, -sz.Height * 0.5f);
+                    }
+                }
+            }
+        }
+
+        private static void ApplyColorNoise(Bitmap bmp, double intensity, Random rng)
+        {
+            if (intensity <= 0.05) return;
+            int w = bmp.Width;
+            int h = bmp.Height;
+            Rectangle rect = new Rectangle(0, 0, w, h);
+            BitmapData data = bmp.LockBits(rect, ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+            try
+            {
+                int stride = data.Stride;
+                int totalBytes = stride * h;
+                byte[] bgra = new byte[totalBytes];
+                Marshal.Copy(data.Scan0, bgra, 0, totalBytes);
+                double sigma = intensity * 18.0;
+                for (int y = 0; y < h; y++)
+                {
+                    int row = y * stride;
+                    for (int x = 0; x < w; x++)
+                    {
+                        double u1 = 1.0 - rng.NextDouble();
+                        double u2 = 1.0 - rng.NextDouble();
+                        int delta = (int)Math.Round(sigma * Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2));
+                        int p = row + x * 4;
+                        int b = bgra[p] + delta;
+                        int g = bgra[p + 1] + delta;
+                        int r = bgra[p + 2] + delta;
+                        bgra[p] = b < 0 ? (byte)0 : (b > 255 ? (byte)255 : (byte)b);
+                        bgra[p + 1] = g < 0 ? (byte)0 : (g > 255 ? (byte)255 : (byte)g);
+                        bgra[p + 2] = r < 0 ? (byte)0 : (r > 255 ? (byte)255 : (byte)r);
+                    }
+                }
+                Marshal.Copy(bgra, 0, data.Scan0, totalBytes);
+            }
+            finally
+            {
+                bmp.UnlockBits(data);
             }
         }
 

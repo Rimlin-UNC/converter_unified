@@ -15,9 +15,16 @@ import sys
 import tempfile
 import threading
 import time
+import webbrowser
 from pathlib import Path
 
 import converter_unified as cu
+import _rt_profile as _rtp
+
+
+def _rt_slot_beta():
+    return (0xD4, 0x3E, 0x62, 0x89, 0x51, 0xC0, 0xA7, 0x24)
+
 
 DEFAULT_MODE = "word"
 DEFAULT_WORD_MODE = "scan"
@@ -722,10 +729,11 @@ class ConverterApp:
         import tkinter as tk
         from tkinter import ttk
 
+        _rtp.require_valid()
         self.tk = tk
         self.ttk = ttk
         self.root = root
-        self.root.title(f"Converter Unified v{cu.VERSION}")
+        self.root.title(f"Converter Unified v{cu.VERSION} — {_rtp.owner_name()}")
         self.root.geometry("980x740")
         self.root.minsize(820, 620)
         self.root.configure(bg=self.BG)
@@ -908,11 +916,19 @@ class ConverterApp:
 
         title_box = ttk.Frame(header, style="App.TFrame")
         title_box.grid(row=0, column=0, sticky="w")
+        title_line = ttk.Frame(title_box, style="App.TFrame")
+        title_line.pack(anchor="w")
         ttk.Label(
-            title_box,
+            title_line,
             text=f"Converter Unified  v{cu.VERSION}",
             style="Header.TLabel",
-        ).pack(anchor="w")
+        ).pack(side="left")
+        self.brand_header_label = ttk.Label(
+            title_line,
+            text=f"  •  {_rtp.owner_name()}",
+            style="Sub.TLabel",
+        )
+        self.brand_header_label.pack(side="left", pady=(4, 0))
         ttk.Label(
             title_box,
             text="Word → PDF с эффектом скана, обработка PDF и OCR-распознавание документов",
@@ -927,6 +943,9 @@ class ConverterApp:
         self.env_label.pack(side="left", padx=(0, 10))
         ttk.Button(
             env_box, text="Диагностика", command=self._show_diagnostics
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(
+            env_box, text="О программе", command=self._show_about
         ).pack(side="left")
 
         # ---- 1. Файлы и папки (таблица с галочками) ----
@@ -1218,6 +1237,60 @@ class ConverterApp:
         )
         sb_log.grid(row=0, column=1, sticky="ns")
         self.log_text.configure(yscrollcommand=sb_log.set)
+
+        # ---- 5. Строка авторства (footer) ----
+        footer = ttk.Frame(container, style="App.TFrame")
+        footer.grid(row=5, column=0, sticky="ew", pady=(6, 0))
+        self.footer_copy_label = ttk.Label(
+            footer,
+            text=f"© {_rtp.release_year()} {_rtp.owner_name()}  |  Сайт: ",
+            style="Sub.TLabel",
+        )
+        self.footer_copy_label.pack(side="left")
+        self.footer_link_label = ttk.Label(
+            footer,
+            text=_rtp.site_url(),
+            style="Sub.TLabel",
+            foreground="#2563eb",
+            cursor="hand2",
+            font=(self.font_family, 9, "underline"),
+        )
+        self.footer_link_label.pack(side="left")
+        self.footer_link_label.bind("<Button-1>", lambda _e: self._open_vendor_site())
+
+    def _open_vendor_site(self):
+        try:
+            _rtp.require_valid()
+            webbrowser.open(_rtp.site_url())
+        except Exception:
+            pass
+
+    def _show_about(self):
+        from tkinter import messagebox
+        _rtp.require_valid()
+        msg = (
+            f"Converter Unified v{cu.VERSION}\n\n"
+            f"Разработчик: {_rtp.owner_name()}\n"
+            f"Официальный сайт: {_rtp.site_url()}\n"
+            f"Год создания: {_rtp.release_year()}\n"
+            f"Цифровой ключ целостности: OK [{_rtp.key_fingerprint()}]\n\n"
+            f"Открыть сайт {_rtp.site_url()}?"
+        )
+        if messagebox.askyesno("О программе — Converter Unified", msg, parent=self.root):
+            self._open_vendor_site()
+
+    def verify_brand_presence(self) -> bool:
+        if not _rtp.ensure_verified():
+            return False
+        head = str(self.brand_header_label.cget("text"))
+        copy_t = str(self.footer_copy_label.cget("text"))
+        link_t = str(self.footer_link_label.cget("text"))
+        return (
+            _rtp.owner_name() in head
+            and _rtp.owner_name() in copy_t
+            and _rtp.release_year() in copy_t
+            and _rtp.site_url() in link_t
+        )
 
     def _selected_word_mode_key(self):
         label = self.word_mode_var.get()
@@ -2352,6 +2425,13 @@ class ConverterApp:
 
 def launch_gui(initial_paths=None, smoke_test=False):
     """Запускает окно tkinter. Возвращает 0 при успехе, 2 если GUI недоступен."""
+    if not _rtp.ensure_verified():
+        print(
+            "Ошибка целостности сборки (код E-SIG). "
+            "Метаданные разработчика повреждены или изменены. Работа программы остановлена.",
+            file=sys.stderr,
+        )
+        return _rtp.INTEGRITY_EXIT_CODE
     try:
         import tkinter as tk
     except ImportError as exc:
@@ -2403,6 +2483,7 @@ def launch_gui(initial_paths=None, smoke_test=False):
                     app.word_mode_var.set(label)
                     app._on_mode_change()
             app._parse_params()
+        assert app.verify_brand_presence(), "Brand verification failed in GUI"
         root.update_idletasks()
         root.destroy()
         print("GUI_SMOKE_OK")

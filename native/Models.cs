@@ -11,7 +11,7 @@ namespace ConverterUnified
     internal static class AppConstants
     {
         public const string AppName = "Converter Unified";
-        public const string Version = "4.0.0";
+        public const string Version = "4.1.0";
         public const string DefaultMode = "word";
         public const string DefaultWordMode = "scan";
         public const int DefaultDpi = 150;
@@ -21,6 +21,14 @@ namespace ConverterUnified
         public const string DefaultOcrLang = "rus+eng";
         public const string CacheFileName = ".converter_native_cache.json";
         public const long MaxZipEntryBytes = 50L * 1024L * 1024L;
+        public const int WordSessionRecycleEvery = 50;
+        public const int CacheCheckpointEvery = 25;
+        public const long LowDiskWarningBytes = 250L * 1024L * 1024L;
+
+        internal static byte[] GetProfileVector0()
+        {
+            return new byte[] { 0x47, 0x91, 0x2C, 0xE5, 0x18, 0x73, 0xBA, 0x0F };
+        }
 
         public static readonly HashSet<string> WordExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -53,7 +61,7 @@ namespace ConverterUnified
         };
 
         public static readonly Regex GeneratedPdfRegex = new Regex(
-            @"(_сжатый|_скан_\d+KB|_объединённый(_скан)?|_merged(_scan)?)\.pdf$",
+            @"(_сжатый|_скан_\d+KB|_объединённый(_скан)?|_merged(_scan)?|_стр_\d+(-\d+)?)\.pdf$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         public static string ClassifyExtension(string path)
@@ -83,7 +91,10 @@ namespace ConverterUnified
         public static bool IsCategorySupportedInMode(string category, string mode)
         {
             if (mode == "word") return category == "word";
-            if (mode == "pdf" || mode == "compress") return category == "pdf";
+            if (mode == "pdf" || mode == "compress" || mode == "merge" || mode == "split")
+            {
+                return category == "pdf";
+            }
             if (mode == "md")
             {
                 return category == "word" || category == "pdf" || category == "html"
@@ -92,11 +103,19 @@ namespace ConverterUnified
             return false;
         }
 
+        public static bool IsKnownMode(string mode)
+        {
+            return mode == "word" || mode == "pdf" || mode == "compress" ||
+                   mode == "merge" || mode == "split" || mode == "md";
+        }
+
         public static string ModeDisplayName(string mode)
         {
             if (mode == "word") return "Word -> PDF";
             if (mode == "pdf") return "PDF -> PDF (эффект скана)";
             if (mode == "compress") return "Сжатие PDF (без потерь)";
+            if (mode == "merge") return "Объединить PDF (без потерь)";
+            if (mode == "split") return "Разделить PDF на части";
             if (mode == "md") return "Документы -> Markdown";
             return mode;
         }
@@ -131,7 +150,8 @@ namespace ConverterUnified
         {
             if (bytes < 1024L) return string.Format("{0} Б", bytes);
             if (bytes < 1024L * 1024L) return string.Format("{0:0.0} КБ", bytes / 1024.0);
-            return string.Format("{0:0.00} МБ", bytes / (1024.0 * 1024.0));
+            if (bytes < 1024L * 1024L * 1024L) return string.Format("{0:0.00} МБ", bytes / (1024.0 * 1024.0));
+            return string.Format("{0:0.00} ГБ", bytes / (1024.0 * 1024.0 * 1024.0));
         }
 
         public static string SafeGetFullPath(string path)
@@ -145,6 +165,25 @@ namespace ConverterUnified
                 return path;
             }
         }
+
+        public static string FindCommonBaseDirectory(IList<FileItem> items)
+        {
+            if (items == null || items.Count == 0) return string.Empty;
+            string common = items[0].DirectoryName ?? string.Empty;
+            for (int i = 1; i < items.Count; i++)
+            {
+                string other = items[i].DirectoryName ?? string.Empty;
+                while (!string.IsNullOrEmpty(common))
+                {
+                    if (string.Equals(common, other, StringComparison.OrdinalIgnoreCase)) break;
+                    string prefix = common.EndsWith("\\", StringComparison.Ordinal) ? common : (common + "\\");
+                    if (other.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) break;
+                    common = Path.GetDirectoryName(common) ?? string.Empty;
+                }
+                if (string.IsNullOrEmpty(common)) break;
+            }
+            return common;
+        }
     }
 
     internal sealed class FileItem
@@ -152,18 +191,22 @@ namespace ConverterUnified
         public string FullPath { get; set; }
         public string Name { get; set; }
         public string DirectoryName { get; set; }
+        public string SourceRoot { get; set; }
         public string Category { get; set; }
         public long SizeBytes { get; set; }
         public bool Checked { get; set; }
         public string Status { get; set; }
+        public string LastError { get; set; }
 
         public FileItem()
         {
             FullPath = string.Empty;
             Name = string.Empty;
             DirectoryName = string.Empty;
+            SourceRoot = string.Empty;
             Category = "other";
             Status = "Готов";
+            LastError = string.Empty;
             Checked = true;
         }
     }
@@ -177,14 +220,21 @@ namespace ConverterUnified
         public double Intensity { get; set; }
         public bool Grayscale { get; set; }
         public double MaxRotateDeg { get; set; }
+        public string PageRange { get; set; }
+        public string StampText { get; set; }
+        public int SplitEvery { get; set; }
         public int OcrDpi { get; set; }
         public string OcrLang { get; set; }
         public bool ForceOcr { get; set; }
         public string OutputDir { get; set; }
+        public bool KeepTree { get; set; }
+        public bool NoOverwrite { get; set; }
         public bool UseCache { get; set; }
         public bool Recursive { get; set; }
         public bool AutoMode { get; set; }
         public string MergeName { get; set; }
+        public int Threads { get; set; }
+        public string ReportPath { get; set; }
 
         public BatchOptions()
         {
@@ -195,23 +245,40 @@ namespace ConverterUnified
             Intensity = AppConstants.DefaultIntensity;
             Grayscale = true;
             MaxRotateDeg = 0.0;
+            PageRange = string.Empty;
+            StampText = string.Empty;
+            SplitEvery = 1;
             OcrDpi = AppConstants.DefaultOcrDpi;
             OcrLang = AppConstants.DefaultOcrLang;
             ForceOcr = false;
             OutputDir = string.Empty;
+            KeepTree = false;
+            NoOverwrite = false;
             UseCache = true;
             Recursive = false;
             AutoMode = false;
             MergeName = string.Empty;
+            Threads = Math.Max(1, Math.Min(4, Environment.ProcessorCount));
+            ReportPath = string.Empty;
+        }
+
+        public void ApplyPreset(ScanPreset preset)
+        {
+            if (preset == null || preset.Id == "custom") return;
+            Dpi = preset.Dpi;
+            Quality = preset.Quality;
+            Intensity = preset.Intensity;
+            Grayscale = preset.Grayscale;
         }
 
         public string ComputeParamsHash()
         {
             string payload = string.Format(
                 System.Globalization.CultureInfo.InvariantCulture,
-                "m={0}|wm={1}|dpi={2}|q={3}|int={4:0.###}|gray={5}|rot={6:0.###}|odpi={7}|ol={8}|focr={9}|out={10}",
+                "m={0}|wm={1}|dpi={2}|q={3}|int={4:0.###}|gray={5}|rot={6:0.###}|pg={7}|st={8}|sp={9}|odpi={10}|ol={11}|focr={12}|out={13}|kt={14}",
                 Mode, WordMode, Dpi, Quality, Intensity, Grayscale, MaxRotateDeg,
-                OcrDpi, OcrLang, ForceOcr, OutputDir ?? string.Empty);
+                PageRange ?? string.Empty, StampText ?? string.Empty, SplitEvery,
+                OcrDpi, OcrLang, ForceOcr, OutputDir ?? string.Empty, KeepTree);
             using (SHA256 sha = SHA256.Create())
             {
                 byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(payload));
@@ -225,6 +292,18 @@ namespace ConverterUnified
         }
     }
 
+    internal sealed class BatchRecord
+    {
+        public string InputPath { get; set; }
+        public string OutputPath { get; set; }
+        public string Status { get; set; }
+        public long InputBytes { get; set; }
+        public long OutputBytes { get; set; }
+        public int PageCount { get; set; }
+        public double ElapsedSeconds { get; set; }
+        public string Error { get; set; }
+    }
+
     internal sealed class BatchStats
     {
         public int Total { get; set; }
@@ -232,12 +311,20 @@ namespace ConverterUnified
         public int FromCache { get; set; }
         public int Skipped { get; set; }
         public int Failed { get; set; }
+        public long TotalInputBytes { get; set; }
+        public long TotalOutputBytes { get; set; }
+        public int TotalPagesProcessed { get; set; }
+        public double ElapsedSeconds { get; set; }
         public bool Cancelled { get; set; }
         public List<string> OutputFiles { get; private set; }
+        public List<string> FailedInputPaths { get; private set; }
+        public List<BatchRecord> Records { get; private set; }
 
         public BatchStats()
         {
             OutputFiles = new List<string>();
+            FailedInputPaths = new List<string>();
+            Records = new List<BatchRecord>();
         }
     }
 
@@ -264,11 +351,12 @@ namespace ConverterUnified
 
                 if (File.Exists(full))
                 {
-                    TryAddFile(full, false, seen, result, ref skippedUnsupported, ref skippedGenerated);
+                    string parent = Path.GetDirectoryName(full) ?? string.Empty;
+                    TryAddFile(full, parent, false, seen, result, ref skippedUnsupported, ref skippedGenerated);
                 }
                 else if (Directory.Exists(full))
                 {
-                    ScanDirectory(full, recursive, skipGeneratedForFolders, seen, result,
+                    ScanDirectory(full, full, recursive, skipGeneratedForFolders, seen, result,
                         ref skippedUnsupported, ref skippedGenerated);
                 }
             }
@@ -285,6 +373,7 @@ namespace ConverterUnified
         }
 
         private static void ScanDirectory(
+            string rootDir,
             string dir,
             bool recursive,
             bool skipGenerated,
@@ -304,7 +393,7 @@ namespace ConverterUnified
             }
             for (int i = 0; i < files.Length; i++)
             {
-                TryAddFile(files[i], skipGenerated, seen, result, ref skippedUnsupported, ref skippedGenerated);
+                TryAddFile(files[i], rootDir, skipGenerated, seen, result, ref skippedUnsupported, ref skippedGenerated);
             }
             if (!recursive) return;
             string[] subDirs;
@@ -321,13 +410,14 @@ namespace ConverterUnified
                 string subName = Path.GetFileName(subDirs[i]);
                 if (string.IsNullOrEmpty(subName)) continue;
                 if (subName.StartsWith(".", StringComparison.Ordinal)) continue;
-                ScanDirectory(subDirs[i], true, skipGenerated, seen, result,
+                ScanDirectory(rootDir, subDirs[i], true, skipGenerated, seen, result,
                     ref skippedUnsupported, ref skippedGenerated);
             }
         }
 
         private static void TryAddFile(
             string fullPath,
+            string sourceRoot,
             bool skipGenerated,
             HashSet<string> seen,
             List<FileItem> result,
@@ -372,6 +462,7 @@ namespace ConverterUnified
             item.FullPath = norm;
             item.Name = name;
             item.DirectoryName = Path.GetDirectoryName(norm) ?? string.Empty;
+            item.SourceRoot = sourceRoot ?? item.DirectoryName;
             item.Category = cat;
             item.SizeBytes = size;
             item.Checked = true;
@@ -392,7 +483,7 @@ namespace ConverterUnified
         private readonly string _cachePath;
         private readonly Dictionary<string, CacheEntry> _entries;
         private readonly object _sync = new object();
-        private bool _dirty;
+        private int _pendingWrites;
 
         public ConversionCache(string baseDir)
         {
@@ -419,7 +510,6 @@ namespace ConverterUnified
             }
             catch
             {
-                // Каталог только для чтения — используем %LOCALAPPDATA%
             }
             string fallbackDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -442,7 +532,7 @@ namespace ConverterUnified
                 string json = File.ReadAllText(_cachePath, Encoding.UTF8);
                 if (string.IsNullOrWhiteSpace(json)) return;
                 JavaScriptSerializer ser = new JavaScriptSerializer();
-                ser.MaxJsonLength = 16 * 1024 * 1024;
+                ser.MaxJsonLength = 32 * 1024 * 1024;
                 Dictionary<string, CacheEntry> loaded = ser.Deserialize<Dictionary<string, CacheEntry>>(json);
                 if (loaded != null)
                 {
@@ -457,13 +547,12 @@ namespace ConverterUnified
             }
             catch
             {
-                // Повреждённый кэш просто игнорируется и перезаписывается
             }
         }
 
         public static string ComputeFileHash(string path)
         {
-            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 131072))
             using (SHA256 sha = SHA256.Create())
             {
                 byte[] hash = sha.ComputeHash(fs);
@@ -502,6 +591,7 @@ namespace ConverterUnified
         public void Put(string fileHash, string paramsHash, string outputPath, long fileSize)
         {
             string key = fileHash + ":" + paramsHash;
+            bool shouldCheckpoint = false;
             lock (_sync)
             {
                 CacheEntry entry = new CacheEntry();
@@ -509,22 +599,27 @@ namespace ConverterUnified
                 entry.FileSize = fileSize;
                 entry.UpdatedAt = DateTime.UtcNow.ToString("o");
                 _entries[key] = entry;
-                _dirty = true;
+                _pendingWrites++;
+                if (_pendingWrites >= AppConstants.CacheCheckpointEvery)
+                {
+                    shouldCheckpoint = true;
+                }
             }
+            if (shouldCheckpoint) Save();
         }
 
         public void Save()
         {
             lock (_sync)
             {
-                if (!_dirty) return;
+                if (_pendingWrites <= 0) return;
                 try
                 {
                     JavaScriptSerializer ser = new JavaScriptSerializer();
-                    ser.MaxJsonLength = 16 * 1024 * 1024;
+                    ser.MaxJsonLength = 32 * 1024 * 1024;
                     string json = ser.Serialize(_entries);
                     AtomicFile.WriteAllTextUtf8(_cachePath, json);
-                    _dirty = false;
+                    _pendingWrites = 0;
                 }
                 catch
                 {

@@ -691,10 +691,18 @@ namespace ConverterUnified
                 throw new InvalidOperationException("PDF не содержит страниц: " + Path.GetFileName(pdfPath));
             }
 
+            HashSet<int> selectedPages = RuntimeProfile.ParsePageRange(opts.PageRange, totalPages);
+            if (selectedPages != null && selectedPages.Count == 0)
+            {
+                throw new InvalidOperationException(
+                    string.Format("Диапазон страниц '{0}' не попадает в документ ({1} стр.).", opts.PageRange, totalPages));
+            }
+
             bool[] needsOcr = new bool[totalPages];
             int ocrCount = 0;
             for (int i = 0; i < totalPages; i++)
             {
+                if (selectedPages != null && !selectedPages.Contains(i)) continue;
                 string trimmed = (nativePages[i] ?? string.Empty).Trim();
                 int nonWs = 0;
                 for (int k = 0; k < trimmed.Length; k++)
@@ -711,7 +719,14 @@ namespace ConverterUnified
             string[] finalPages = new string[totalPages];
             for (int i = 0; i < totalPages; i++)
             {
-                finalPages[i] = needsOcr[i] ? string.Empty : (nativePages[i] ?? string.Empty).Trim();
+                if (selectedPages != null && !selectedPages.Contains(i))
+                {
+                    finalPages[i] = string.Empty;
+                }
+                else
+                {
+                    finalPages[i] = needsOcr[i] ? string.Empty : (nativePages[i] ?? string.Empty).Trim();
+                }
             }
 
             if (ocrCount == 0)

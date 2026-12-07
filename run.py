@@ -23,6 +23,18 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import converter_unified as cu
+import _rt_profile as rtp
+
+
+def _guard_integrity() -> int:
+    if rtp.ensure_verified():
+        return 0
+    msg = (
+        "Ошибка целостности сборки (код E-SIG). "
+        "Метаданные разработчика повреждены или изменены. Работа программы остановлена."
+    )
+    print(msg, file=sys.stderr)
+    return rtp.INTEGRITY_EXIT_CODE
 
 
 def _hide_own_windows_console():
@@ -70,6 +82,10 @@ def decide_launch_mode(argv):
 
 
 def main(argv=None):
+    rc_sig = _guard_integrity()
+    if rc_sig != 0:
+        return rc_sig
+
     raw = list(sys.argv[1:] if argv is None else argv)
     mode, forwarded = decide_launch_mode(raw)
 
@@ -77,7 +93,8 @@ def main(argv=None):
         print(
             f"Converter Unified {cu.VERSION} "
             f"(Python {sys.version.split()[0]}"
-            f"{', exe' if getattr(sys, 'frozen', False) else ''})"
+            f"{', exe' if getattr(sys, 'frozen', False) else ''}) — "
+            f"{rtp.owner_name()} ({rtp.site_url()}, {rtp.release_year()})"
         )
         return 0
 

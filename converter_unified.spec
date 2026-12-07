@@ -30,6 +30,7 @@ INCLUDE_EXTRAS = os.environ.get("CONVERTER_INCLUDE_EXTRAS", "0").strip().lower()
 datas = []
 binaries = []
 hiddenimports = [
+    "_rt_profile",
     "converter_unified",
     "converter_gui",
     "tkinter",
@@ -278,6 +279,46 @@ a.binaries = _filter_toc(a.binaries)
 
 pyz = PYZ(a.pure)
 
+_win_version_info = None
+if os.name == "nt":
+    try:
+        from PyInstaller.utils.win32.versioninfo import (
+            VSVersionInfo, FixedFileInfo, StringFileInfo, StringTable,
+            StringStruct, VarFileInfo, VarStruct,
+        )
+        _win_version_info = VSVersionInfo(
+            ffi=FixedFileInfo(
+                filevers=(4, 1, 0, 0),
+                prodvers=(4, 1, 0, 0),
+                mask=0x3F,
+                flags=0x0,
+                OS=0x40004,
+                fileType=0x1,
+                subtype=0x0,
+                date=(0, 0),
+            ),
+            kids=[
+                StringFileInfo([
+                    StringTable(
+                        "041904B0",
+                        [
+                            StringStruct("CompanyName", 'ООО "Ямастер"'),
+                            StringStruct("FileDescription", "Converter Unified — пакетная обработка документов, PDF и OCR"),
+                            StringStruct("FileVersion", "4.1.0.0"),
+                            StringStruct("InternalName", "ConverterUnified"),
+                            StringStruct("LegalCopyright", '© 2026 ООО "Ямастер" — https://ymaster.ru/'),
+                            StringStruct("OriginalFilename", "ConverterUnified.exe"),
+                            StringStruct("ProductName", "Converter Unified"),
+                            StringStruct("ProductVersion", "4.1.0.0"),
+                        ],
+                    )
+                ]),
+                VarFileInfo([VarStruct("Translation", [1049, 1200])]),
+            ],
+        )
+    except Exception:
+        _win_version_info = None
+
 # console=True сохраняет полноценный stdout/stderr и exit code для CLI и CI;
 # при двойном клике/SendTo run.py автоматически скрывает собственную консоль для GUI.
 if BUILD_MODE == "onedir":
@@ -297,6 +338,7 @@ if BUILD_MODE == "onedir":
         target_arch=None,
         codesign_identity=None,
         entitlements_file=None,
+        version=_win_version_info,
         icon=str(ICON_PATH) if ICON_PATH.is_file() else None,
     )
     coll = COLLECT(
@@ -328,5 +370,6 @@ else:
         target_arch=None,
         codesign_identity=None,
         entitlements_file=None,
+        version=_win_version_info,
         icon=str(ICON_PATH) if ICON_PATH.is_file() else None,
     )

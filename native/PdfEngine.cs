@@ -27,6 +27,9 @@ namespace ConverterUnified
         private const uint FpdfErrPassword = 4;
 
         private static readonly object InitLock = new object();
+        // PDFium не потокобезопасен на уровне одного процесса — защищаем вызовы DLL мьютексом,
+        // оставляя GDI+ ScanEffects, Tesseract OCR и дисковый I/O полностью параллельными.
+        private static readonly object PdfiumLock = new object();
         private static bool _checked;
         private static bool _available;
         private static string _loadedPath = string.Empty;
@@ -99,6 +102,9 @@ namespace ConverterUnified
 
         [DllImport("pdfium.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern int FPDF_ImportPages(IntPtr destDoc, IntPtr srcDoc, IntPtr pageRange, int index);
+
+        [DllImport("pdfium.dll", CallingConvention = CallingConvention.Cdecl, CharSet = CharSet.Ansi, EntryPoint = "FPDF_ImportPages")]
+        private static extern int FPDF_ImportPagesRange(IntPtr destDoc, IntPtr srcDoc, string pageRange, int index);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         private delegate int WriteBlockCallback(IntPtr pThis, IntPtr pData, uint size);
@@ -378,50 +384,64 @@ namespace ConverterUnified
         public static List<string> ExtractTextPages(string pdfPath)
         {
             List<string> pages = new List<string>();
-            using (PinnedPdfDocument doc = new PinnedPdfDocument(pdfPath))
+            lock (PdfiumLock)
             {
-                for (int i = 0; i < doc.PageCount; i++)
+                using (PinnedPdfDocument doc = new PinnedPdfDocument(pdfPath))
                 {
-                    IntPtr page = FPDF_LoadPage(doc.Handle, i);
-                    if (page == IntPtr.Zero)
+                    for (int i = 0; i < doc.PageCount; i++)
                     {
-                        pages.Add(string.Empty);
-                        continue;
-                    }
-                    try
-                    {
-                        IntPtr textPage = FPDFText_LoadPage(page);
-                        if (textPage == IntPtr.Zero)
+                        IntPtr page = FPDF_LoadPage(doc.Handle, i);
+                        if (page == IntPtr.Zero)
                         {
                             pages.Add(string.Empty);
                             continue;
                         }
                         try
                         {
-                            int count = FPDFText_CountChars(textPage);
-                            if (count <= 0)
+                            IntPtr textPage = FPDFText_LoadPage(page);
+                            if (textPage == IntPtr.Zero)
                             {
                                 pages.Add(string.Empty);
                                 continue;
                             }
-                            byte[] buf = new byte[(count + 2) * 2];
-                            int written = FPDFText_GetText(textPage, 0, count, buf);
-                            int charLen = written > 0 ? Math.Min(count, written - 1) : 0;
-                            string text = charLen > 0 ? Encoding.Unicode.GetString(buf, 0, charLen * 2) : string.Empty;
-                            pages.Add(text.Replace("\r\n", "\n").Replace("\r", "\n").Trim());
+                            try
+                            {
+                                int count = FPDFText_CountChars(textPage);
+                                if (count <= 0)
+                                {
+                                    pages.Add(string.Empty);
+                                    continue;
+                                }
+                                byte[] buf = new byte[(count + 2) * 2];
+                                int written = FPDFText_GetText(textPage, 0, count, buf);
+                                int charLen = written > 0 ? Math.Min(count, written - 1) : 0;
+                                string text = charLen > 0 ? Encoding.Unicode.GetString(buf, 0, charLen * 2) : string.Empty;
+                                pages.Add(text.Replace("\r\n", "\n").Replace("\r", "\n").Trim());
+                            }
+                            finally
+                            {
+                                FPDFText_ClosePage(textPage);
+                            }
                         }
                         finally
                         {
-                            FPDFText_ClosePage(textPage);
+                            FPDF_ClosePage(page);
                         }
-                    }
-                    finally
-                    {
-                        FPDF_ClosePage(page);
                     }
                 }
             }
             return pages;
+        }
+
+        public static int GetPageCount(string pdfPath)
+        {
+            lock (PdfiumLock)
+            {
+                using (PinnedPdfDocument doc = new PinnedPdfDocument(pdfPath))
+                {
+                    return doc.PageCount;
+                }
+            }
         }
 
         public static bool IsTextPdf(string pdfPath, int samplePages, int minCharsPerPage)
@@ -481,60 +501,142 @@ namespace ConverterUnified
             int safeDpi = Math.Max(48, Math.Min(600, dpi));
             double scale = safeDpi / 72.0;
 
-            using (PinnedPdfDocument doc = new PinnedPdfDocument(pdfPath))
+            PinnedPdfDocument doc = null;
+            try
             {
-                for (int i = 0; i < doc.PageCount; i++)
+                int pageCount;
+                lock (PdfiumLock)
+                {
+                    doc = new PinnedPdfDocument(pdfPath);
+                    pageCount = doc.PageCount;
+                }
+
+                for (int i = 0; i < pageCount; i++)
                 {
                     if (pageFilter != null && !pageFilter(i)) continue;
-                    IntPtr page = FPDF_LoadPage(doc.Handle, i);
-                    if (page == IntPtr.Zero) continue;
-                    try
+
+                    Bitmap renderedBmp = null;
+                    double wPt = 595.0;
+                    double hPt = 842.0;
+                    lock (PdfiumLock)
                     {
-                        double wPt = FPDF_GetPageWidth(page);
-                        double hPt = FPDF_GetPageHeight(page);
-                        if (wPt <= 0) wPt = 595.0;
-                        if (hPt <= 0) hPt = 842.0;
-
-                        int pxW = Math.Max(1, (int)Math.Round(wPt * scale));
-                        int pxH = Math.Max(1, (int)Math.Round(hPt * scale));
-
-                        using (Bitmap bmp = new Bitmap(pxW, pxH, PixelFormat.Format32bppArgb))
+                        IntPtr page = FPDF_LoadPage(doc.Handle, i);
+                        if (page == IntPtr.Zero) continue;
+                        try
                         {
-                            Rectangle rect = new Rectangle(0, 0, pxW, pxH);
-                            BitmapData bd = bmp.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                            wPt = FPDF_GetPageWidth(page);
+                            hPt = FPDF_GetPageHeight(page);
+                            if (wPt <= 0) wPt = 595.0;
+                            if (hPt <= 0) hPt = 842.0;
+
+                            int pxW = Math.Max(1, (int)Math.Round(wPt * scale));
+                            int pxH = Math.Max(1, (int)Math.Round(hPt * scale));
+
+                            renderedBmp = new Bitmap(pxW, pxH, PixelFormat.Format32bppArgb);
                             try
                             {
-                                IntPtr fpdfBmp = FPDFBitmap_CreateEx(pxW, pxH, FpdfBitmapBgra, bd.Scan0, bd.Stride);
-                                if (fpdfBmp == IntPtr.Zero)
-                                {
-                                    throw new OutOfMemoryException("Не удалось выделить буфер PDFium для страницы " + (i + 1));
-                                }
+                                Rectangle rect = new Rectangle(0, 0, pxW, pxH);
+                                BitmapData bd = renderedBmp.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
                                 try
                                 {
-                                    FPDFBitmap_FillRect(fpdfBmp, 0, 0, pxW, pxH, 0xFFFFFFFFu);
-                                    FPDF_RenderPageBitmap(
-                                        fpdfBmp, page, 0, 0, pxW, pxH, 0, FpdfFlagAnnot | FpdfFlagPrinting);
+                                    IntPtr fpdfBmp = FPDFBitmap_CreateEx(pxW, pxH, FpdfBitmapBgra, bd.Scan0, bd.Stride);
+                                    if (fpdfBmp == IntPtr.Zero)
+                                    {
+                                        throw new OutOfMemoryException("Не удалось выделить буфер PDFium для страницы " + (i + 1));
+                                    }
+                                    try
+                                    {
+                                        FPDFBitmap_FillRect(fpdfBmp, 0, 0, pxW, pxH, 0xFFFFFFFFu);
+                                        FPDF_RenderPageBitmap(
+                                            fpdfBmp, page, 0, 0, pxW, pxH, 0, FpdfFlagAnnot | FpdfFlagPrinting);
+                                    }
+                                    finally
+                                    {
+                                        FPDFBitmap_Destroy(fpdfBmp);
+                                    }
                                 }
                                 finally
                                 {
-                                    FPDFBitmap_Destroy(fpdfBmp);
+                                    renderedBmp.UnlockBits(bd);
                                 }
                             }
-                            finally
+                            catch
                             {
-                                bmp.UnlockBits(bd);
+                                renderedBmp.Dispose();
+                                throw;
                             }
-
-                            bool keepGoing = onPageRendered(i, doc.PageCount, bmp, wPt, hPt);
-                            if (!keepGoing) break;
+                        }
+                        finally
+                        {
+                            FPDF_ClosePage(page);
                         }
                     }
-                    finally
+
+                    // Вне PdfiumLock: GDI+ ScanEffects, Tesseract OCR и запись на диск идут параллельно
+                    using (renderedBmp)
                     {
-                        FPDF_ClosePage(page);
+                        bool keepGoing = onPageRendered(i, pageCount, renderedBmp, wPt, hPt);
+                        if (!keepGoing) break;
                     }
                 }
             }
+            finally
+            {
+                if (doc != null)
+                {
+                    lock (PdfiumLock)
+                    {
+                        doc.Dispose();
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Потоковая растеризация PDF сразу в StreamingPdfWriter (~O(1) потребления ОЗУ
+        /// даже для документов на 500–5000 страниц). Возвращает число записанных страниц.
+        /// </summary>
+        public static int RasterizePdfIntoWriter(
+            string pdfPath,
+            StreamingPdfWriter writer,
+            int dpi,
+            double intensity,
+            int quality,
+            bool grayscale,
+            double maxRotateDeg,
+            string pageRangeSpec,
+            string stampText,
+            Func<bool> isCancelled,
+            Action waitIfPaused,
+            Action<int, int> onPageProgress)
+        {
+            int totalPages = GetPageCount(pdfPath);
+            HashSet<int> selected = RuntimeProfile.ParsePageRange(pageRangeSpec, totalPages);
+            if (selected != null && selected.Count == 0)
+            {
+                throw new InvalidOperationException(
+                    string.Format("Диапазон страниц '{0}' не попадает в документ ({1} стр.).", pageRangeSpec, totalPages));
+            }
+
+            Random rng = new Random(Guid.NewGuid().GetHashCode());
+            int written = 0;
+            Func<int, bool> filter = selected != null
+                ? (Func<int, bool>)delegate(int idx) { return selected.Contains(idx); }
+                : null;
+
+            RenderPdfPages(pdfPath, dpi, filter, delegate(int index, int total, Bitmap bmp, double wPt, double hPt)
+            {
+                if (waitIfPaused != null) waitIfPaused();
+                if (isCancelled != null && isCancelled()) return false;
+                byte[] jpg = ScanEffects.ProcessPageToJpeg(
+                    bmp, intensity, quality, grayscale, maxRotateDeg, rng, stampText);
+                writer.AddJpegPage(jpg, bmp.Width, bmp.Height, wPt, hPt, grayscale);
+                written++;
+                if (onPageProgress != null) onPageProgress(written, selected != null ? selected.Count : total);
+                return true;
+            });
+
+            return written;
         }
 
         public static List<PdfJpegPage> RasterizePdfWithScan(
@@ -553,14 +655,14 @@ namespace ConverterUnified
             RenderPdfPages(pdfPath, dpi, delegate(int index, int total, Bitmap bmp, double wPt, double hPt)
             {
                 if (isCancelled != null && isCancelled()) return false;
-                byte[] jpg = ScanEffects.ProcessPageToJpeg(bmp, intensity, quality, grayscale, maxRotateDeg, rng);
+                byte[] jpg = ScanEffects.ProcessPageToJpeg(bmp, intensity, quality, grayscale, maxRotateDeg, rng, null);
                 PdfJpegPage p = new PdfJpegPage();
                 p.JpegBytes = jpg;
                 p.PixelWidth = bmp.Width;
                 p.PixelHeight = bmp.Height;
                 p.PageWidthPt = wPt;
                 p.PageHeightPt = hPt;
-                p.IsGrayscale = grayscale || intensity > 0.0;
+                p.IsGrayscale = grayscale;
                 result.Add(p);
                 if (onProgress != null) onProgress(index + 1, total);
                 return true;
@@ -574,7 +676,7 @@ namespace ConverterUnified
             string tempPath = outputPath + ".tmp_" + Guid.NewGuid().ToString("N");
             try
             {
-                using (FileStream fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (FileStream fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 131072))
                 {
                     WriteBlockCallback cb = delegate(IntPtr pThis, IntPtr pData, uint size)
                     {
@@ -604,37 +706,139 @@ namespace ConverterUnified
             }
         }
 
-        public static bool MergePdfsLossless(IList<string> inputPdfs, string outputPath)
+        public static int MergePdfsLossless(
+            IList<string> inputPdfs,
+            string outputPath,
+            Func<bool> isCancelled,
+            Action<int, int> onFileProgress)
         {
             RequireAvailable();
-            IntPtr dest = FPDF_CreateNewDocument();
-            if (dest == IntPtr.Zero)
+            lock (PdfiumLock)
             {
-                throw new InvalidOperationException("PDFium не смог создать пустой PDF.");
-            }
-            try
-            {
-                int insertAt = 0;
-                for (int i = 0; i < inputPdfs.Count; i++)
+                IntPtr dest = FPDF_CreateNewDocument();
+                if (dest == IntPtr.Zero)
                 {
-                    using (PinnedPdfDocument src = new PinnedPdfDocument(inputPdfs[i]))
+                    throw new InvalidOperationException("PDFium не смог создать пустой PDF.");
+                }
+                try
+                {
+                    int insertAt = 0;
+                    for (int i = 0; i < inputPdfs.Count; i++)
                     {
-                        int ok = FPDF_ImportPages(dest, src.Handle, IntPtr.Zero, insertAt);
-                        if (ok == 0)
+                        if (isCancelled != null && isCancelled()) return 0;
+                        using (PinnedPdfDocument src = new PinnedPdfDocument(inputPdfs[i]))
                         {
-                            throw new InvalidOperationException(
-                                "Не удалось импортировать страницы из " + Path.GetFileName(inputPdfs[i]));
+                            int ok = FPDF_ImportPages(dest, src.Handle, IntPtr.Zero, insertAt);
+                            if (ok == 0)
+                            {
+                                throw new InvalidOperationException(
+                                    "Не удалось импортировать страницы из " + Path.GetFileName(inputPdfs[i]));
+                            }
+                            insertAt += src.PageCount;
                         }
-                        insertAt += src.PageCount;
+                        if (onFileProgress != null) onFileProgress(i + 1, inputPdfs.Count);
+                    }
+                    if (insertAt == 0)
+                    {
+                        throw new InvalidOperationException("В объединяемых PDF нет страниц.");
+                    }
+                    SaveDocumentToFile(dest, outputPath);
+                    return insertAt;
+                }
+                finally
+                {
+                    FPDF_CloseDocument(dest);
+                }
+            }
+        }
+
+        public static bool MergePdfsLossless(IList<string> inputPdfs, string outputPath)
+        {
+            return MergePdfsLossless(inputPdfs, outputPath, null, null) > 0;
+        }
+
+        public static List<string> SplitPdfLossless(
+            string inputPdf,
+            string outputDir,
+            int pagesPerChunk,
+            string pageRangeSpec,
+            bool noOverwrite,
+            Func<bool> isCancelled)
+        {
+            RequireAvailable();
+            int chunk = Math.Max(1, pagesPerChunk);
+            string stem = Path.GetFileNameWithoutExtension(inputPdf);
+            if (!Directory.Exists(outputDir)) Directory.CreateDirectory(outputDir);
+            List<string> outputs = new List<string>();
+
+            lock (PdfiumLock)
+            {
+                using (PinnedPdfDocument src = new PinnedPdfDocument(inputPdf))
+                {
+                    int total = src.PageCount;
+                    if (total == 0)
+                    {
+                        throw new InvalidOperationException("PDF не содержит страниц: " + Path.GetFileName(inputPdf));
+                    }
+                    HashSet<int> selectedSet = RuntimeProfile.ParsePageRange(pageRangeSpec, total);
+                    List<int> pages1Based = new List<int>();
+                    for (int i = 0; i < total; i++)
+                    {
+                        if (selectedSet == null || selectedSet.Contains(i))
+                        {
+                            pages1Based.Add(i + 1);
+                        }
+                    }
+                    if (pages1Based.Count == 0)
+                    {
+                        throw new InvalidOperationException(
+                            string.Format("Диапазон страниц '{0}' пуст для документа ({1} стр.).", pageRangeSpec, total));
+                    }
+
+                    int digits = Math.Max(2, total.ToString().Length);
+                    string fmt = "D" + digits;
+
+                    for (int pos = 0; pos < pages1Based.Count; pos += chunk)
+                    {
+                        if (isCancelled != null && isCancelled()) break;
+                        int endPos = Math.Min(pages1Based.Count, pos + chunk);
+                        StringBuilder rangeSb = new StringBuilder();
+                        for (int k = pos; k < endPos; k++)
+                        {
+                            if (k > pos) rangeSb.Append(',');
+                            rangeSb.Append(pages1Based[k]);
+                        }
+                        int firstPage = pages1Based[pos];
+                        int lastPage = pages1Based[endPos - 1];
+                        string suffix = firstPage == lastPage
+                            ? string.Format("_стр_{0}", firstPage.ToString(fmt))
+                            : string.Format("_стр_{0}-{1}", firstPage.ToString(fmt), lastPage.ToString(fmt));
+                        string outFile = AtomicFile.MakeUniquePathIfNeeded(
+                            Path.Combine(outputDir, stem + suffix + ".pdf"), noOverwrite);
+
+                        IntPtr part = FPDF_CreateNewDocument();
+                        if (part == IntPtr.Zero)
+                        {
+                            throw new InvalidOperationException("PDFium не смог создать выходной PDF.");
+                        }
+                        try
+                        {
+                            int ok = FPDF_ImportPagesRange(part, src.Handle, rangeSb.ToString(), 0);
+                            if (ok == 0)
+                            {
+                                throw new InvalidOperationException("Не удалось извлечь страницы " + rangeSb.ToString());
+                            }
+                            SaveDocumentToFile(part, outFile);
+                            outputs.Add(outFile);
+                        }
+                        finally
+                        {
+                            FPDF_CloseDocument(part);
+                        }
                     }
                 }
-                SaveDocumentToFile(dest, outputPath);
-                return true;
             }
-            finally
-            {
-                FPDF_CloseDocument(dest);
-            }
+            return outputs;
         }
 
         public static long CompressPdfLossless(string inputPdf, string outputPdf, Action<string> log)
@@ -655,9 +859,12 @@ namespace ConverterUnified
             string tmpOut = outputPdf + ".cmp_" + Guid.NewGuid().ToString("N");
             try
             {
-                using (PinnedPdfDocument doc = new PinnedPdfDocument(inputPdf))
+                lock (PdfiumLock)
                 {
-                    SaveDocumentToFile(doc.Handle, tmpOut);
+                    using (PinnedPdfDocument doc = new PinnedPdfDocument(inputPdf))
+                    {
+                        SaveDocumentToFile(doc.Handle, tmpOut);
+                    }
                 }
                 long newSize = new FileInfo(tmpOut).Length;
                 if (newSize > 0 && newSize < origSize)

@@ -179,6 +179,7 @@ $outExe = Join-Path $targetDir $ExeName
 
 $csFiles = @(
     "AssemblyInfo.cs",
+    "RuntimeProfile.cs",
     "Models.cs",
     "PdfWriter.cs",
     "ScanEffects.cs",

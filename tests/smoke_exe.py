@@ -104,6 +104,9 @@ def main():
         ver = run_exe(exe, root, "--version")
         cold_ms = (time.perf_counter() - t0) * 1000.0
         assert "Converter Unified" in ver.stdout, ver.stdout
+        assert "4.1.0" in ver.stdout, ver.stdout
+        assert "https://ymaster.ru/" in ver.stdout, ver.stdout
+        assert "2026" in ver.stdout, ver.stdout
         is_native = "(native)" in ver.stdout.lower()
         if is_native:
             bundle_kind = "native"
@@ -164,13 +167,54 @@ def main():
             assert len(cdoc) == 1
         print("  [OK] --mode compress")
 
-        run_exe(exe, root, "--auto", "--mode", "pdf", "--dpi", "72", pdf)
+        run_exe(
+            exe, root, "--auto", "--mode", "pdf", "--preset", "economy",
+            "--dpi", "72", "--stamp", "КОПИЯ ВЕРНА", "--report", root / "rep.csv", pdf,
+        )
         scans = [
             p for p in root.iterdir()
             if p.name.startswith("Договор [3]_скан_") and p.name.endswith("KB.pdf")
         ]
         assert len(scans) == 1, list(root.iterdir())
-        print("  [OK] --mode pdf (raster):", scans[0].name)
+        rep_raw = (root / "rep.csv").read_bytes()
+        assert rep_raw.startswith(b"\xef\xbb\xbf") and ";" in rep_raw.decode("utf-8-sig")
+        with pymupdf.open(scans[0]) as sdoc:
+            assert len(sdoc) == 1
+            meta = sdoc.metadata or {}
+            assert "ymaster.ru" in (meta.get("producer", "") + meta.get("creator", "")), meta
+        print("  [OK] --mode pdf (preset + stamp + metadata + CSV):", scans[0].name)
+
+        # 4b. --mode merge & --mode split
+        mp1 = root / "m1.pdf"
+        mp2 = root / "m2.pdf"
+        for mp, tag in ((mp1, "M1"), (mp2, "M2")):
+            with pymupdf.open() as d:
+                d.new_page().insert_text((30, 40), f"{tag}-P1")
+                d.new_page().insert_text((30, 40), f"{tag}-P2")
+                d.save(mp)
+        run_exe(exe, root, "--auto", "--mode", "merge", "--merge-name", "Склейка", mp1, mp2)
+        merged_pdf = root / "Склейка.pdf"
+        assert merged_pdf.is_file()
+        with pymupdf.open(merged_pdf) as mdoc:
+            assert len(mdoc) == 4, len(mdoc)
+        split_out = root / "split_out"
+        run_exe(exe, root, "--auto", "--mode", "split", "--split-every", "2", "-o", split_out, merged_pdf)
+        split_parts = sorted(split_out.rglob("*.pdf"))
+        assert len(split_parts) == 2, split_parts
+        print("  [OK] --mode merge & --mode split")
+
+        # 4c. Live tamper-resistance check on a temporary copy of native .exe
+        if is_native:
+            orig_bytes = exe.read_bytes()
+            needle = 'ООО "Ямастер"'.encode("utf-8")
+            idx = orig_bytes.find(needle)
+            if idx >= 0:
+                patched = bytearray(orig_bytes)
+                patched[idx + len(needle) - 2] ^= 0x01
+                tampered_exe = root / "tampered.exe"
+                tampered_exe.write_bytes(bytes(patched))
+                run_exe(tampered_exe, root, "--version", expect_code=77)
+                print("  [OK] tamper-detection check (exit code 77)")
 
         run_exe(exe, root, "--auto", "--mode", "md", pdf)
         assert "Contract sample line 12345" in pdf.with_suffix(".md").read_text(encoding="utf-8")
