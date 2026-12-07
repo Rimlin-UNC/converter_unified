@@ -1,4 +1,4 @@
-# run_converter.ps1  —  v2.5.0
+﻿# run_converter.ps1  —  v2.5.0
 #
 # Лаунчер для converter_unified.py.
 #   * Все позиционные аргументы идут через $Paths (корректно с пробелами и [1])
@@ -274,7 +274,8 @@ try {
     if ($listFile -and (Test-Path -LiteralPath $listFile)) {
         Remove-Item -LiteralPath $listFile -Force -ErrorAction SilentlyContinue
     }
-    if (-not $Auto -and -not [Console]::IsInputRedirected) {
+    $isRedirected = $false; try { $isRedirected = [Console]::IsInputRedirected } catch {}
+    if (-not $Auto -and -not $isRedirected) {
         Write-Host ""
         Write-Host "Нажмите Enter для выхода..." -ForegroundColor Cyan
         try { $null = Read-Host } catch {}

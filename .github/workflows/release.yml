@@ -95,7 +95,7 @@ jobs:
           Get-ChildItem -LiteralPath $out -File | Format-Table Name, Length -AutoSize
 
       - name: Publish GitHub Release
-        shell: powershell
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           INPUT_TAG: ${{ inputs.tag }}

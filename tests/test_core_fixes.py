@@ -174,6 +174,15 @@ class CoreFixesTests(unittest.TestCase):
         self.assertEqual(eng, 'tesseract')
         self.assertEqual(text, 'x')
 
+    def test_non_ascii_ps1_scripts_have_utf8_bom_for_powershell_5(self):
+        for ps1 in list(ROOT.glob('*.ps1')) + list((ROOT / 'tests').glob('*.ps1')):
+            raw = ps1.read_bytes()
+            if any(b >= 128 for b in raw):
+                self.assertTrue(
+                    raw.startswith(b'\xef\xbb\xbf'),
+                    f'{ps1.name} must start with UTF-8 BOM for Windows PowerShell 5.1',
+                )
+
 
 if __name__ == '__main__':
     unittest.main()
