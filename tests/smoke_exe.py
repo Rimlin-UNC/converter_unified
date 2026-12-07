@@ -95,9 +95,12 @@ def main():
         print("  [OK] --mode compress")
 
         run_exe(exe, root, "--auto", "--mode", "pdf", "--dpi", "72", pdf)
-        scans = list(root.glob("Договор [3]_скан_*KB.pdf"))
-        assert len(scans) == 1, scans
-        print("  [OK] --mode pdf (raster)")
+        scans = [
+            p for p in root.iterdir()
+            if p.name.startswith("Договор [3]_скан_") and p.name.endswith("KB.pdf")
+        ]
+        assert len(scans) == 1, list(root.iterdir())
+        print("  [OK] --mode pdf (raster):", scans[0].name)
 
         run_exe(exe, root, "--auto", "--mode", "md", pdf)
         assert "Contract sample line 12345" in pdf.with_suffix(".md").read_text(encoding="utf-8")
@@ -110,7 +113,7 @@ def main():
         assert not bad.with_suffix(".md").exists()
         print("  [OK] corrupt PDF isolation + exit code 1")
 
-        # 6. OCR on scanned PDF when CONVERTER_TEST_OCR=1
+        # 6. OCR on scanned PDF + mixed PDF when CONVERTER_TEST_OCR=1
         if os.environ.get("CONVERTER_TEST_OCR") == "1":
             scan_pdf = root / "Скан [4].pdf"
             img = Image.new("RGB", (1400, 300), "white")
@@ -127,15 +130,37 @@ def main():
             for word in ("проверка", "документа", "invoice"):
                 assert word in ocr_text, ocr_text
             # Missing OCR language must fail without leaving an extra .md
+            md_before = len(list(root.glob("*.md")))
             bad_ocr = run_exe(
                 exe, root, "--auto", "--no-cache", "--mode", "md",
                 "--ocr-lang", "missing_model", scan_pdf, expect_code=None,
             )
             assert bad_ocr.returncode != 0
+            assert len(list(root.glob("*.md"))) == md_before
             print("  [OK] OCR PDF -> MD + missing model failure")
+
+            # Mixed PDF (native text + scanned page)
+            mixed_pdf = root / "Смешанный [5].pdf"
+            exact = "Ref: 0O1Il-2026 / 000173"
+            with pymupdf.open() as doc:
+                for _ in range(3):
+                    doc.new_page().insert_text((40, 60), exact, fontsize=14)
+                p = doc.new_page(width=560, height=120)
+                p.insert_image(p.rect, stream=buf.getvalue())
+                doc.save(mixed_pdf)
+            run_exe(exe, root, "--auto", "--no-cache", "--mode", "md", mixed_pdf)
+            mixed_text = mixed_pdf.with_suffix(".md").read_text(encoding="utf-8")
+            assert mixed_text.count(exact) == 3, mixed_text
+            assert "invoice" in mixed_text.split("## Страница 4")[1].lower(), mixed_text
+            print("  [OK] mixed PDF -> MD (native + selective OCR)")
 
     print("ALL EXE SMOKE TESTS PASSED!")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BaseException as exc:
+        msg = str(exc).replace("\r", " ").replace("\n", " | ")[:800]
+        print(f"::error::{type(exc).__name__}: {msg}", flush=True)
+        raise
