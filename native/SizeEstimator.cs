@@ -113,7 +113,8 @@ namespace ConverterUnified
             double qn = InterpQ(safeQ, QNoiseVals);
 
             double contentBase = 195.0 * Math.Max(0.25, Math.Min(2.2, density));
-            double blurDamp = (grayscale && safeI > 0.20) ? (safeI <= 0.45 ? 0.68 : 0.56) : 1.0;
+            // Соответствует ScanEffects.ApplyGrayBlurAndNoise: if (intensity > 0.1) BoxBlurGray(...)
+            double blurDamp = (grayscale && safeI > 0.10) ? (safeI <= 0.45 ? 0.68 : 0.56) : 1.0;
 
             double noiseBase = 0.0;
             if (safeI > 0.05)

@@ -444,7 +444,7 @@ def estimate_scan_page_kb(dpi: int, quality: int, intensity: float = 0.25,
         noise_base = (240.0 * (safe_i ** 1.25)) if safe_i > 0.01 else 0.0
     else:
         opt_factor = 1.0
-        blur_damp = (0.68 if safe_i <= 0.45 else 0.56) if (grayscale and safe_i > 0.20) else 1.0
+        blur_damp = (0.68 if safe_i <= 0.45 else 0.56) if (grayscale and safe_i > 0.10) else 1.0
         if safe_i <= 0.05:
             noise_base = 0.0
         else:

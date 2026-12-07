@@ -195,7 +195,37 @@ def main():
         assert len(scans) == 1, list(root.iterdir())
         actual_scan_b = scans[0].stat().st_size
         est_err_pct = abs(est_pred_b - actual_scan_b) / max(1, actual_scan_b) * 100.0
-        est_ratio_info = f"est={est_pred_b//1024}KB/act={actual_scan_b//1024}KB(err={est_err_pct:.1f}%)"
+        # 4b. Multi-preset real Windows estimator calibration check on realistic 2-page A4 contract
+        calib_pdf = root / "calib_2p.pdf"
+        with pymupdf.open() as cdoc:
+            for pno in range(2):
+                cp = cdoc.new_page(width=595, height=842)
+                for li in range(44):
+                    cp.insert_text(
+                        (42, 44 + li * 17.2),
+                        f"Clause {pno + 1}.{li + 1}: Construction contract delivery schedule ref 2026-{li:03d} - 125,000 RUB.",
+                        fontsize=9.2,
+                    )
+            cdoc.save(calib_pdf)
+        preset_errs = []
+        preset_parts = []
+        for pr in ("economy", "standard", "high", "color"):
+            p_out_dir = root / f"cal_{pr}"
+            p_out_dir.mkdir(exist_ok=True)
+            pe = run_exe(exe, root, "--estimate", "--mode", "pdf", "--preset", pr, calib_pdf)
+            mp = _re.search(r"expected_bytes=(\d+)", pe.stdout)
+            assert mp, pe.stdout
+            pred_b = int(mp.group(1))
+            run_exe(exe, root, "--auto", "--mode", "pdf", "--preset", pr, "-o", p_out_dir, calib_pdf)
+            outs = list(p_out_dir.glob("*.pdf"))
+            assert len(outs) == 1, outs
+            act_b = outs[0].stat().st_size
+            err_p = (pred_b - act_b) / max(1, act_b) * 100.0
+            preset_errs.append(abs(err_p))
+            preset_parts.append(f"{pr}:{pred_b//1024}/{act_b//1024}KB({err_p:+.0f}%)")
+        calib_mape = sum(preset_errs) / len(preset_errs)
+        assert calib_mape < 35.0, f"Estimator MAPE too high on Windows: {calib_mape:.1f}% {preset_parts}"
+        est_ratio_info = f"MAPE={calib_mape:.1f}% [{' '.join(preset_parts)}] smoke={est_pred_b//1024}/{actual_scan_b//1024}KB({est_err_pct:.0f}%)"
         rep_raw = (root / "rep.csv").read_bytes()
         assert rep_raw.startswith(b"\xef\xbb\xbf") and ";" in rep_raw.decode("utf-8-sig")
         with pymupdf.open(scans[0]) as sdoc:
