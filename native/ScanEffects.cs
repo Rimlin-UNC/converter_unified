@@ -5,16 +5,54 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace ConverterUnified
 {
     /// <summary>
     /// Быстрый GDI+ движок эффектов сканера (без unsafe-кода, NumPy и OpenCV):
-    /// оттенки серого, лёгкий поворот, размытие, гауссов шум, пыль/пятна, ворсинки, JPEG-сжатие.
+    /// оттенки серого, лёгкий поворот, размытие, гауссов шум (таблица Бокса—Мюллера + XorShift32),
+    /// пыль/пятна, ворсинки, JPEG-сжатие.
     /// </summary>
     internal static class ScanEffects
     {
+        private const int GaussLutMask = 4095;
         private static readonly ImageCodecInfo JpegCodec = FindJpegCodec();
+        private static readonly float[] GaussLut = BuildGaussianLut(GaussLutMask + 1);
+        private static int _rngSeedSeq;
+
+        private static float[] BuildGaussianLut(int count)
+        {
+            float[] lut = new float[count];
+            Random r = new Random(0x5A17C3E1);
+            for (int i = 0; i < count; i += 2)
+            {
+                double u1 = 1.0 - r.NextDouble();
+                double u2 = 1.0 - r.NextDouble();
+                if (u1 < 1e-12) u1 = 1e-12;
+                double mag = Math.Sqrt(-2.0 * Math.Log(u1));
+                lut[i] = (float)(mag * Math.Cos(2.0 * Math.PI * u2));
+                if (i + 1 < count)
+                {
+                    lut[i + 1] = (float)(mag * Math.Sin(2.0 * Math.PI * u2));
+                }
+            }
+            return lut;
+        }
+
+        private static Random CreateSeededRandom()
+        {
+            int seq = Interlocked.Increment(ref _rngSeedSeq);
+            int seed = unchecked(Environment.TickCount ^ (seq * 0x2C1B3C6D) ^ (Thread.CurrentThread.ManagedThreadId * 397));
+            return new Random(seed);
+        }
+
+        private static uint CreateXorShiftSeed(Random rng)
+        {
+            uint seq = unchecked((uint)Interlocked.Increment(ref _rngSeedSeq));
+            uint s = unchecked((uint)rng.Next(1, int.MaxValue) ^ (seq * 2654435761u));
+            return s == 0u ? 0x6D2B79F5u : s;
+        }
 
         internal static byte[] GetProfileVector2()
         {
@@ -41,7 +79,7 @@ namespace ConverterUnified
             Random rng,
             string stampText)
         {
-            if (rng == null) rng = new Random();
+            if (rng == null) rng = CreateSeededRandom();
             int clampedQuality = Math.Max(10, Math.Min(98, quality));
             double clampedIntensity = Math.Max(0.0, Math.Min(1.0, intensity));
 
@@ -163,15 +201,19 @@ namespace ConverterUnified
                 int totalBytes = stride * h;
                 byte[] bgra = new byte[totalBytes];
                 Marshal.Copy(data.Scan0, bgra, 0, totalBytes);
-                double sigma = intensity * 18.0;
+                float sigma = (float)(intensity * 18.0);
+                float[] lut = GaussLut;
+                uint xs = CreateXorShiftSeed(rng);
                 for (int y = 0; y < h; y++)
                 {
                     int row = y * stride;
                     for (int x = 0; x < w; x++)
                     {
-                        double u1 = 1.0 - rng.NextDouble();
-                        double u2 = 1.0 - rng.NextDouble();
-                        int delta = (int)Math.Round(sigma * Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2));
+                        xs ^= xs << 13;
+                        xs ^= xs >> 17;
+                        xs ^= xs << 5;
+                        float gf = lut[xs & GaussLutMask] * sigma;
+                        int delta = gf >= 0f ? (int)(gf + 0.5f) : (int)(gf - 0.5f);
                         int p = row + x * 4;
                         int b = bgra[p] + delta;
                         int g = bgra[p + 1] + delta;
@@ -192,6 +234,34 @@ namespace ConverterUnified
         private static Bitmap CloneAs32bpp(Bitmap src)
         {
             Bitmap dst = new Bitmap(src.Width, src.Height, PixelFormat.Format32bppArgb);
+            if (src.PixelFormat == PixelFormat.Format32bppArgb)
+            {
+                Rectangle rect = new Rectangle(0, 0, src.Width, src.Height);
+                BitmapData sd = src.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                try
+                {
+                    BitmapData dd = dst.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                    try
+                    {
+                        int bytes = Math.Abs(sd.Stride) * src.Height;
+                        if (sd.Stride == dd.Stride && sd.Stride > 0)
+                        {
+                            byte[] tmp = new byte[bytes];
+                            Marshal.Copy(sd.Scan0, tmp, 0, bytes);
+                            Marshal.Copy(tmp, 0, dd.Scan0, bytes);
+                            return dst;
+                        }
+                    }
+                    finally
+                    {
+                        dst.UnlockBits(dd);
+                    }
+                }
+                finally
+                {
+                    src.UnlockBits(sd);
+                }
+            }
             using (Graphics g = Graphics.FromImage(dst))
             {
                 g.Clear(Color.White);
@@ -250,24 +320,19 @@ namespace ConverterUnified
 
                 if (intensity > 0.05)
                 {
-                    double sigma = intensity * 25.0;
+                    float sigma = (float)(intensity * 25.0);
+                    float[] lut = GaussLut;
+                    uint xs = CreateXorShiftSeed(rng);
                     int count = luma.Length;
-                    for (int i = 0; i < count; i += 2)
+                    for (int i = 0; i < count; i++)
                     {
-                        double u1 = 1.0 - rng.NextDouble();
-                        double u2 = 1.0 - rng.NextDouble();
-                        double mag = sigma * Math.Sqrt(-2.0 * Math.Log(u1));
-                        double z0 = mag * Math.Cos(2.0 * Math.PI * u2);
-                        double z1 = mag * Math.Sin(2.0 * Math.PI * u2);
-
-                        int v0 = luma[i] + (int)Math.Round(z0);
+                        xs ^= xs << 13;
+                        xs ^= xs >> 17;
+                        xs ^= xs << 5;
+                        float gf = lut[xs & GaussLutMask] * sigma;
+                        int delta = gf >= 0f ? (int)(gf + 0.5f) : (int)(gf - 0.5f);
+                        int v0 = luma[i] + delta;
                         luma[i] = v0 < 0 ? (byte)0 : (v0 > 255 ? (byte)255 : (byte)v0);
-
-                        if (i + 1 < count)
-                        {
-                            int v1 = luma[i + 1] + (int)Math.Round(z1);
-                            luma[i + 1] = v1 < 0 ? (byte)0 : (v1 > 255 ? (byte)255 : (byte)v1);
-                        }
                     }
                 }
 

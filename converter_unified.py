@@ -654,7 +654,7 @@ def reserve_markdown_path(source):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "4.2.0"
+VERSION = "4.3.0"
 WORD_SESSION_RECYCLE_EVERY = 50
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
@@ -4455,6 +4455,10 @@ def main(argv=None):
                         help='Сохранить Excel CSV-отчёт (UTF-8 BOM, разделитель ";")')
     parser.add_argument('--estimate', action='store_true',
                         help='Рассчитать прогноз итогового размера без конвертации и выйти')
+    parser.add_argument('--install-sendto', action='store_true',
+                        help='Добавить ярлык в меню Windows «Отправить» (SendTo) и выйти')
+    parser.add_argument('--remove-sendto', action='store_true',
+                        help='Удалить ярлык из меню Windows «Отправить» (SendTo) и выйти')
     parser.add_argument('--force-ocr', action='store_true',
                         help='Принудительный OCR всех страниц PDF в режиме md')
     parser.add_argument('--ocr-lang', default=OCR_LANG_DEFAULT)
@@ -4507,6 +4511,18 @@ def main(argv=None):
     if args.check:
         ok = print_environment_report()
         return 0 if ok else 1
+
+    if getattr(args, 'install_sendto', False) or getattr(args, 'remove_sendto', False):
+        from converter_gui import _manage_sendto_shortcut, _sendto_shortcut_path
+        rem = bool(getattr(args, 'remove_sendto', False))
+        ok, msg = _manage_sendto_shortcut(remove=rem)
+        link = _sendto_shortcut_path()
+        if ok:
+            tag = "SENDTO_REMOVED" if rem else "SENDTO_INSTALLED"
+            print(f"{tag} {link or ''}".strip())
+            return 0
+        print(f"SENDTO_ERROR {msg}", file=sys.stderr)
+        return 1
 
     if args.gui:
         from converter_gui import launch_gui

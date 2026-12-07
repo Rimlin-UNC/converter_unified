@@ -127,6 +127,8 @@ namespace ConverterUnified
         private Button _btnRetryFailed;
         private Button _btnExportCsv;
         private Button _btnOpenOut;
+        private Button _btnSendTo;
+        private ToolTip _headerTip;
         private Button _btnCheckEnv;
         private Button _btnAbout;
         private ProgressBar _progress;
@@ -162,6 +164,7 @@ namespace ConverterUnified
             BuildUi();
             SetupUiTimer();
             LoadSavedSettings();
+            UpdateSendToButtonState();
             UpdateSizeEstimate();
 
             DragEnter += OnDragEnterFiles;
@@ -196,6 +199,7 @@ namespace ConverterUnified
             if (_lnkFooterSite == null || _lnkFooterSite.Text.IndexOf(url, StringComparison.Ordinal) < 0) return false;
             if (_picLogo == null || _picLogo.Image == null) return false;
             if (_lblEstHeadline == null || string.IsNullOrWhiteSpace(_lblEstHeadline.Text)) return false;
+            if (_btnSendTo == null || string.IsNullOrWhiteSpace(_btnSendTo.Text)) return false;
             return true;
         }
 
@@ -373,7 +377,8 @@ namespace ConverterUnified
 
             _logoImage = LoadBrandLogoImage();
             int titleLeft = 16;
-            ToolTip headerTip = new ToolTip();
+            _headerTip = new ToolTip();
+            ToolTip headerTip = _headerTip;
             if (_logoImage != null)
             {
                 _logoWrap = new Panel();
@@ -434,11 +439,14 @@ namespace ConverterUnified
             header.Controls.Add(_lblBrandHeader);
 
             _lblSubtitle = new Label();
-            _lblSubtitle.Text = "Нативный потоковый движок • 300–1000+ документов • Эффект скана, сжатие, склейка, деление PDF, Markdown + OCR";
+            _lblSubtitle.Text = "Нативный потоковый движок • 300–1000+ документов • Скан, сжатие, склейка, деление PDF, Markdown + OCR";
             _lblSubtitle.ForeColor = _textMuted;
             _lblSubtitle.Font = new Font("Segoe UI", 8.4f);
-            _lblSubtitle.AutoSize = true;
+            _lblSubtitle.AutoSize = false;
+            _lblSubtitle.AutoEllipsis = true;
             _lblSubtitle.Location = new Point(titleLeft, 39);
+            _lblSubtitle.Size = new Size(Math.Max(220, header.Width - titleLeft - 404), 18);
+            _lblSubtitle.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             header.Controls.Add(_lblSubtitle);
 
             _btnAbout = MakeSmallButton("О программе", 104);
@@ -452,6 +460,13 @@ namespace ConverterUnified
             _btnCheckEnv.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _btnCheckEnv.Click += delegate { ShowDiagnostics(); };
             header.Controls.Add(_btnCheckEnv);
+
+            _btnSendTo = MakeSmallButton("Добавить в SendTo", 148);
+            _btnSendTo.Location = new Point(header.Width - 388, 19);
+            _btnSendTo.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnSendTo.Font = new Font("Segoe UI Semibold", 8.6f, FontStyle.Bold);
+            _btnSendTo.Click += delegate { ToggleSendToShortcut(); };
+            header.Controls.Add(_btnSendTo);
 
             // 2. Полоса 6 режимов
             Panel modeBar = new Panel();
@@ -1881,6 +1896,106 @@ namespace ConverterUnified
             }
         }
 
+        private void UpdateSendToButtonState()
+        {
+            if (_btnSendTo == null || _btnSendTo.IsDisposed) return;
+            string existingTarget;
+            SendToStatus st = SendToHelper.GetStatus(Application.ExecutablePath, out existingTarget);
+            if (st == SendToStatus.InstalledCurrent)
+            {
+                _btnSendTo.Text = "✓ Убрать из SendTo";
+                _btnSendTo.BackColor = Color.FromArgb(236, 253, 245);
+                _btnSendTo.ForeColor = Color.FromArgb(4, 120, 87);
+                _btnSendTo.FlatAppearance.BorderColor = Color.FromArgb(110, 231, 183);
+                if (_headerTip != null)
+                {
+                    _headerTip.SetToolTip(_btnSendTo,
+                        "Ярлык установлен в меню «Отправить» (ПКМ → Отправить → Converter Unified (Native)). Нажмите, чтобы удалить.");
+                }
+            }
+            else if (st == SendToStatus.InstalledOtherPath)
+            {
+                _btnSendTo.Text = "Обновить SendTo";
+                _btnSendTo.BackColor = Color.FromArgb(255, 251, 235);
+                _btnSendTo.ForeColor = Color.FromArgb(180, 83, 9);
+                _btnSendTo.FlatAppearance.BorderColor = Color.FromArgb(252, 211, 77);
+                if (_headerTip != null)
+                {
+                    _headerTip.SetToolTip(_btnSendTo,
+                        "Ярлык SendTo указывает на другой файл: " + existingTarget + ". Нажмите, чтобы обновить на текущую версию.");
+                }
+            }
+            else
+            {
+                _btnSendTo.Text = "Добавить в SendTo";
+                _btnSendTo.BackColor = Color.FromArgb(239, 246, 255);
+                _btnSendTo.ForeColor = Color.FromArgb(29, 78, 216);
+                _btnSendTo.FlatAppearance.BorderColor = Color.FromArgb(147, 197, 253);
+                if (_headerTip != null)
+                {
+                    _headerTip.SetToolTip(_btnSendTo,
+                        "Добавить ярлык в меню Windows «Отправить» (ПКМ по файлу/папке → Отправить → Converter Unified (Native)).");
+                }
+            }
+        }
+
+        private void ToggleSendToShortcut()
+        {
+            try
+            {
+                string existingTarget;
+                SendToStatus st = SendToHelper.GetStatus(Application.ExecutablePath, out existingTarget);
+                if (st == SendToStatus.InstalledCurrent)
+                {
+                    string removedPath;
+                    SendToHelper.Remove(out removedPath);
+                    AppendLogLine("Ярлык удалён из меню «Отправить»: " + removedPath);
+                }
+                else if (st == SendToStatus.InstalledOtherPath)
+                {
+                    DialogResult dr = MessageBox.Show(
+                        this,
+                        "Ярлык в меню «Отправить» уже существует, но указывает на другой файл:\n" +
+                        existingTarget + "\n\n" +
+                        "Да — обновить ярлык на текущий .exe\n" +
+                        "Нет — удалить ярлык из меню «Отправить»",
+                        "Меню «Отправить» (SendTo)",
+                        MessageBoxButtons.YesNoCancel,
+                        MessageBoxIcon.Question);
+                    if (dr == DialogResult.Cancel) return;
+                    if (dr == DialogResult.Yes)
+                    {
+                        string linkPath = SendToHelper.Install(Application.ExecutablePath);
+                        AppendLogLine("Ярлык SendTo обновлён на текущий файл: " + linkPath);
+                    }
+                    else
+                    {
+                        string removedPath;
+                        SendToHelper.Remove(out removedPath);
+                        AppendLogLine("Ярлык удалён из меню «Отправить»: " + removedPath);
+                    }
+                }
+                else
+                {
+                    string linkPath = SendToHelper.Install(Application.ExecutablePath);
+                    AppendLogLine("Ярлык добавлен в меню «Отправить»: " + linkPath);
+                    MessageBox.Show(
+                        this,
+                        "Ярлык добавлен в меню «Отправить»!\n\n" +
+                        "Теперь выделите любые файлы или папки в Проводнике → ПКМ → Отправить → Converter Unified (Native).",
+                        "Меню «Отправить» (SendTo)",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                }
+                UpdateSendToButtonState();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Ошибка SendTo: " + ex.Message, AppConstants.AppName,
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
         private void ShowDiagnostics()
         {
             string report = BatchProcessor.BuildEnvironmentReport();
@@ -2005,6 +2120,11 @@ namespace ConverterUnified
                 _uiFlushTimer.Stop();
                 _uiFlushTimer.Dispose();
                 _uiFlushTimer = null;
+            }
+            if (_headerTip != null)
+            {
+                _headerTip.Dispose();
+                _headerTip = null;
             }
             if (_logoImage != null)
             {

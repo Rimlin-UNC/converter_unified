@@ -313,22 +313,88 @@ namespace ConverterUnified
             public bool HasDigitalSignature { get; set; }
         }
 
+        private const long MaxRenderPixels = 40000000L; // ~160 МБ макс. BGRA-буфер (> A4@600 DPI; защита от OOM)
+        private static readonly byte[] TokEncrypt = Encoding.ASCII.GetBytes("/Encrypt");
+        private static readonly byte[] TokByteRange = Encoding.ASCII.GetBytes("/ByteRange");
+        private static readonly byte[] TokPkcs7 = Encoding.ASCII.GetBytes("/adbe.pkcs7");
+        private static readonly byte[] TokCades = Encoding.ASCII.GetBytes("/etsi.cades");
+        private static readonly byte[] TokSig = Encoding.ASCII.GetBytes("/Sig");
+
+        private static bool ContainsBytes(byte[] haystack, int len, byte[] needle, bool ignoreCase)
+        {
+            int nLen = needle.Length;
+            if (nLen == 0 || len < nLen) return false;
+            int limit = len - nLen;
+            byte first = needle[0];
+            for (int i = 0; i <= limit; i++)
+            {
+                byte b = haystack[i];
+                if (ignoreCase && b >= (byte)'A' && b <= (byte)'Z') b = (byte)(b + 32);
+                if (b != first) continue;
+                bool match = true;
+                for (int j = 1; j < nLen; j++)
+                {
+                    byte bj = haystack[i + j];
+                    if (ignoreCase && bj >= (byte)'A' && bj <= (byte)'Z') bj = (byte)(bj + 32);
+                    if (bj != needle[j])
+                    {
+                        match = false;
+                        break;
+                    }
+                }
+                if (match) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Потоковая проверка PDF на шифрование (/Encrypt) и ЭЦП (/ByteRange + маркер подписи)
+        /// с фиксированным буфером 256 КБ (~O(1) ОЗУ даже для файлов > 1 ГБ).
+        /// </summary>
         public static PdfSafetyInfo InspectRawPdfSafety(string pdfPath)
         {
             PdfSafetyInfo info = new PdfSafetyInfo();
-            byte[] raw = File.ReadAllBytes(pdfPath);
-            string ascii = Encoding.ASCII.GetString(raw);
-            if (ascii.IndexOf("/Encrypt", StringComparison.Ordinal) >= 0)
+            const int chunkSize = 262144;
+            const int overlap = 64;
+            byte[] buf = new byte[chunkSize + overlap];
+            bool hasByteRange = false;
+            bool hasSigMarker = false;
+            int carry = 0;
+
+            using (FileStream fs = new FileStream(pdfPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 65536, FileOptions.SequentialScan))
             {
-                info.IsEncrypted = true;
+                while (true)
+                {
+                    int read = fs.Read(buf, carry, chunkSize);
+                    if (read <= 0) break;
+                    int total = carry + read;
+
+                    if (!info.IsEncrypted && ContainsBytes(buf, total, TokEncrypt, false))
+                    {
+                        info.IsEncrypted = true;
+                    }
+                    if (!hasByteRange && ContainsBytes(buf, total, TokByteRange, false))
+                    {
+                        hasByteRange = true;
+                    }
+                    if (!hasSigMarker &&
+                        (ContainsBytes(buf, total, TokPkcs7, true) ||
+                         ContainsBytes(buf, total, TokCades, true) ||
+                         ContainsBytes(buf, total, TokSig, false)))
+                    {
+                        hasSigMarker = true;
+                    }
+                    if (info.IsEncrypted && hasByteRange && hasSigMarker)
+                    {
+                        break;
+                    }
+
+                    carry = Math.Min(overlap, total);
+                    Buffer.BlockCopy(buf, total - carry, buf, 0, carry);
+                }
             }
-            if (ascii.IndexOf("/ByteRange", StringComparison.Ordinal) >= 0 &&
-                (ascii.IndexOf("/adbe.pkcs7", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                 ascii.IndexOf("/ETSI.CAdES", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                 ascii.IndexOf("/Sig", StringComparison.Ordinal) >= 0))
-            {
-                info.HasDigitalSignature = true;
-            }
+
+            info.HasDigitalSignature = hasByteRange && hasSigMarker;
             return info;
         }
 
@@ -618,8 +684,14 @@ namespace ConverterUnified
                             if (wPt <= 0) wPt = 595.0;
                             if (hPt <= 0) hPt = 842.0;
 
-                            int pxW = Math.Max(1, (int)Math.Round(wPt * scale));
-                            int pxH = Math.Max(1, (int)Math.Round(hPt * scale));
+                            double pageScale = scale;
+                            double estPixels = (wPt * pageScale) * (hPt * pageScale);
+                            if (estPixels > MaxRenderPixels && estPixels > 0.0)
+                            {
+                                pageScale *= Math.Sqrt(MaxRenderPixels / estPixels);
+                            }
+                            int pxW = Math.Max(1, (int)Math.Round(wPt * pageScale));
+                            int pxH = Math.Max(1, (int)Math.Round(hPt * pageScale));
 
                             renderedBmp = new Bitmap(pxW, pxH, PixelFormat.Format32bppArgb);
                             try
@@ -767,11 +839,15 @@ namespace ConverterUnified
             {
                 using (FileStream fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 131072))
                 {
+                    byte[] chunk = new byte[65536];
                     WriteBlockCallback cb = delegate(IntPtr pThis, IntPtr pData, uint size)
                     {
                         if (size == 0) return 1;
                         int len = checked((int)size);
-                        byte[] chunk = new byte[len];
+                        if (len > chunk.Length)
+                        {
+                            chunk = new byte[len];
+                        }
                         Marshal.Copy(pData, chunk, 0, len);
                         fs.Write(chunk, 0, len);
                         return 1;

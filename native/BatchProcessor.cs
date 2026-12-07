@@ -557,11 +557,8 @@ namespace ConverterUnified
                     finalBytes = writer.Complete();
                 }
                 long sizeKb = Math.Max(1L, (finalBytes + 1023L) / 1024L);
-                string finalPath = AtomicFile.MakeUniquePathIfNeeded(
-                    Path.Combine(outDir, string.Format("{0}_скан_{1}KB.pdf", stem, sizeKb)),
-                    opts.NoOverwrite);
-                AtomicFile.ReplaceFile(tempOut, finalPath);
-                return finalPath;
+                string desiredPath = Path.Combine(outDir, string.Format("{0}_скан_{1}KB.pdf", stem, sizeKb));
+                return AtomicFile.ReplaceFileUnique(tempOut, desiredPath, opts.NoOverwrite);
             }
             finally
             {

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Threading;
 
 namespace ConverterUnified
 {
@@ -49,6 +50,8 @@ namespace ConverterUnified
             WriteAllBytes(destinationPath, combined);
         }
 
+        private static readonly int[] RetryDelaysMs = new int[] { 25, 75, 175 };
+
         public static void ReplaceFile(string sourceTempPath, string destinationPath)
         {
             string dir = Path.GetDirectoryName(destinationPath);
@@ -56,19 +59,83 @@ namespace ConverterUnified
             {
                 Directory.CreateDirectory(dir);
             }
-            if (File.Exists(destinationPath))
+            for (int attempt = 0; ; attempt++)
             {
                 try
                 {
-                    File.Replace(sourceTempPath, destinationPath, null, true);
+                    if (File.Exists(destinationPath))
+                    {
+                        try
+                        {
+                            File.Replace(sourceTempPath, destinationPath, null, true);
+                            return;
+                        }
+                        catch (IOException)
+                        {
+                            File.Delete(destinationPath);
+                        }
+                        catch (UnauthorizedAccessException)
+                        {
+                            File.Delete(destinationPath);
+                        }
+                        catch (PlatformNotSupportedException)
+                        {
+                            File.Delete(destinationPath);
+                        }
+                    }
+                    File.Move(sourceTempPath, destinationPath);
                     return;
                 }
-                catch
+                catch (IOException)
                 {
-                    File.Delete(destinationPath);
+                    if (attempt >= RetryDelaysMs.Length) throw;
+                    Thread.Sleep(RetryDelaysMs[attempt]);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    if (attempt >= RetryDelaysMs.Length) throw;
+                    Thread.Sleep(RetryDelaysMs[attempt]);
                 }
             }
-            File.Move(sourceTempPath, destinationPath);
+        }
+
+        /// <summary>
+        /// Атомарно подбирает уникальное имя (при noOverwrite=true) и перемещает файл под PathLock,
+        /// исключая гонку TOCTOU при многопоточной записи файлов с одинаковым именем в одну папку.
+        /// </summary>
+        public static string ReplaceFileUnique(string sourceTempPath, string desiredPath, bool noOverwrite)
+        {
+            if (!noOverwrite)
+            {
+                ReplaceFile(sourceTempPath, desiredPath);
+                return desiredPath;
+            }
+            lock (PathLock)
+            {
+                string target = desiredPath;
+                if (File.Exists(target))
+                {
+                    string dir = Path.GetDirectoryName(desiredPath) ?? Environment.CurrentDirectory;
+                    string stem = Path.GetFileNameWithoutExtension(desiredPath);
+                    string ext = Path.GetExtension(desiredPath);
+                    target = null;
+                    for (int n = 1; n < 100000; n++)
+                    {
+                        string candidate = Path.Combine(dir, string.Format("{0}_{1}{2}", stem, n, ext));
+                        if (!File.Exists(candidate))
+                        {
+                            target = candidate;
+                            break;
+                        }
+                    }
+                    if (target == null)
+                    {
+                        target = Path.Combine(dir, stem + "_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ext);
+                    }
+                }
+                ReplaceFile(sourceTempPath, target);
+                return target;
+            }
         }
 
         public static void TryDelete(string path)

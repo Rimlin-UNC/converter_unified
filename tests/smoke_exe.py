@@ -104,7 +104,7 @@ def main():
         ver = run_exe(exe, root, "--version")
         cold_ms = (time.perf_counter() - t0) * 1000.0
         assert "Converter Unified" in ver.stdout, ver.stdout
-        assert "4.2.0" in ver.stdout, ver.stdout
+        assert "4.3.0" in ver.stdout, ver.stdout
         assert "https://ymaster.ru/" in ver.stdout, ver.stdout
         assert "2026" in ver.stdout, ver.stdout
         is_native = "(native)" in ver.stdout.lower()
@@ -321,11 +321,203 @@ def main():
             assert "invoice" in mixed_text.split("## Страница 4")[1].lower(), mixed_text
             print("  [OK] mixed PDF -> MD (native + selective OCR)")
 
+        # 8. Real Windows SendTo shortcut round-trip (--install-sendto / COM inspect / --remove-sendto)
+        if os.name == "nt":
+            expected_lnk_name = "Converter Unified (Native).lnk" if is_native else "Converter Unified.lnk"
+            sendto_dir = Path(os.environ["APPDATA"]) / "Microsoft" / "Windows" / "SendTo"
+            lnk_path = sendto_dir / expected_lnk_name
+            try:
+                inst = run_exe(exe, root, "--install-sendto")
+                assert "SENDTO_INSTALLED" in inst.stdout, inst.stdout
+                assert lnk_path.is_file(), f"SendTo link not created: {lnk_path}"
+                ps_check = (
+                    "$ErrorActionPreference='Stop';"
+                    "$sc=(New-Object -ComObject WScript.Shell).CreateShortcut($env:CU_LNK);"
+                    "Write-Output ($sc.TargetPath + '|' + $sc.WorkingDirectory + '|' + $sc.IconLocation);"
+                )
+                cenv = os.environ.copy()
+                cenv["CU_LNK"] = str(lnk_path)
+                insp = subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-Command", ps_check],
+                    env=cenv, capture_output=True, text=True, encoding="utf-8", timeout=20,
+                )
+                assert insp.returncode == 0, insp.stderr
+                tgt, wdir, icon_loc = (insp.stdout.strip().split("|") + ["", "", ""])[:3]
+                assert Path(tgt).resolve() == exe.resolve(), f"TargetPath mismatch: {tgt} != {exe}"
+                assert Path(wdir).resolve() == exe.parent.resolve(), f"WorkingDir mismatch: {wdir} != {exe.parent}"
+                assert str(exe.name).lower() in icon_loc.lower(), f"IconLocation missing exe: {icon_loc}"
+                print(f"  [OK] SendTo install + COM verify: {lnk_path.name} -> {tgt}")
+            finally:
+                rem = run_exe(exe, root, "--remove-sendto")
+                assert "SENDTO_REMOVED" in rem.stdout or "SENDTO_ABSENT" in rem.stdout, rem.stdout
+                assert not lnk_path.exists(), f"SendTo link still exists after remove: {lnk_path}"
+            print("  [OK] SendTo remove verified")
+
+        # 9. Harsh stress, speed & concurrency reliability battery
+        stress_info = ""
+        stress_dir = root / "stress"
+        stress_dir.mkdir()
+
+        # 9a. 30-page streaming scan throughput benchmark (150 DPI, standard preset)
+        big_pdf = stress_dir / "Договор_30стр.pdf"
+        with pymupdf.open() as bdoc:
+            for pno in range(30):
+                bp = bdoc.new_page(width=595, height=842)
+                for li in range(28):
+                    bp.insert_text(
+                        (42, 46 + li * 25),
+                        f"Page {pno + 1}/30 Line {li + 1}: High-volume streaming stress contract 2026-{li:02d}.",
+                        fontsize=10,
+                    )
+            bdoc.save(big_pdf)
+        t_big = time.perf_counter()
+        run_exe(exe, stress_dir, "--auto", "--no-cache", "--mode", "pdf", "--preset", "standard", big_pdf, timeout=180)
+        big_sec = time.perf_counter() - t_big
+        big_ms_per_page = (big_sec / 30.0) * 1000.0
+        big_outs = [q for q in stress_dir.glob("Договор_30стр_скан_*.pdf")]
+        assert len(big_outs) == 1, list(stress_dir.iterdir())
+        with pymupdf.open(big_outs[0]) as check_big:
+            assert len(check_big) == 30, len(check_big)
+        # Ensure no leftover temp artifacts
+        leftovers = [q.name for q in stress_dir.iterdir() if ".tmp_" in q.name or q.name.startswith(".cu_")]
+        assert not leftovers, f"Leftover temp files: {leftovers}"
+        print(f"  [OK] 30-page scan benchmark: {big_sec:.2f}s ({big_ms_per_page:.0f} ms/page)")
+
+        # 9b. Lossless merge (20 PDFs = 40 pages) + split (--split-every 6 -> 7 parts = 40 pages)
+        ms_dir = stress_dir / "merge_split"
+        ms_dir.mkdir()
+        merge_inputs = []
+        for idx in range(20):
+            mp = ms_dir / f"part_{idx:02d} [x].pdf"
+            with pymupdf.open() as md:
+                md.new_page().insert_text((40, 50), f"DOC-{idx:02d}-P1")
+                md.new_page().insert_text((40, 50), f"DOC-{idx:02d}-P2")
+                md.save(mp)
+            merge_inputs.append(mp)
+        run_exe(exe, ms_dir, "--auto", "--mode", "merge", "--merge-name", "BigMerged", "-o", ms_dir, *merge_inputs)
+        merged_40 = ms_dir / "BigMerged.pdf"
+        assert merged_40.is_file()
+        with pymupdf.open(merged_40) as mdoc:
+            assert len(mdoc) == 40, len(mdoc)
+        split_out = ms_dir / "split_out"
+        run_exe(exe, ms_dir, "--auto", "--mode", "split", "--split-every", "6", "-o", split_out, merged_40)
+        parts = sorted(split_out.glob("*.pdf"))
+        assert len(parts) == 7, [p.name for p in parts]
+        total_split_pages = 0
+        for sp in parts:
+            with pymupdf.open(sp) as sdoc:
+                total_split_pages += len(sdoc)
+        assert total_split_pages == 40, total_split_pages
+        print("  [OK] lossless merge (20 PDFs = 40p) + split (7 parts = 40p)")
+
+        if is_native:
+            # 9c. Native 8-thread TOCTOU collision torture: 16 identical filenames across subdirs -> 1 output dir
+            race_in = stress_dir / "race_in"
+            race_out = stress_dir / "race_out"
+            race_in.mkdir()
+            race_out.mkdir()
+            for idx in range(16):
+                sd = race_in / f"sub_{idx:02d}"
+                sd.mkdir()
+                fp = sd / "Акт.pdf"
+                with pymupdf.open() as rd:
+                    rd.new_page(width=595, height=842).insert_text((40, 60), f"Act number {idx:02d} identical stem")
+                    rd.save(fp)
+            # Mix in 3 hostile corrupt PDFs inside the same recursive batch!
+            (race_in / "empty_zero.pdf").write_bytes(b"")
+            (race_in / "truncated.pdf").write_bytes(b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog")
+            (race_in / "garbage.pdf").write_bytes(os.urandom(2048))
+            race_csv = stress_dir / "race_report.csv"
+            t_race = time.perf_counter()
+            race_proc = run_exe(
+                exe, stress_dir, "--auto", "--no-cache", "-r", "-j", "8",
+                "--mode", "pdf", "--preset", "economy", "--dpi", "100",
+                "--no-overwrite", "-o", race_out, "--report", race_csv, race_in,
+                expect_code=None, timeout=180,
+            )
+            race_sec = time.perf_counter() - t_race
+            # Must exit non-zero due to 3 corrupt files, yet produce ALL 16 unique valid output PDFs!
+            race_pdfs = sorted(race_out.glob("*.pdf"))
+            assert len(race_pdfs) == 16, (
+                f"Expected 16 unique outputs (TOCTOU check), got {len(race_pdfs)}: "
+                f"{[p.name for p in race_pdfs]} | rc={race_proc.returncode}"
+            )
+            for rp in race_pdfs:
+                with pymupdf.open(rp) as rdoc:
+                    assert len(rdoc) == 1, rp.name
+            tmp_left = [q.name for q in race_out.iterdir() if ".tmp_" in q.name or q.name.startswith(".cu_")]
+            assert not tmp_left, f"Leftover temp files in race_out: {tmp_left}"
+            assert race_csv.is_file() and race_csv.read_bytes().startswith(b"\xef\xbb\xbf")
+            print(f"  [OK] native 8-thread race + 3 hostile PDFs: 16/16 unique valid PDFs in {race_sec:.2f}s")
+
+            # 9d. Extreme page-box PDF (14000x14000 pt -> would be 3.4GB BGRA unguarded at 150 DPI!)
+            huge_pdf = stress_dir / "huge_pagebox.pdf"
+            with pymupdf.open() as hdoc:
+                hp = hdoc.new_page(width=14000, height=14000)
+                hp.insert_text((200, 200), "Oversized sheet survival check", fontsize=48)
+                hdoc.save(huge_pdf)
+            huge_out = stress_dir / "huge_out"
+            huge_out.mkdir()
+            run_exe(
+                exe, stress_dir, "--auto", "--no-cache", "--mode", "pdf",
+                "--dpi", "150", "--quality", "40", "--intensity", "0.1",
+                "-o", huge_out, huge_pdf, timeout=120,
+            )
+            huge_outs = list(huge_out.glob("*.pdf"))
+            assert len(huge_outs) == 1, huge_outs
+            with pymupdf.open(huge_outs[0]) as hcheck:
+                assert len(hcheck) == 1
+            print("  [OK] native 14000x14000pt extreme page-box OOM guard")
+
+            # 9e. Digital signature & password-protected PDF must be untouched in compress mode
+            sig_pdf = stress_dir / "signed_fake.pdf"
+            with pymupdf.open() as sdoc:
+                sdoc.new_page().insert_text((40, 60), "Signed contract")
+                raw_bytes = sdoc.tobytes()
+            raw_sig = raw_bytes + b"\n% /ByteRange [0 10 20 30] /adbe.pkcs7.detached /Sig\n"
+            sig_pdf.write_bytes(raw_sig)
+            run_exe(exe, stress_dir, "--auto", "--no-cache", "--mode", "compress", sig_pdf, expect_code=None)
+            assert sig_pdf.read_bytes() == raw_sig, "Signed PDF was modified!"
+            assert not sig_pdf.with_name("signed_fake_сжатый.pdf").exists(), "Signed PDF must be skipped!"
+
+            enc_pdf = stress_dir / "encrypted.pdf"
+            with pymupdf.open() as edoc:
+                edoc.new_page().insert_text((40, 60), "Top secret")
+                edoc.save(enc_pdf, encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="pass", owner_pw="own")
+            enc_before = enc_pdf.read_bytes()
+            run_exe(exe, stress_dir, "--auto", "--no-cache", "--mode", "compress", enc_pdf, expect_code=None)
+            assert enc_pdf.read_bytes() == enc_before, "Encrypted PDF was modified!"
+            assert not enc_pdf.with_name("encrypted_сжатый.pdf").exists(), "Encrypted PDF must be skipped!"
+            print("  [OK] native signed & encrypted PDF untouched (streaming O(1) safety scan)")
+
+            # 9f. Multi-thread cache hit check
+            cache_dir = stress_dir / "cache_test"
+            cache_dir.mkdir()
+            cpdf = cache_dir / "cached_doc.pdf"
+            with pymupdf.open() as cd:
+                for pno in range(5):
+                    cd.new_page().insert_text((40, 60), f"Cache test page {pno}")
+                cd.save(cpdf)
+            t_c1 = time.perf_counter()
+            run_exe(exe, cache_dir, "--auto", "--mode", "pdf", "--preset", "economy", cpdf)
+            c1 = time.perf_counter() - t_c1
+            t_c2 = time.perf_counter()
+            r_c2 = run_exe(exe, cache_dir, "--auto", "--mode", "pdf", "--preset", "economy", cpdf)
+            c2 = time.perf_counter() - t_c2
+            assert c2 <= c1 + 0.5, f"Cache rerun unexpectedly slow: {c2:.2f}s vs {c1:.2f}s"
+            print(f"  [OK] native cache rerun: {c1:.2f}s -> {c2:.2f}s")
+
+            # Native speed gate: LUT optimization should keep 30p @ 150 DPI standard well under 900 ms/p even on 2-vCPU CI
+            assert big_ms_per_page < 1500.0, f"Native scan too slow: {big_ms_per_page:.0f} ms/page"
+            stress_info = f" | 30p={big_sec:.2f}s({big_ms_per_page:.0f}ms/p) | race16_8t={race_sec:.2f}s"
+        else:
+            stress_info = f" | 30p={big_sec:.2f}s({big_ms_per_page:.0f}ms/p)"
+
     if ci_notice:
         print(
             f"::notice title=EXE Smoke ({bundle_kind})::"
             f"kind={bundle_kind} | exe={exe_mb:.1f}MB | total={total_mb:.1f}MB | "
-            f"start_cold={cold_ms:.0f}ms | start_warm={warm_ms:.0f}ms | {est_ratio_info}",
+            f"start_cold={cold_ms:.0f}ms | start_warm={warm_ms:.0f}ms{stress_info} | {est_ratio_info}",
             flush=True,
         )
     print("ALL EXE SMOKE TESTS PASSED!")

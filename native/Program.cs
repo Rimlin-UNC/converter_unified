@@ -35,7 +35,8 @@ namespace ConverterUnified
             "--color", "--grayscale", "--rotate", "--pages", "--stamp", "--split-every",
             "--ocr-dpi", "--ocr-lang", "--force-ocr", "--output", "-o", "--keep-tree",
             "--no-overwrite", "--no-cache", "--recursive", "-r", "--merge-name",
-            "--threads", "-j", "--report", "--estimate"
+            "--threads", "-j", "--report", "--estimate",
+            "--install-sendto", "--remove-sendto"
         };
 
         [STAThread]
@@ -209,6 +210,19 @@ namespace ConverterUnified
                     if (a == "--gui-smoke")
                     {
                         return RunGuiSmoke();
+                    }
+                    if (a == "--install-sendto")
+                    {
+                        string linkPath = SendToHelper.Install(Application.ExecutablePath);
+                        Console.WriteLine("SENDTO_INSTALLED " + linkPath);
+                        return 0;
+                    }
+                    if (a == "--remove-sendto")
+                    {
+                        string linkPath;
+                        bool removed = SendToHelper.Remove(out linkPath);
+                        Console.WriteLine((removed ? "SENDTO_REMOVED " : "SENDTO_ABSENT ") + linkPath);
+                        return 0;
                     }
                     if (a == "--auto")
                     {
@@ -502,6 +516,7 @@ namespace ConverterUnified
             Console.WriteLine("  --merge-name <имя>                        Имя объединённого PDF");
             Console.WriteLine("  --report <файл.csv>                       Сохранить Excel CSV-отчёт (UTF-8 BOM)");
             Console.WriteLine("  --estimate                                Рассчитать прогноз итогового размера без конвертации");
+            Console.WriteLine("  --install-sendto / --remove-sendto        Добавить или убрать ярлык в меню Windows «Отправить»");
             Console.WriteLine("  --check                                   Диагностика среды");
             Console.WriteLine("  --gui / --gui-smoke                       Запуск GUI / smoke-проверка окна");
             Console.WriteLine("  -v, --version / -h, --help                Версия / справка");

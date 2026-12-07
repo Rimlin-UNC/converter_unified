@@ -638,6 +638,38 @@ def _sendto_shortcut_path():
     )
 
 
+def _read_sendto_target(link_path=None):
+    """Возвращает TargetPath существующего ярлыка SendTo в Windows (или '')."""
+    if sys.platform != "win32":
+        return ""
+    link = Path(link_path) if link_path else _sendto_shortcut_path()
+    if link is None or not link.exists():
+        return ""
+    ps_script = (
+        "$ErrorActionPreference='Stop';"
+        "$sc=(New-Object -ComObject WScript.Shell).CreateShortcut($env:CU_ST_LINK);"
+        "Write-Output $sc.TargetPath;"
+    )
+    env = os.environ.copy()
+    env["CU_ST_LINK"] = str(link)
+    try:
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command", ps_script],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if proc.returncode == 0:
+            return (proc.stdout or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
 def _manage_sendto_shortcut(remove=False):
     if sys.platform != "win32":
         return False, "Меню «Отправить» доступно только в Windows."
@@ -656,11 +688,14 @@ def _manage_sendto_shortcut(remove=False):
         target = str(Path(sys.executable).resolve())
         arguments = ""
         workdir = str(Path(sys.executable).resolve().parent)
+        icon_loc = f"{target},0"
     else:
         target = str(Path(sys.executable).resolve())
         script = str((Path(__file__).resolve().parent / "run.py").resolve())
         arguments = f'"{script}"'
         workdir = str(Path(__file__).resolve().parent)
+        ico = Path(__file__).resolve().parent / "assets" / "ConverterUnified.ico"
+        icon_loc = str(ico) if ico.is_file() else f"{target},0"
 
     ps_script = (
         "$ErrorActionPreference='Stop';"
@@ -671,13 +706,15 @@ def _manage_sendto_shortcut(remove=False):
         "$sc.TargetPath=$env:CU_ST_TARGET;"
         "$sc.Arguments=$env:CU_ST_ARGS;"
         "$sc.WorkingDirectory=$env:CU_ST_DIR;"
-        "$sc.Description='Обработать выбранные файлы и папки';"
+        "$sc.IconLocation=$env:CU_ST_ICON;"
+        "$sc.Description='Converter Unified — обработка выбранных файлов и папок';"
         "$sc.Save();"
     )
     env = os.environ.copy()
     env["CU_ST_TARGET"] = target
     env["CU_ST_ARGS"] = arguments
     env["CU_ST_DIR"] = workdir
+    env["CU_ST_ICON"] = icon_loc
     try:
         proc = subprocess.run(
             ["powershell.exe", "-NoProfile", "-Command", ps_script],
@@ -991,6 +1028,13 @@ class ConverterApp:
             env_box, textvariable=self.env_badge_var, style="Sub.TLabel"
         )
         self.env_label.pack(side="left", padx=(0, 10))
+        self.btn_sendto = None
+        if sys.platform == "win32":
+            self.btn_sendto = ttk.Button(
+                env_box, text="Добавить в SendTo", command=self._toggle_sendto
+            )
+            self.btn_sendto.pack(side="left", padx=(0, 6))
+            self._refresh_sendto_button()
         ttk.Button(
             env_box, text="Диагностика", command=self._show_diagnostics
         ).pack(side="left", padx=(0, 6))
@@ -1245,11 +1289,6 @@ class ConverterApp:
         )
         self.btn_stop.pack(side="left", padx=(0, 12))
 
-        if sys.platform == "win32":
-            self.btn_sendto = ttk.Button(
-                actions, text="Меню «Отправить»", command=self._toggle_sendto
-            )
-            self.btn_sendto.pack(side="right", padx=(6, 0))
         self.btn_clear_cache = ttk.Button(
             actions, text="Очистить кэш", command=self._clear_cache_action
         )
@@ -2126,26 +2165,52 @@ class ConverterApp:
             "✅ Кэш очищен." if ok else "⚠️  Не удалось полностью очистить кэш."
         )
 
+    def _refresh_sendto_button(self):
+        if getattr(self, "btn_sendto", None) is None:
+            return
+        link = _sendto_shortcut_path()
+        exists = link is not None and link.exists()
+        label = "✓ Убрать из SendTo" if exists else "Добавить в SendTo"
+        try:
+            self.btn_sendto.configure(text=label)
+        except Exception:
+            pass
+
     def _toggle_sendto(self):
         from tkinter import messagebox
         link = _sendto_shortcut_path()
         exists = link is not None and link.exists()
         if exists:
-            if not messagebox.askyesno(
-                "Меню «Отправить»",
-                "Ярлык «Converter Unified» уже установлен в меню «Отправить».\n"
-                "Удалить его?",
-                parent=self.root,
-            ):
-                return
-            ok, msg = _manage_sendto_shortcut(remove=True)
+            cur_exe = str(Path(sys.executable).resolve()).lower()
+            old_target = _read_sendto_target(link)
+            if old_target and str(Path(old_target)).lower() != cur_exe and getattr(sys, "frozen", False):
+                choice = messagebox.askyesnocancel(
+                    "Меню «Отправить» (SendTo)",
+                    f"Ярлык «Converter Unified» указывает на другой файл:\n{old_target}\n\n"
+                    "Да — обновить ярлык на текущий .exe\n"
+                    "Нет — удалить ярлык из меню «Отправить»",
+                    parent=self.root,
+                )
+                if choice is None:
+                    return
+                ok, msg = _manage_sendto_shortcut(remove=(not choice))
+            else:
+                if not messagebox.askyesno(
+                    "Меню «Отправить» (SendTo)",
+                    "Ярлык «Converter Unified» уже установлен в меню «Отправить».\n"
+                    "Удалить его?",
+                    parent=self.root,
+                ):
+                    return
+                ok, msg = _manage_sendto_shortcut(remove=True)
         else:
             ok, msg = _manage_sendto_shortcut(remove=False)
+        self._refresh_sendto_button()
         if ok:
-            messagebox.showinfo("Меню «Отправить»", tk_safe(msg), parent=self.root)
+            messagebox.showinfo("Меню «Отправить» (SendTo)", tk_safe(msg), parent=self.root)
             self._append_log(f"✅ {msg.splitlines()[0]}")
         else:
-            messagebox.showerror("Меню «Отправить»", tk_safe(msg), parent=self.root)
+            messagebox.showerror("Меню «Отправить» (SendTo)", tk_safe(msg), parent=self.root)
             self._append_log(f"❌ {msg}")
 
     def _show_corrections(self):

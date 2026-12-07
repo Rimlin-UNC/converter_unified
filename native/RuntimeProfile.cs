@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Web.Script.Serialization;
@@ -476,6 +477,148 @@ namespace ConverterUnified
             int hrs = mins / 60;
             mins = mins % 60;
             return string.Format("{0} ч {1:D2} мин", hrs, mins);
+        }
+    }
+
+    internal enum SendToStatus
+    {
+        NotInstalled = 0,
+        InstalledCurrent = 1,
+        InstalledOtherPath = 2
+    }
+
+    /// <summary>
+    /// Управление ярлыком в системном меню Windows «Отправить» (SendTo) через WScript.Shell COM.
+    /// Не запускает внешние процессы и корректно освобождает COM-объекты.
+    /// </summary>
+    internal static class SendToHelper
+    {
+        public const string ShortcutFileName = "Converter Unified (Native).lnk";
+
+        public static string GetSendToDirectory()
+        {
+            string sendTo = Environment.GetFolderPath(Environment.SpecialFolder.SendTo);
+            if (string.IsNullOrWhiteSpace(sendTo))
+            {
+                string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+                if (!string.IsNullOrWhiteSpace(appData))
+                {
+                    sendTo = Path.Combine(Path.Combine(Path.Combine(appData, "Microsoft"), "Windows"), "SendTo");
+                }
+            }
+            return sendTo ?? string.Empty;
+        }
+
+        public static string GetLinkPath()
+        {
+            string dir = GetSendToDirectory();
+            if (string.IsNullOrWhiteSpace(dir)) return string.Empty;
+            return Path.Combine(dir, ShortcutFileName);
+        }
+
+        public static string ReadShortcutTarget(string linkPath)
+        {
+            if (string.IsNullOrWhiteSpace(linkPath) || !File.Exists(linkPath)) return string.Empty;
+            object shell = null;
+            object shortcut = null;
+            try
+            {
+                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                if (shellType == null) return string.Empty;
+                shell = Activator.CreateInstance(shellType);
+                shortcut = shellType.InvokeMember(
+                    "CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { linkPath });
+                if (shortcut == null) return string.Empty;
+                object target = shortcut.GetType().InvokeMember(
+                    "TargetPath", BindingFlags.GetProperty, null, shortcut, null);
+                return target != null ? Convert.ToString(target, CultureInfo.InvariantCulture) : string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+            finally
+            {
+                if (shortcut != null && Marshal.IsComObject(shortcut)) Marshal.FinalReleaseComObject(shortcut);
+                if (shell != null && Marshal.IsComObject(shell)) Marshal.FinalReleaseComObject(shell);
+            }
+        }
+
+        public static SendToStatus GetStatus(string currentExePath, out string existingTarget)
+        {
+            existingTarget = string.Empty;
+            string linkPath = GetLinkPath();
+            if (string.IsNullOrWhiteSpace(linkPath) || !File.Exists(linkPath))
+            {
+                return SendToStatus.NotInstalled;
+            }
+            existingTarget = ReadShortcutTarget(linkPath);
+            if (string.IsNullOrWhiteSpace(existingTarget) || string.IsNullOrWhiteSpace(currentExePath))
+            {
+                return SendToStatus.InstalledCurrent;
+            }
+            string normCur = AppConstants.SafeGetFullPath(currentExePath);
+            string normOld = AppConstants.SafeGetFullPath(existingTarget);
+            return string.Equals(normCur, normOld, StringComparison.OrdinalIgnoreCase)
+                ? SendToStatus.InstalledCurrent
+                : SendToStatus.InstalledOtherPath;
+        }
+
+        public static string Install(string exePath)
+        {
+            string dir = GetSendToDirectory();
+            if (string.IsNullOrWhiteSpace(dir))
+            {
+                throw new InvalidOperationException("Не удалось определить папку SendTo текущего пользователя.");
+            }
+            if (!Directory.Exists(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+            string fullExe = AppConstants.SafeGetFullPath(exePath);
+            string workDir = Path.GetDirectoryName(fullExe) ?? AppDomain.CurrentDomain.BaseDirectory;
+            string linkPath = Path.Combine(dir, ShortcutFileName);
+
+            Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType == null)
+            {
+                throw new InvalidOperationException("WScript.Shell недоступен в системе.");
+            }
+            object shell = null;
+            object shortcut = null;
+            try
+            {
+                shell = Activator.CreateInstance(shellType);
+                shortcut = shellType.InvokeMember(
+                    "CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { linkPath });
+                Type scType = shortcut.GetType();
+                scType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, shortcut,
+                    new object[] { fullExe });
+                scType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, shortcut,
+                    new object[] { workDir });
+                scType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, shortcut,
+                    new object[] { fullExe + ",0" });
+                scType.InvokeMember("Description", BindingFlags.SetProperty, null, shortcut,
+                    new object[] { "Converter Unified (Native) — обработка документов" });
+                scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
+            }
+            finally
+            {
+                if (shortcut != null && Marshal.IsComObject(shortcut)) Marshal.FinalReleaseComObject(shortcut);
+                if (shell != null && Marshal.IsComObject(shell)) Marshal.FinalReleaseComObject(shell);
+            }
+            return linkPath;
+        }
+
+        public static bool Remove(out string linkPath)
+        {
+            linkPath = GetLinkPath();
+            if (string.IsNullOrWhiteSpace(linkPath) || !File.Exists(linkPath))
+            {
+                return false;
+            }
+            File.Delete(linkPath);
+            return true;
         }
     }
 }
