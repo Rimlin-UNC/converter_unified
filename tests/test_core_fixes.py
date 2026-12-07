@@ -1,0 +1,179 @@
+"""Unit tests for v3.5.0 core fixes, security invariants and launcher routing."""
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import converter_unified as cu
+import run as launcher
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / 'converter_unified.py'
+
+
+class CoreFixesTests(unittest.TestCase):
+    def test_help_and_version_exit_cleanly(self):
+        for flag in ('--version', '--help'):
+            with self.subTest(flag=flag):
+                res = subprocess.run(
+                    [sys.executable, str(SCRIPT), flag],
+                    capture_output=True, encoding='utf-8', timeout=30,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn(cu.VERSION, res.stdout)
+
+    def test_auto_without_paths_and_invalid_threads_fail(self):
+        for args in (['--auto'], ['--auto', '--threads', '0', '.']):
+            with self.subTest(args=args):
+                res = subprocess.run(
+                    [sys.executable, str(SCRIPT), *args],
+                    stdin=subprocess.DEVNULL, capture_output=True,
+                    encoding='utf-8', timeout=30,
+                )
+                self.assertNotEqual(res.returncode, 0)
+
+    def test_parse_rules_supports_range_and_single(self):
+        rules = cu.parse_rules('range:2-4:rot=1.5,art=0.3;single:7:rot=-2;even:rot=0.5')
+        self.assertEqual(cu.get_params_for_file(Path('doc.pdf'), 2, rules, 10), (1.5, 0.3))
+        self.assertEqual(cu.get_params_for_file(Path('Акт №7.pdf'), 0, rules, 10), (-2.0, 0.0))
+        self.assertEqual(cu.get_params_for_file(Path('Акт №6.pdf'), 0, rules, 10), (0.5, 0.0))
+        # Invalid rule strings fall back cleanly
+        fallback = cu.parse_rules('broken:rot=abc')
+        self.assertEqual(cu.get_params_for_file(Path('a.pdf'), 0, fallback, 1), (0.0, 0.0))
+
+    def test_apply_corrections_handles_backslashes_safely(self):
+        conn = sqlite3.connect(':memory:')
+        conn.execute('''
+            CREATE TABLE corrections (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                error_text TEXT NOT NULL,
+                correct_text TEXT NOT NULL,
+                engine TEXT,
+                context_before TEXT DEFAULT '',
+                context_after TEXT DEFAULT '',
+                frequency INTEGER DEFAULT 1,
+                created_at TEXT,
+                updated_at TEXT,
+                UNIQUE(error_text, correct_text, engine)
+            )
+        ''')
+        cu.add_correction('ошбка', r'C:\new\1\test', 'tesseract', conn=conn,
+                          log_callback=lambda _m: None)
+        out, applied = cu.apply_corrections(
+            'Тут была ошбка в пути.', engine='tesseract', conn=conn,
+            log_callback=lambda _m: None,
+        )
+        conn.close()
+        self.assertEqual(applied, 1)
+        self.assertEqual(out, r'Тут была C:\new\1\test в пути.')
+
+    def test_smart_clean_markdown_preserves_numbers_and_fixes_company(self):
+        noop = lambda _m: None
+        self.assertEqual(
+            cu.smart_clean_markdown('Сумма: 10 000 руб. и 1 000 шт.', noop),
+            'Сумма: 10 000 руб. и 1 000 шт.',
+        )
+        cleaned = cu.smart_clean_markdown('Договор с 000 «Ромашка» на 5 000 руб.', noop)
+        self.assertIn('ООО «Ромашка»', cleaned)
+        self.assertIn('5 000 руб.', cleaned)
+
+    def test_convert_word_to_pdf_opens_readonly_and_never_saves_source(self):
+        fake_doc = MagicMock()
+        fake_word = MagicMock()
+        fake_word.Documents.Open.return_value = fake_doc
+        fake_client = MagicMock()
+        fake_client.Dispatch.return_value = fake_word
+        fake_client.DispatchEx.return_value = fake_word
+        fake_wc = types.SimpleNamespace(client=fake_client)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'contract.docx'
+            dst = Path(tmp) / 'contract.pdf'
+            src.write_bytes(b'PK')
+            with patch.object(cu, '_ensure_win32com', return_value=(fake_wc, object())):
+                for use_export in (False, True):
+                    fake_word.reset_mock()
+                    fake_doc.reset_mock()
+                    self.assertTrue(cu.convert_word_to_pdf(src, dst, use_export=use_export))
+                    self.assertEqual(fake_word.AutomationSecurity, cu.WORD_AUTOMATION_SECURITY)
+                    _, kwargs = fake_word.Documents.Open.call_args
+                    self.assertTrue(kwargs.get('ReadOnly'))
+                    self.assertFalse(kwargs.get('AddToRecentFiles'))
+                    self.assertFalse(kwargs.get('Visible'))
+                    fake_doc.Close.assert_called_once_with(False)
+
+    def test_scan_paths_skips_generated_scan_and_compressed_in_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            orig = root / 'file.pdf'
+            scan_out = root / 'file_скан_12KB.pdf'
+            scan_dup = root / 'file_скан_12KB_1.pdf'
+            comp_out = root / 'file_сжатый.pdf'
+            for p in (orig, scan_out, scan_dup, comp_out):
+                p.write_bytes(b'%PDF-1.4')
+
+            res = cu.scan_paths([str(root)], compress=False)
+            self.assertEqual(set(res['pdf']), {orig, comp_out})
+
+            res_comp = cu.scan_paths([str(root)], compress=True)
+            self.assertEqual(res_comp['pdf'], [orig])
+
+            # Explicit file path is always accepted
+            explicit = cu.scan_paths([str(scan_out)], compress=False)
+            self.assertEqual(explicit['pdf'], [scan_out])
+
+    def test_run_batch_tasks_respects_cancel_event(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'a.txt'
+            src.write_text('hello', encoding='utf-8')
+            cancel = threading.Event()
+            cancel.set()
+            stats = cu.run_batch_tasks(
+                [('file_md', False, src, 0.0, 0.0)],
+                use_cache=False,
+                threads=1,
+                log_callback=lambda _m: None,
+                cancel_event=cancel,
+            )
+            self.assertTrue(stats['cancelled'])
+            self.assertEqual(stats['success'], 0)
+            self.assertFalse(src.with_suffix('.md').exists())
+
+    def test_launcher_route_decisions(self):
+        self.assertEqual(launcher.decide_launch_mode([]), ('gui', []))
+        self.assertEqual(launcher.decide_launch_mode(['a.pdf', 'dir']), ('gui', ['a.pdf', 'dir']))
+        self.assertEqual(launcher.decide_launch_mode(['--version']), ('version', []))
+        self.assertEqual(launcher.decide_launch_mode(['--check']), ('check', []))
+        self.assertEqual(
+            launcher.decide_launch_mode(['--auto', '--mode', 'md', 'a.txt']),
+            ('cli', ['--auto', '--mode', 'md', 'a.txt']),
+        )
+        self.assertEqual(launcher.decide_launch_mode(['--help']), ('cli', ['--help']))
+        self.assertEqual(launcher.decide_launch_mode(['--cli', 'a.pdf']), ('cli', ['a.pdf']))
+        self.assertEqual(launcher.decide_launch_mode(['--gui', 'a.pdf']), ('gui', ['a.pdf']))
+        self.assertEqual(launcher.decide_launch_mode(['--gui-smoke']), ('gui_smoke', []))
+
+    def test_smart_ocr_fallback_does_not_repeat_uninstalled_engines(self):
+        calls = []
+
+        def fake_perform(_img, engine='tesseract', lang='rus+eng', log_callback=print):
+            calls.append(engine)
+            return 'x'  # low score
+
+        with patch.object(cu, 'perform_ocr', side_effect=fake_perform), \
+             patch.object(cu, '_engine_installed', side_effect=lambda e: e == 'tesseract'):
+            text, eng, _ = cu.smart_ocr_with_fallback(
+                object(), 'tesseract', log_callback=lambda _m: None
+            )
+        self.assertEqual(calls, ['tesseract'])
+        self.assertEqual(eng, 'tesseract')
+        self.assertEqual(text, 'x')
+
+
+if __name__ == '__main__':
+    unittest.main()

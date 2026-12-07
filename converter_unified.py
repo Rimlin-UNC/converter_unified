@@ -1,36 +1,65 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#   "pywin32; sys_platform == 'win32'",
+#   "PyMuPDF>=1.24",
+#   "Pillow",
+#   "numpy",
+#   "opencv-python-headless",
+#   "python-docx",
+#   "markitdown[docx,pdf]",
+#   "pytesseract",
+# ]
+# ///
 """
-converter_unified.py  —  v3.4.0
+converter_unified.py  —  v3.5.0
 
 Единый конвертер документов в PDF и Markdown.
 
+Новое в 3.5.0:
+  * Сжатие PDF без потери качества (--mode compress) с атомарной записью и откатом
+  * Умная постраничная конвертация смешанных PDF (точный текст + OCR только для сканов)
+  * Быстрый старт и ленивая загрузка зависимостей (--help, --version, --check работают всегда)
+  * Потокобезопасный вывод, атомарное резервирование имён и запись .md, ускорение пакета
+    (thread-local MarkItDown, прямой путь для .txt, кэш проверки Tesseract, SQLite WAL)
+  * Безопасный Word COM (ReadOnly=True, SaveChanges=False, AutomationSecurity=3)
+  * Поддержка --source-file, исправлены parse_rules (range/single), apply_corrections,
+    smart_ocr_with_fallback, smart_clean_markdown, автопоиск Tesseract и tessdata
+  * Поддержка отмены и прогресса для встроенного GUI (converter_gui.py)
+
 Новое в 3.4.0:
-  * Автообучение из исходников: если рядом с PDF лежит оригинал
-    (.docx/.doc/.rtf) с тем же именем — diff между оригиналом
-    и OCR автоматически извлекает все исправления в базу
-  * Аргументы --source-file PATH и --auto-source
-  * ИСПРАВЛЕНО: препроцессинг для Tesseract отключён по умолчанию
-    (Tesseract работает лучше на чистых сканах без обработки)
-  * Аргумент --preprocess-tesseract для возврата старого поведения
+  * Автообучение из исходников (.docx/.doc/.rtf) через diff с OCR
+  * Препроцессинг для Tesseract отключён по умолчанию (--preprocess-tesseract)
 
 Новое в 3.3.0:
-  * База исправлений OCR (.converter_corrections.db)
-  * Интерактивный режим обучения
-  * Команды --learn, --show-corrections, --clear-corrections
+  * База исправлений OCR (.converter_corrections.db), интерактивное обучение
 
 Новое в 3.2.0:
   * Умный препроцессинг, оценка OCR, автоматический fallback
 """
 
+import builtins
+import importlib.util
 import sys
 import io
 import warnings
 
-if hasattr(sys.stdout, 'reconfigure'):
-    sys.stdout.reconfigure(encoding='utf-8')
-else:
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
+if sys.stdout is not None:
+    if hasattr(sys.stdout, 'reconfigure'):
+        try:
+            sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+        except Exception:
+            pass
+    elif hasattr(sys.stdout, 'buffer'):
+        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8',
+                                      errors='replace')
+if sys.stderr is not None and hasattr(sys.stderr, 'reconfigure'):
+    try:
+        sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+    except Exception:
+        pass
 
 import os
 import random
@@ -51,61 +80,494 @@ from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
+# TextIOWrapper is not thread-safe; keep worker and progress lines intact.
+_print_lock = threading.Lock()
+_IMPORT_LOCK = threading.Lock()
+_THREAD_LOCAL = threading.local()
+_TESSERACT_READY = None
+_TESSERACT_CONFIGURED = False
+
+
+def print(*values, **kwargs):
+    with _print_lock:
+        builtins.print(*values, **kwargs)
+
+
+def _spec_exists(module_name):
+    try:
+        return importlib.util.find_spec(module_name) is not None
+    except Exception:
+        return False
+
+
+def _app_base_dir():
+    if getattr(sys, 'frozen', False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
 # sensitive-start
-import win32com.client
-import pythoncom
-import pymupdf as fitz
-from PIL import Image, ImageFilter, ImageDraw, ImageEnhance, ImageOps
-import numpy as np
-import cv2
+# Ленивые ссылки на тяжёлые и платформенные зависимости (загружаются по требованию)
+win32com = None
+pythoncom = None
+fitz = None
+Image = None
+ImageFilter = None
+ImageDraw = None
+ImageEnhance = None
+ImageOps = None
+np = None
+cv2 = None
 # sensitive-end
 
-# --- Опциональные зависимости ---
-with warnings.catch_warnings():
-    warnings.filterwarnings("ignore", message=".*ffmpeg.*")
-    warnings.filterwarnings("ignore", message=".*avconv.*")
+MarkItDown = None
+pymupdf4llm = None
+pytesseract = None
+easyocr = None
+RapidOCR = None
+LangRec = LangDet = OCRVersion = EngineType = ModelType = None
+
+# Быстрая проверка наличия опциональных модулей без тяжёлого импорта на старте
+HAS_MARKITDOWN = _spec_exists("markitdown")
+HAS_PYMUPDF4LLM = _spec_exists("pymupdf4llm")
+HAS_PYTESSERACT = _spec_exists("pytesseract")
+HAS_EASYOCR = _spec_exists("easyocr")
+HAS_RAPIDOCR = _spec_exists("rapidocr")
+HAS_RAPIDOCR_ENUMS = False
+
+
+class OcrEngineError(RuntimeError):
+    """Фатальная ошибка OCR-движка (нет бинарника, нет языковой модели и т.п.)."""
+
+
+def _ensure_fitz():
+    global fitz
+    if fitz is not None:
+        return fitz
+    with _IMPORT_LOCK:
+        if fitz is None:
+            try:
+                import pymupdf as _fitz
+                fitz = _fitz
+            except ImportError as exc:
+                raise RuntimeError(
+                    "Не установлен PyMuPDF (установите: pip install PyMuPDF>=1.24)"
+                ) from exc
+    return fitz
+
+
+def _ensure_pil():
+    global Image, ImageFilter, ImageDraw, ImageEnhance, ImageOps
+    if Image is not None:
+        return Image
+    with _IMPORT_LOCK:
+        if Image is None:
+            try:
+                from PIL import (Image as _Image, ImageFilter as _ImageFilter,
+                                 ImageDraw as _ImageDraw,
+                                 ImageEnhance as _ImageEnhance,
+                                 ImageOps as _ImageOps)
+                Image = _Image
+                ImageFilter = _ImageFilter
+                ImageDraw = _ImageDraw
+                ImageEnhance = _ImageEnhance
+                ImageOps = _ImageOps
+            except ImportError as exc:
+                raise RuntimeError(
+                    "Не установлен Pillow (установите: pip install Pillow)"
+                ) from exc
+    return Image
+
+
+def _ensure_numpy():
+    global np
+    if np is not None:
+        return np
+    with _IMPORT_LOCK:
+        if np is None:
+            try:
+                import numpy as _np
+                np = _np
+            except ImportError as exc:
+                raise RuntimeError(
+                    "Не установлен numpy (установите: pip install numpy)"
+                ) from exc
+    return np
+
+
+def _ensure_cv2():
+    global cv2
+    if cv2 is not None:
+        return cv2
+    with _IMPORT_LOCK:
+        if cv2 is None:
+            try:
+                import cv2 as _cv2
+                cv2 = _cv2
+            except ImportError as exc:
+                raise RuntimeError(
+                    "Не установлен OpenCV "
+                    "(установите: pip install opencv-python-headless)"
+                ) from exc
+    return cv2
+
+
+def _ensure_win32com():
+    global win32com, pythoncom
+    if sys.platform != "win32":
+        return None, None
+    if win32com is not None and pythoncom is not None:
+        return win32com, pythoncom
+    with _IMPORT_LOCK:
+        if win32com is None or pythoncom is None:
+            try:
+                import win32com.client as _wc  # noqa: F401
+                import win32com as _win32com
+                import pythoncom as _pythoncom
+                win32com = _win32com
+                pythoncom = _pythoncom
+            except ImportError:
+                return None, None
+    return win32com, pythoncom
+
+
+def _ensure_markitdown():
+    global MarkItDown, HAS_MARKITDOWN
+    if MarkItDown is not None:
+        return MarkItDown
+    with _IMPORT_LOCK:
+        if MarkItDown is None:
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", message=".*ffmpeg.*")
+                warnings.filterwarnings("ignore", message=".*avconv.*")
+                try:
+                    from markitdown import MarkItDown as _MarkItDown
+                    MarkItDown = _MarkItDown
+                    HAS_MARKITDOWN = True
+                except ImportError:
+                    HAS_MARKITDOWN = False
+                    return None
+    return MarkItDown
+
+
+def _get_markitdown_instance():
+    cls = _ensure_markitdown()
+    if cls is None:
+        return None
+    inst = getattr(_THREAD_LOCAL, "markitdown", None)
+    if inst is None:
+        inst = cls()
+        _THREAD_LOCAL.markitdown = inst
+    return inst
+
+
+def _ensure_pymupdf4llm():
+    global pymupdf4llm, HAS_PYMUPDF4LLM
+    if pymupdf4llm is not None:
+        return pymupdf4llm
+    with _IMPORT_LOCK:
+        if pymupdf4llm is None:
+            try:
+                import pymupdf4llm as _pymupdf4llm
+                pymupdf4llm = _pymupdf4llm
+                HAS_PYMUPDF4LLM = True
+            except ImportError:
+                HAS_PYMUPDF4LLM = False
+                return None
+    return pymupdf4llm
+
+
+def _configure_tesseract_paths():
+    """Настраивает путь к tesseract.exe и TESSDATA_PREFIX без перезаписи пользовательского."""
+    global _TESSERACT_CONFIGURED
+    if _TESSERACT_CONFIGURED:
+        return
+    base = _app_base_dir()
+    exe = shutil.which("tesseract")
+    if not exe and sys.platform == "win32":
+        candidates = [
+            base / "tesseract" / "tesseract.exe",
+            Path(os.environ.get("ProgramFiles", "C:/Program Files"))
+            / "Tesseract-OCR" / "tesseract.exe",
+            Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)"))
+            / "Tesseract-OCR" / "tesseract.exe",
+        ]
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            candidates.append(
+                Path(local_app) / "Programs" / "Tesseract-OCR" / "tesseract.exe"
+            )
+        for candidate in candidates:
+            if candidate.is_file():
+                exe = str(candidate)
+                break
+    if exe and pytesseract is not None:
+        pytesseract.pytesseract.tesseract_cmd = exe
+
+    if not os.environ.get("TESSDATA_PREFIX"):
+        tessdata_candidates = [base / "tessdata", base / "tesseract" / "tessdata"]
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            tessdata_candidates.insert(
+                0, Path(local_app) / "ConverterUnified" / "tessdata"
+            )
+        for data_dir in tessdata_candidates:
+            if data_dir.is_dir() and any(data_dir.glob("*.traineddata")):
+                os.environ.setdefault("TESSDATA_PREFIX", str(data_dir))
+                break
+    _TESSERACT_CONFIGURED = True
+
+
+def _ensure_pytesseract():
+    global pytesseract, HAS_PYTESSERACT
+    if pytesseract is not None:
+        _configure_tesseract_paths()
+        return pytesseract
+    with _IMPORT_LOCK:
+        if pytesseract is None:
+            try:
+                import pytesseract as _pytesseract
+                pytesseract = _pytesseract
+                HAS_PYTESSERACT = True
+            except ImportError:
+                HAS_PYTESSERACT = False
+                return None
+        _configure_tesseract_paths()
+    return pytesseract
+
+
+def _ensure_easyocr():
+    global easyocr, HAS_EASYOCR
+    if easyocr is not None:
+        return easyocr
+    with _IMPORT_LOCK:
+        if easyocr is None:
+            try:
+                import easyocr as _easyocr
+                easyocr = _easyocr
+                HAS_EASYOCR = True
+            except ImportError:
+                HAS_EASYOCR = False
+                return None
+    return easyocr
+
+
+def _ensure_rapidocr():
+    global RapidOCR, HAS_RAPIDOCR, HAS_RAPIDOCR_ENUMS
+    global LangRec, LangDet, OCRVersion, EngineType, ModelType
+    if RapidOCR is not None:
+        return RapidOCR
+    with _IMPORT_LOCK:
+        if RapidOCR is None:
+            try:
+                from rapidocr import RapidOCR as _RapidOCR
+                RapidOCR = _RapidOCR
+                HAS_RAPIDOCR = True
+                try:
+                    from rapidocr import (
+                        LangRec as _LangRec, LangDet as _LangDet,
+                        OCRVersion as _OCRVersion, EngineType as _EngineType,
+                        ModelType as _ModelType,
+                    )
+                    LangRec, LangDet = _LangRec, _LangDet
+                    OCRVersion, EngineType = _OCRVersion, _EngineType
+                    ModelType = _ModelType
+                    HAS_RAPIDOCR_ENUMS = True
+                except ImportError:
+                    HAS_RAPIDOCR_ENUMS = False
+            except ImportError:
+                HAS_RAPIDOCR = False
+                HAS_RAPIDOCR_ENUMS = False
+                return None
+    return RapidOCR
+
+
+def _engine_installed(engine_name):
+    if engine_name == 'tesseract':
+        return _ensure_pytesseract() is not None
+    if engine_name == 'rapidocr':
+        return _spec_exists('rapidocr') or RapidOCR is not None
+    if engine_name == 'easyocr':
+        return _spec_exists('easyocr') or easyocr is not None
+    return False
+
+
+def detect_tesseract_info():
+    """Возвращает (path_or_None, langs_list, tessdata_prefix_or_None)."""
+    pt = _ensure_pytesseract()
+    _configure_tesseract_paths()
+    cmd = getattr(pt.pytesseract, 'tesseract_cmd', 'tesseract') if pt else 'tesseract'
+    exe = cmd if Path(cmd).is_file() else shutil.which(cmd) or shutil.which("tesseract")
+    tessdata = os.environ.get("TESSDATA_PREFIX")
+    if not exe:
+        return None, [], tessdata
     try:
-        from markitdown import MarkItDown
-        HAS_MARKITDOWN = True
-    except ImportError:
-        HAS_MARKITDOWN = False
+        proc = subprocess.run(
+            [exe, "--list-langs"],
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        output = proc.stdout or proc.stderr or ""
+        langs = []
+        for line in output.splitlines():
+            s = line.strip()
+            if not s or s.lower().startswith("list of available") or ":" in s:
+                continue
+            langs.append(s)
+        return exe, langs, tessdata
+    except Exception:
+        return exe, [], tessdata
 
-try:
-    import pymupdf4llm
-    HAS_PYMUPDF4LLM = True
-except ImportError:
-    HAS_PYMUPDF4LLM = False
 
-try:
-    import pytesseract
-    HAS_PYTESSERACT = True
-except ImportError:
-    HAS_PYTESSERACT = False
+def check_environment():
+    """Проверяет зависимости по режимам без запуска тяжёлой обработки."""
+    frozen = getattr(sys, "frozen", False)
 
-try:
-    import easyocr
-    HAS_EASYOCR = True
-except ImportError:
-    HAS_EASYOCR = False
+    def _has(mod, loader=None):
+        if _spec_exists(mod):
+            return True
+        if frozen and loader is not None:
+            try:
+                return loader() is not None
+            except Exception:
+                return False
+        return False
 
-try:
-    from rapidocr import RapidOCR
-    HAS_RAPIDOCR = True
+    texe, tlangs, tessdata = detect_tesseract_info()
+    return {
+        "version": VERSION,
+        "python": sys.version.split()[0],
+        "platform": sys.platform,
+        "frozen": frozen,
+        "modules": {
+            "pymupdf": _has("pymupdf", _ensure_fitz),
+            "Pillow": _has("PIL", _ensure_pil),
+            "numpy": _has("numpy", _ensure_numpy),
+            "opencv": _has("cv2", _ensure_cv2),
+            "python-docx": _has("docx"),
+            "markitdown": _has("markitdown", _ensure_markitdown),
+            "pymupdf4llm": _has("pymupdf4llm", _ensure_pymupdf4llm),
+            "pytesseract": _has("pytesseract", _ensure_pytesseract),
+            "easyocr": _has("easyocr"),
+            "rapidocr": _has("rapidocr"),
+            "pywin32": (sys.platform == "win32" and _has("win32com")),
+        },
+        "tesseract_exe": texe,
+        "tesseract_langs": tlangs,
+        "tessdata_prefix": tessdata,
+    }
+
+
+def print_environment_report(info=None, log_callback=print):
+    if info is None:
+        info = check_environment()
+    mods = info["modules"]
+    log_callback(f"Converter Unified v{info['version']} "
+                 f"(Python {info['python']}, {info['platform']}"
+                 f"{', exe' if info['frozen'] else ''})")
+    log_callback("")
+    log_callback("Основные модули:")
+    for key, label in [
+        ("pymupdf", "PyMuPDF (PDF / сжатие / рендер)"),
+        ("Pillow", "Pillow (изображения)"),
+        ("numpy", "NumPy"),
+        ("opencv", "OpenCV (эффекты и препроцессинг)"),
+        ("markitdown", "MarkItDown (DOCX/HTML/PDF → MD)"),
+        ("pymupdf4llm", "PyMuPDF4LLM (PDF → MD fallback)"),
+        ("python-docx", "python-docx (автообучение из DOCX)"),
+    ]:
+        log_callback(f"  [{'OK' if mods[key] else '--'}] {label}")
+    log_callback("")
+    log_callback("Режим Word → PDF (Windows):")
+    if sys.platform == "win32":
+        log_callback(f"  [{'OK' if mods['pywin32'] else '--'}] pywin32 (COM, требуется настольный Microsoft Word)")
+    else:
+        log_callback("  [--] Доступен только на Windows с Microsoft Word")
+    log_callback("")
+    log_callback("OCR (для сканов):")
+    texe = info["tesseract_exe"]
+    tlangs = info["tesseract_langs"]
+    log_callback(f"  [{'OK' if mods['pytesseract'] else '--'}] pytesseract")
+    log_callback(f"  [{'OK' if texe else '--'}] Tesseract: {texe or 'не найден (запустите setup-ocr.ps1)'}")
+    if texe:
+        log_callback(f"       Языки: {', '.join(tlangs) if tlangs else 'не обнаружены'}")
+    if info["tessdata_prefix"]:
+        log_callback(f"       TESSDATA_PREFIX: {info['tessdata_prefix']}")
+    log_callback(f"  [{'OK' if mods['rapidocr'] else '--'}] rapidocr (опционально)")
+    log_callback(f"  [{'OK' if mods['easyocr'] else '--'}] easyocr (опционально)")
+    return mods["pymupdf"]
+
+
+def _resolve_db_path(filename):
+    """Хранит БД в cwd (совместимо с README/тестами), с fallback в профиль если cwd read-only."""
+    primary = Path(filename)
     try:
-        from rapidocr import (LangRec, LangDet, OCRVersion,
-                              EngineType, ModelType)
-        HAS_RAPIDOCR_ENUMS = True
-    except ImportError:
-        HAS_RAPIDOCR_ENUMS = False
-except ImportError:
-    HAS_RAPIDOCR = False
-    HAS_RAPIDOCR_ENUMS = False
+        parent = primary.resolve().parent
+        if parent.exists() and os.access(parent, os.W_OK):
+            if not primary.exists() or os.access(primary, os.W_OK):
+                return primary
+    except OSError:
+        pass
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or Path.home())
+        fallback_dir = base / "ConverterUnified"
+    else:
+        fallback_dir = Path.home() / ".config" / "ConverterUnified"
+    fallback_dir.mkdir(parents=True, exist_ok=True)
+    return fallback_dir / filename
+
+
+def _open_sqlite(db_path):
+    conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=15.0)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.DatabaseError:
+        pass
+    return conn
+
+
+def atomic_write_text(path, text, encoding='utf-8'):
+    """Атомарно записывает текстовый файл в том же каталоге, не оставляя битых хвостов."""
+    target = Path(path)
+    fd, tmp_name = tempfile.mkstemp(prefix=".cu_tmp_", suffix=".tmp",
+                                    dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, 'w', encoding=encoding) as handle:
+            handle.write(text)
+            handle.flush()
+        os.replace(str(tmp_path), str(target))
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def reserve_output_path(parent, stem, ext):
+    """Атомарно резервирует свободное имя файла (<stem><ext>, <stem>_1<ext>, ...)."""
+    parent = Path(parent)
+    for index in range(sys.maxsize):
+        suffix = f"_{index}" if index else ""
+        candidate = parent / f"{stem}{suffix}{ext}"
+        try:
+            candidate.touch(exist_ok=False)
+            return candidate
+        except FileExistsError:
+            continue
+    raise FileExistsError(parent / f"{stem}{ext}")
+
+
+def reserve_markdown_path(source):
+    source = Path(source)
+    return reserve_output_path(source.parent, source.stem, ".md")
 
 
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "3.4.0"
+VERSION = "3.5.0"
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
 CACHE_SCHEMA_VERSION = 2
@@ -149,8 +611,8 @@ _CORRECTIONS_LOCK = threading.Lock()
 # БАЗА ДАННЫХ ИСПРАВЛЕНИЙ
 # ============================================================
 def init_corrections_db():
-    db_path = Path(CORRECTIONS_DB_NAME)
-    conn = sqlite3.connect(str(db_path), check_same_thread=False)
+    db_path = _resolve_db_path(CORRECTIONS_DB_NAME)
+    conn = _open_sqlite(db_path)
     cursor = conn.cursor()
     cursor.execute("PRAGMA user_version")
     user_version = cursor.fetchone()[0]
@@ -268,7 +730,7 @@ def apply_corrections(text, engine=None, conn=None, log_callback=print):
                 re.UNICODE)
         else:
             pattern = re.compile(re.escape(error_text))
-        new_text, count = pattern.subn(correct_text, text)
+        new_text, count = pattern.subn(lambda _: correct_text, text)
         if count > 0:
             text = new_text
             applied += 1
@@ -372,16 +834,17 @@ def extract_text_from_source(source_path, log_callback=print):
 
     ext = source_path.suffix.lower()
 
-    if ext in ('.docx', '.doc', '.rtf', '.html', '.txt') and HAS_MARKITDOWN:
-        try:
-            md = MarkItDown()
-            result = md.convert(str(source_path))
-            text = result.text_content
-            log_callback(f"   [ИНФО] Извлечён текст из {source_path.name} "
-                         f"(markitdown, {len(text)} символов)")
-            return text
-        except Exception as e:
-            log_callback(f"   ⚠️  markitdown не смог: {e}")
+    if ext in ('.docx', '.doc', '.rtf', '.html', '.txt'):
+        md = _get_markitdown_instance()
+        if md is not None:
+            try:
+                result = md.convert(str(source_path))
+                text = result.text_content
+                log_callback(f"   [ИНФО] Извлечён текст из {source_path.name} "
+                             f"(markitdown, {len(text)} символов)")
+                return text
+            except Exception as e:
+                log_callback(f"   ⚠️  markitdown не смог: {e}")
 
     # Для .txt — прямое чтение
     if ext == '.txt':
@@ -416,25 +879,44 @@ def extract_text_from_source(source_path, log_callback=print):
         except Exception as e:
             log_callback(f"   ⚠️  python-docx не смог: {e}")
 
-    # Fallback: Word COM (если доступен)
-    if ext in ('.doc', '.docx', '.rtf'):
+    # Fallback: Word COM (если доступен на Windows)
+    wc, pcom = _ensure_win32com()
+    if pcom is not None and ext in ('.doc', '.docx', '.rtf'):
         try:
-            pythoncom.CoInitialize()
+            pcom.CoInitialize()
+            word = None
+            doc = None
             try:
-                word = win32com.client.Dispatch("Word.Application")
+                word = wc.client.DispatchEx(WORD_COM_APP_EX)
                 word.Visible = False
-                word.DisplayAlerts = False
-                doc = word.Documents.Open(str(source_path.resolve()),
-                                          ReadOnly=True)
+                word.DisplayAlerts = 0
+                try:
+                    word.AutomationSecurity = WORD_AUTOMATION_SECURITY
+                except Exception:
+                    pass
+                doc = word.Documents.Open(
+                    str(source_path.resolve()),
+                    ReadOnly=True,
+                    AddToRecentFiles=False,
+                    Visible=False,
+                )
                 text = doc.Content.Text
-                doc.Close(False)
-                word.Quit()
                 log_callback(f"   [ИНФО] Прочитан {source_path.name} "
                              f"(Word COM, {len(text)} символов)")
                 return text
             finally:
+                if doc is not None:
+                    try:
+                        doc.Close(False)
+                    except Exception:
+                        pass
+                if word is not None:
+                    try:
+                        word.Quit()
+                    except Exception:
+                        pass
                 try:
-                    pythoncom.CoUninitialize()
+                    pcom.CoUninitialize()
                 except Exception:
                     pass
         except Exception as e:
@@ -722,6 +1204,8 @@ def analyze_scan_quality(img, log_callback=print):
     Анализирует качество скана.
     ПОРОГИ ПОВЫШЕНЫ в v3.4.0, чтобы реже срабатывала предобработка.
     """
+    _ensure_numpy()
+    _ensure_cv2()
     img_np = np.array(img.convert('L'))
     h, w = img_np.shape
 
@@ -788,6 +1272,9 @@ def smart_preprocess(img, quality_info, engine='tesseract',
     if not quality_info['needs_preprocessing']:
         return img
 
+    _ensure_pil()
+    _ensure_numpy()
+    _ensure_cv2()
     img_np = np.array(img)
     if len(img_np.shape) == 2:
         img_np = cv2.cvtColor(img_np, cv2.COLOR_GRAY2BGR)
@@ -816,6 +1303,8 @@ def smart_preprocess(img, quality_info, engine='tesseract',
 
 def deskew_image(image, log_callback=print):
     try:
+        _ensure_numpy()
+        _ensure_cv2()
         if len(image.shape) == 3:
             gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         else:
@@ -848,6 +1337,8 @@ def deskew_image(image, log_callback=print):
 
 def remove_background(image, log_callback=print):
     try:
+        _ensure_numpy()
+        _ensure_cv2()
         if len(image.shape) == 3:
             gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         else:
@@ -923,22 +1414,25 @@ def get_params_hash(**kwargs):
 
 
 def resolve_actual_engine(requested_engine):
-    if requested_engine == 'rapidocr' and not HAS_RAPIDOCR:
-        return 'tesseract' if HAS_PYTESSERACT else None
-    if requested_engine == 'easyocr' and not HAS_EASYOCR:
-        return 'tesseract' if HAS_PYTESSERACT else None
-    if requested_engine == 'tesseract' and not HAS_PYTESSERACT:
-        if HAS_RAPIDOCR:
+    has_tess = _engine_installed('tesseract')
+    has_rapid = _engine_installed('rapidocr')
+    has_easy = _engine_installed('easyocr')
+    if requested_engine == 'rapidocr' and not has_rapid:
+        return 'tesseract' if has_tess else ('easyocr' if has_easy else None)
+    if requested_engine == 'easyocr' and not has_easy:
+        return 'tesseract' if has_tess else ('rapidocr' if has_rapid else None)
+    if requested_engine == 'tesseract' and not has_tess:
+        if has_rapid:
             return 'rapidocr'
-        if HAS_EASYOCR:
+        if has_easy:
             return 'easyocr'
         return None
     return requested_engine
 
 
 def init_cache_db():
-    db_path = Path(CACHE_DB_NAME)
-    conn = sqlite3.connect(str(db_path), check_same_thread=False)
+    db_path = _resolve_db_path(CACHE_DB_NAME)
+    conn = _open_sqlite(db_path)
     cursor = conn.cursor()
     cursor.execute("PRAGMA user_version")
     user_version = cursor.fetchone()[0]
@@ -964,14 +1458,16 @@ def init_cache_db():
 
 
 def clear_cache():
-    db_path = Path(CACHE_DB_NAME)
-    if db_path.exists():
-        try:
-            db_path.unlink()
-            return True
-        except Exception:
-            return False
-    return True
+    db_path = _resolve_db_path(CACHE_DB_NAME)
+    ok = True
+    for suffix in ('', '-wal', '-shm'):
+        target = Path(f"{db_path}{suffix}")
+        if target.exists():
+            try:
+                target.unlink()
+            except Exception:
+                ok = False
+    return ok
 
 
 def get_file_hash(file_path):
@@ -1016,14 +1512,15 @@ def save_to_cache(conn, file_hash, params_hash, file_path, file_size, mode,
 # ============================================================
 # ПОСТОБРАБОТКА MARKDOWN
 # ============================================================
+# Примечание: частные/доменные замены храните в .converter_corrections.db
+# (--learn / --auto-source / --source-file), а не в глобальных regex.
 OCR_CLEANUP_PATTERNS = [
-    (r'\b000\b', 'ООО'),
-    (r'\bOOO\b', 'ООО'),
+    (r'(?<!\d[\s\u00a0])\b000\b(?=\s+[«"\']?[А-ЯЁ])', 'ООО'),
+    (r'(?<!\d[\s\u00a0])\bOOO\b(?=\s+[«"\']?[А-ЯЁ])', 'ООО'),
     (r'\bОО0\b', 'ООО'),
     (r'\b0ОО\b', 'ООО'),
     (r'^(\s*)[eе]\s+', r'\1• '),
     (r'^(\s*)[»›>]\s+', r'\1• '),
-    (r'info@ymaster\.\s*ru', 'info@ymaster.ru'),
     (r'(\S)\s+@\s*(\S)', r'\1@\2'),
     (r'т[еe]л\.', 'тел.'),
     (r'ИНН\s+(\d)', r'ИНН \1'),
@@ -1043,20 +1540,18 @@ OCR_CLEANUP_PATTERNS = [
     (r'\s+([,.;:!?])', r'\1'),
     (r'([,.;:!?])([^\s\d])', r'\1 \2'),
     (r'\n{3,}', '\n\n'),
-    (r'\bПрн[оа]зерск', 'Приозерск'),
-    (r'\bПр[ио]озерск', 'Приозерск'),
 ]
 
 
 def smart_clean_markdown(text, log_callback=print):
     problems = 0
-    if re.search(r'\b000\b|\bOOO\b', text):
+    if re.search(r'(?<!\d[\s\u00a0])\b(?:000|OOO)\b(?=\s+[«"\']?[А-ЯЁ])|\b(?:ОО0|0ОО)\b', text):
         problems += 1
     if re.search(r'^[eе»›>]\s+', text, re.MULTILINE):
         problems += 1
-    if re.search(r'info@\w+\.\s+\w+', text):
+    if re.search(r'\S\s+@\s*\S', text):
         problems += 1
-    if re.search(r'т[еe]л\.', text):
+    if re.search(r'тeл\.', text):
         problems += 1
 
     if problems == 0:
@@ -1089,27 +1584,48 @@ def smart_clean_markdown(text, log_callback=print):
 # ============================================================
 # OCR-ДВИЖКИ
 # ============================================================
+def _ensure_tesseract_ready():
+    global _TESSERACT_READY
+    pt = _ensure_pytesseract()
+    if pt is None:
+        raise OcrEngineError("pytesseract не установлен.")
+    if _TESSERACT_READY is None:
+        with _IMPORT_LOCK:
+            if _TESSERACT_READY is None:
+                try:
+                    pt.get_tesseract_version()
+                    _TESSERACT_READY = True
+                except Exception as exc:
+                    _TESSERACT_READY = False
+                    raise OcrEngineError(
+                        "Tesseract OCR не найден. Установите его (setup-ocr.ps1)."
+                    ) from exc
+    if not _TESSERACT_READY:
+        raise OcrEngineError(
+            "Tesseract OCR не найден. Установите его (setup-ocr.ps1)."
+        )
+    return pt
+
+
 def ocr_with_tesseract(img, lang=OCR_LANG_DEFAULT, log_callback=print):
-    if not HAS_PYTESSERACT:
-        log_callback("   ❌ pytesseract не установлен.")
-        return ""
     try:
-        try:
-            pytesseract.get_tesseract_version()
-        except Exception:
-            log_callback("   ❌ Tesseract OCR не найден.")
-            return ""
-        return pytesseract.image_to_string(img, lang=lang)
+        pt = _ensure_tesseract_ready()
+        return pt.image_to_string(img, lang=lang)
+    except OcrEngineError as e:
+        log_callback(f"   ❌ {e}")
+        raise
     except Exception as e:
         log_callback(f"   ❌ Ошибка Tesseract: {e}")
-        return ""
+        raise OcrEngineError(f"Ошибка Tesseract ({lang}): {e}") from e
 
 
 def ocr_with_easyocr(img, lang=None, log_callback=print):
-    if not HAS_EASYOCR:
+    eo = _ensure_easyocr()
+    if eo is None:
         log_callback("   ❌ easyocr не установлен.")
         return ""
     try:
+        _ensure_numpy()
         if lang is None:
             langs = ['ru', 'en']
         else:
@@ -1123,9 +1639,9 @@ def ocr_with_easyocr(img, lang=None, log_callback=print):
             if not langs:
                 langs = ['ru', 'en']
         if not hasattr(ocr_with_easyocr, '_reader'):
-            log_callback(f"   [ИНФО] Загрузка EasyOCR...")
-            ocr_with_easyocr._reader = easyocr.Reader(langs, gpu=False,
-                                                      verbose=False)
+            log_callback("   [ИНФО] Загрузка EasyOCR...")
+            ocr_with_easyocr._reader = eo.Reader(langs, gpu=False,
+                                                 verbose=False)
             log_callback("   ✅ EasyOCR загружен")
         img_np = np.array(img)
         result = ocr_with_easyocr._reader.readtext(img_np, detail=0)
@@ -1136,6 +1652,8 @@ def ocr_with_easyocr(img, lang=None, log_callback=print):
 
 
 def _init_rapidocr(lang='ru', log_callback=print):
+    if _ensure_rapidocr() is None:
+        return None
     for logger_name in ('rapidocr', 'onnxruntime', 'RapidOCR'):
         try:
             logging.getLogger(logger_name).setLevel(logging.WARNING)
@@ -1191,10 +1709,11 @@ def _init_rapidocr(lang='ru', log_callback=print):
 
 
 def ocr_with_rapidocr(img, lang='ru', log_callback=print):
-    if not HAS_RAPIDOCR:
+    if _ensure_rapidocr() is None:
         log_callback("   ❌ rapidocr не установлен.")
         return ""
     try:
+        _ensure_numpy()
         rapid_lang = ('en' if lang in ('en', 'eng') else
                       'uk' if lang in ('uk', 'ukr') else 'ru')
         with _RAPID_LOCK:
@@ -1245,50 +1764,64 @@ def ocr_with_rapidocr(img, lang='ru', log_callback=print):
 def perform_ocr(img, engine='tesseract', lang=OCR_LANG_DEFAULT,
                 log_callback=print):
     if engine == 'rapidocr':
-        if not HAS_RAPIDOCR:
+        if not _engine_installed('rapidocr'):
             log_callback("   ❌ RapidOCR не установлен → Tesseract.")
             engine = 'tesseract'
         else:
             return ocr_with_rapidocr(img, lang=lang, log_callback=log_callback)
     if engine == 'easyocr':
-        if not HAS_EASYOCR:
+        if not _engine_installed('easyocr'):
             log_callback("   ❌ EasyOCR не установлен → Tesseract.")
             engine = 'tesseract'
         else:
             return ocr_with_easyocr(img, lang=lang, log_callback=log_callback)
     if engine == 'tesseract':
-        if not HAS_PYTESSERACT:
-            log_callback("   ❌ Tesseract не установлен.")
-            return ""
+        if not _engine_installed('tesseract'):
+            raise OcrEngineError("pytesseract не установлен.")
         return ocr_with_tesseract(img, lang=lang, log_callback=log_callback)
-    return ""
+    raise OcrEngineError(f"Неизвестный OCR-движок: {engine}")
 
 
 def smart_ocr_with_fallback(img, primary_engine, lang=OCR_LANG_DEFAULT,
                             quality_threshold=0.5, log_callback=print):
     log_callback(f"   [ИНФО] Попытка 1: {primary_engine}")
-    text = perform_ocr(img, engine=primary_engine, lang=lang,
-                       log_callback=log_callback)
-    score = score_ocr_result(text, log_callback)
+    primary_error = None
+    try:
+        text = perform_ocr(img, engine=primary_engine, lang=lang,
+                           log_callback=log_callback)
+        score = score_ocr_result(text, log_callback)
+    except OcrEngineError as exc:
+        primary_error = exc
+        text, score = "", 0.0
+
     if score >= quality_threshold:
         return text, primary_engine, score
 
-    log_callback(f"   ⚠️  score={score:.2f} < {quality_threshold}, "
-                 f"пробуем альтернативы...")
     alternatives = [e for e in ['tesseract', 'rapidocr', 'easyocr']
-                    if e != primary_engine and resolve_actual_engine(e)]
+                    if e != primary_engine and _engine_installed(e)]
+    if not alternatives:
+        if primary_error is not None:
+            raise primary_error
+        return text, primary_engine, score
+
+    log_callback(f"   ⚠️  score={score:.2f} < {quality_threshold}, "
+                 f"пробуем альтернативы: {', '.join(alternatives)}...")
     best_text, best_engine, best_score = text, primary_engine, score
+    succeeded = primary_error is None
     for i, alt_engine in enumerate(alternatives, start=2):
         log_callback(f"   [ИНФО] Попытка {i}: {alt_engine}")
         try:
             alt_text = perform_ocr(img, engine=alt_engine, lang=lang,
                                    log_callback=log_callback)
             alt_score = score_ocr_result(alt_text, log_callback)
+            succeeded = True
             if alt_score > best_score:
                 best_text, best_engine, best_score = alt_text, alt_engine, alt_score
                 log_callback(f"   ✅ {alt_engine} лучше ({alt_score:.2f})")
         except Exception as e:
             log_callback(f"   ⚠️  {alt_engine}: {e}")
+    if not succeeded and primary_error is not None:
+        raise primary_error
     log_callback(f"   📊 Итог: {best_engine} ({best_score:.2f})")
     return best_text, best_engine, best_score
 
@@ -1484,7 +2017,7 @@ def make_temp_dir(base_dir, prefix):
 # ============================================================
 # SCAN
 # ============================================================
-def scan_paths(paths):
+def scan_paths(paths, compress=False):
     result = {'word': [], 'pdf': [], 'html': [], 'text': [],
               'data': [], 'epub': []}
     seen = set()
@@ -1504,7 +2037,11 @@ def scan_paths(paths):
         else:
             continue
         for f in files:
+            if compress and p.is_dir() and f.stem.lower().endswith('_сжатый'):
+                continue
             rp = f.resolve()
+            if p.is_dir() and re.search(r'_скан_\d+KB(?:_\d+)?\.pdf$', f.name, re.I):
+                continue  # Не сканировать результат PDF → PDF повторно при обходе папки.
             if rp in seen:
                 continue
             seen.add(rp)
@@ -1562,15 +2099,37 @@ def print_scan_report(scan_result):
 # ============================================================
 # MARKDOWN
 # ============================================================
+def _read_plain_text_fast(input_file):
+    raw = Path(input_file).read_bytes()
+    if b'\x00' in raw:
+        return None
+    for enc in ('utf-8-sig', 'utf-8', 'cp1251'):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return None
+
+
 def convert_to_markdown_markitdown(input_file, output_md, log_callback=print):
-    if not HAS_MARKITDOWN:
+    input_path = Path(input_file)
+    if input_path.suffix.lower() in TEXT_EXTS:
+        try:
+            text = _read_plain_text_fast(input_path)
+            if text is not None:
+                atomic_write_text(output_md, text, encoding='utf-8')
+                log_callback(f"   ✅ Markdown сохранён: {Path(output_md).name}")
+                return True
+        except Exception:
+            pass
+    md = _get_markitdown_instance()
+    if md is None:
         log_callback("   ❌ markitdown не установлен.")
         return False
     try:
-        log_callback(f"   [ИНФО] MarkItDown: {Path(input_file).name}")
-        md = MarkItDown()
-        result = md.convert(str(input_file))
-        Path(output_md).write_text(result.text_content, encoding='utf-8')
+        log_callback(f"   [ИНФО] MarkItDown: {input_path.name}")
+        result = md.convert(str(input_path))
+        atomic_write_text(output_md, result.text_content, encoding='utf-8')
         log_callback(f"   ✅ Markdown сохранён: {Path(output_md).name}")
         return True
     except Exception as e:
@@ -1580,24 +2139,24 @@ def convert_to_markdown_markitdown(input_file, output_md, log_callback=print):
 
 def detect_pdf_type(pdf_path, sample_pages=3, min_chars=50):
     try:
-        doc = fitz.open(str(pdf_path))
-        total_chars = 0
-        for i in range(min(sample_pages, len(doc))):
-            total_chars += len(doc.load_page(i).get_text().strip())
-        doc.close()
-        return 'text' if total_chars >= min_chars * sample_pages else 'scanned'
+        fz = _ensure_fitz()
+        with fz.open(str(pdf_path)) as doc:
+            count = min(sample_pages, len(doc))
+            total_chars = sum(len(doc[i].get_text().strip()) for i in range(count))
+        return 'text' if count and total_chars >= min_chars * count else 'scanned'
     except Exception:
         return 'scanned'
 
 
 def pdf_to_markdown_pymupdf(input_pdf, output_md, log_callback=print):
-    if not HAS_PYMUPDF4LLM:
+    p4l = _ensure_pymupdf4llm()
+    if p4l is None:
         log_callback("   ❌ pymupdf4llm не установлен.")
         return False
     try:
         log_callback("   [ИНФО] pymupdf4llm...")
-        md_text = pymupdf4llm.to_markdown(str(input_pdf))
-        Path(output_md).write_text(md_text, encoding='utf-8')
+        md_text = p4l.to_markdown(str(input_pdf))
+        atomic_write_text(output_md, md_text, encoding='utf-8')
         log_callback(f"   ✅ Markdown сохранён: {Path(output_md).name}")
         return True
     except Exception as e:
@@ -1610,61 +2169,86 @@ def pdf_to_markdown_ocr(input_pdf, output_md, dpi=300,
                         ocr_engine='tesseract', smart_ocr=False,
                         corrections_conn=None,
                         preprocess_tesseract=False,
-                        log_callback=print):
+                        log_callback=print, native_pages=None,
+                        cancel_event=None):
     input_pdf = Path(input_pdf)
-    if ocr_engine == 'rapidocr' and not HAS_RAPIDOCR:
+    if ocr_engine == 'rapidocr' and not _engine_installed('rapidocr'):
         log_callback("   ❌ RapidOCR → Tesseract.")
         ocr_engine = 'tesseract'
-    if ocr_engine == 'easyocr' and not HAS_EASYOCR:
+    if ocr_engine == 'easyocr' and not _engine_installed('easyocr'):
         log_callback("   ❌ EasyOCR → Tesseract.")
         ocr_engine = 'tesseract'
-    if ocr_engine == 'tesseract' and not HAS_PYTESSERACT:
-        log_callback("   ❌ Tesseract не установлен.")
+    if ocr_engine == 'tesseract' and not _engine_installed('tesseract'):
+        log_callback("   ❌ pytesseract не установлен.")
         return False
     try:
+        fz = _ensure_fitz()
+        pil_img = _ensure_pil()
         log_callback(f"   [ИНФО] OCR через {ocr_engine.upper()} "
                      f"(языки: {lang})...")
-        doc = fitz.open(str(input_pdf))
-        md_parts = []
-        for page_num in range(len(doc)):
-            page = doc.load_page(page_num)
-            zoom = dpi / 72.0
-            mat = fitz.Matrix(zoom, zoom)
-            pix = page.get_pixmap(matrix=mat, alpha=False)
-            img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+        with fz.open(str(input_pdf)) as doc:
+            if doc.needs_pass:
+                log_callback("   ❌ PDF защищён паролем.")
+                return False
+            md_parts = []
+            recognized = False
+            for page_num in range(len(doc)):
+                if cancel_event is not None and cancel_event.is_set():
+                    log_callback("   ⏹️  Операция отменена пользователем.")
+                    return False
+                if native_pages is not None and native_pages[page_num] is not None:
+                    recognized = True
+                    md_parts.append(
+                        f"## Страница {page_num + 1}\n\n{native_pages[page_num]}\n"
+                    )
+                    continue
+                page = doc.load_page(page_num)
+                zoom = dpi / 72.0
+                mat = fz.Matrix(zoom, zoom)
+                pix = page.get_pixmap(matrix=mat, alpha=False)
+                img = pil_img.frombytes("RGB", [pix.width, pix.height], pix.samples)
 
-            # ВАЖНОЕ ИЗМЕНЕНИЕ: для Tesseract пропускаем препроцессинг
-            # по умолчанию (он работает лучше на чистых сканах)
-            should_preprocess = preprocess
-            if ocr_engine == 'tesseract' and not preprocess_tesseract:
-                should_preprocess = False
+                # Для Tesseract пропускаем препроцессинг по умолчанию
+                # (он работает лучше на чистых сканах).
+                should_preprocess = preprocess
+                if ocr_engine == 'tesseract' and not preprocess_tesseract:
+                    should_preprocess = False
 
-            if should_preprocess:
-                quality = analyze_scan_quality(img, log_callback)
-                img = smart_preprocess(img, quality, engine=ocr_engine,
+                if should_preprocess:
+                    quality = analyze_scan_quality(img, log_callback)
+                    img = smart_preprocess(img, quality, engine=ocr_engine,
+                                           log_callback=log_callback)
+
+                if smart_ocr:
+                    text, engine_used, _ = smart_ocr_with_fallback(
+                        img, ocr_engine, lang=lang, log_callback=log_callback
+                    )
+                else:
+                    text = perform_ocr(img, engine=ocr_engine, lang=lang,
                                        log_callback=log_callback)
+                    engine_used = ocr_engine
 
-            if smart_ocr:
-                text, engine_used, _ = smart_ocr_with_fallback(
-                    img, ocr_engine, lang=lang, log_callback=log_callback
-                )
-            else:
-                text = perform_ocr(img, engine=ocr_engine, lang=lang,
-                                   log_callback=log_callback)
-                engine_used = ocr_engine
+                if corrections_conn is not None:
+                    text, _ = apply_corrections(text, engine=engine_used,
+                                                conn=corrections_conn,
+                                                log_callback=log_callback)
 
-            if corrections_conn is not None:
-                text, _ = apply_corrections(text, engine=engine_used,
-                                            conn=corrections_conn,
-                                            log_callback=log_callback)
-
-            md_parts.append(f"## Страница {page_num + 1}\n\n{text.strip()}\n")
-            if (page_num + 1) % 5 == 0:
-                log_callback(f"   [ИНФО] Страниц: {page_num + 1}/{len(doc)}")
-        doc.close()
-        Path(output_md).write_text("\n".join(md_parts), encoding='utf-8')
+                if native_pages is not None and not text.strip() and page.get_image_info():
+                    log_callback(f"   ❌ Страница {page_num + 1}: "
+                                 f"OCR не извлёк текст из изображения.")
+                    return False
+                recognized |= bool(text.strip())
+                md_parts.append(f"## Страница {page_num + 1}\n\n{text.strip()}\n")
+                if (page_num + 1) % 5 == 0:
+                    log_callback(f"   [ИНФО] Страниц: {page_num + 1}/{len(doc)}")
+        if not recognized:
+            log_callback("   ❌ OCR не распознал текст. Проверьте скан, движок и языки.")
+            return False
+        atomic_write_text(output_md, "\n".join(md_parts), encoding='utf-8')
         log_callback(f"   ✅ Markdown (OCR) сохранён: {Path(output_md).name}")
         return True
+    except OcrEngineError:
+        return False
     except Exception as e:
         log_callback(f"   ❌ Ошибка OCR: {e}")
         return False
@@ -1675,7 +2259,7 @@ def process_pdf_to_md(input_pdf, output_md, force_ocr=False,
                       preprocess=True, ocr_engine='tesseract',
                       smart_ocr=False, corrections_conn=None,
                       preprocess_tesseract=False,
-                      log_callback=print):
+                      log_callback=print, cancel_event=None):
     input_pdf = Path(input_pdf)
     if not is_valid_pdf_file(input_pdf):
         log_callback(f"[ОШИБКА] Некорректный PDF: {input_pdf}")
@@ -1686,18 +2270,47 @@ def process_pdf_to_md(input_pdf, output_md, force_ocr=False,
             preprocess=preprocess, ocr_engine=ocr_engine,
             smart_ocr=smart_ocr, corrections_conn=corrections_conn,
             preprocess_tesseract=preprocess_tesseract,
-            log_callback=log_callback)
-    pdf_type = detect_pdf_type(input_pdf)
-    if pdf_type == 'text':
+            log_callback=log_callback, cancel_event=cancel_event)
+    try:
+        fz = _ensure_fitz()
+        with fz.open(input_pdf) as doc:
+            if doc.needs_pass:
+                log_callback(f"   ❌ PDF защищён паролем: {input_pdf.name}")
+                return False
+            native_pages = []
+            for page in doc:
+                text = page.get_text(sort=True).strip()
+                # Короткая подпись поверх скана — не полноценный текстовый слой.
+                useful = any(c.isalnum() for c in text) and '\ufffd' not in text
+                if useful and (len(text) >= 50 or not page.get_image_info()):
+                    native_pages.append(text)
+                else:
+                    native_pages.append(None)
+    except Exception as exc:
+        log_callback(f"   ❌ Не удалось прочитать PDF: {exc}")
+        return False
+
+    direct = sum(text is not None for text in native_pages)
+    if direct and direct < len(native_pages):
+        log_callback(f"   [ИНФО] Смешанный PDF: текст — {direct} стр., "
+                     f"OCR — {len(native_pages) - direct} стр.")
+        return pdf_to_markdown_ocr(
+            input_pdf, output_md, dpi=dpi, lang=lang, preprocess=preprocess,
+            ocr_engine=ocr_engine, smart_ocr=smart_ocr,
+            corrections_conn=corrections_conn,
+            preprocess_tesseract=preprocess_tesseract,
+            log_callback=log_callback, native_pages=native_pages,
+            cancel_event=cancel_event)
+    if direct:
         log_callback("   [ИНФО] PDF текстовый")
-        if HAS_MARKITDOWN:
+        if _ensure_markitdown() is not None:
             if convert_to_markdown_markitdown(input_pdf, output_md,
                                               log_callback):
                 return True
-        if HAS_PYMUPDF4LLM:
+        if _ensure_pymupdf4llm() is not None:
             if pdf_to_markdown_pymupdf(input_pdf, output_md, log_callback):
                 return True
-        log_callback("   [ИНФО] Прямое извлечение не удалось → OCR")
+        log_callback("   [ИНФО] Прямое извлечение конвертером не удалось → OCR")
     else:
         log_callback("   [ИНФО] PDF сканированный → OCR")
     return pdf_to_markdown_ocr(
@@ -1705,7 +2318,7 @@ def process_pdf_to_md(input_pdf, output_md, force_ocr=False,
         preprocess=preprocess, ocr_engine=ocr_engine,
         smart_ocr=smart_ocr, corrections_conn=corrections_conn,
         preprocess_tesseract=preprocess_tesseract,
-        log_callback=log_callback)
+        log_callback=log_callback, cancel_event=cancel_event)
 
 
 def process_file_to_md(input_file, output_md, force_ocr=False,
@@ -1713,7 +2326,7 @@ def process_file_to_md(input_file, output_md, force_ocr=False,
                        preprocess=True, ocr_engine='tesseract',
                        smart_ocr=False, corrections_conn=None,
                        preprocess_tesseract=False,
-                       log_callback=print):
+                       log_callback=print, cancel_event=None):
     input_file = Path(input_file)
     if input_file.suffix.lower() == '.pdf':
         return process_pdf_to_md(
@@ -1722,8 +2335,8 @@ def process_file_to_md(input_file, output_md, force_ocr=False,
             ocr_engine=ocr_engine, smart_ocr=smart_ocr,
             corrections_conn=corrections_conn,
             preprocess_tesseract=preprocess_tesseract,
-            log_callback=log_callback)
-    if HAS_MARKITDOWN:
+            log_callback=log_callback, cancel_event=cancel_event)
+    if input_file.suffix.lower() in TEXT_EXTS or _ensure_markitdown() is not None:
         ok = convert_to_markdown_markitdown(input_file, output_md,
                                             log_callback)
         if ok and corrections_conn is not None:
@@ -1732,7 +2345,7 @@ def process_file_to_md(input_file, output_md, force_ocr=False,
                 text, _ = apply_corrections(text, engine='markitdown',
                                             conn=corrections_conn,
                                             log_callback=log_callback)
-                Path(output_md).write_text(text, encoding='utf-8')
+                atomic_write_text(output_md, text, encoding='utf-8')
             except Exception:
                 pass
         return ok
@@ -1744,6 +2357,11 @@ def process_file_to_md(input_file, output_md, force_ocr=False,
 # Word → PDF
 # ============================================================
 def convert_word_to_pdf(input_file, output_pdf, retries=3, use_export=False):
+    wc, _ = _ensure_win32com()
+    if wc is None:
+        raise RuntimeError(
+            "Экспорт Word → PDF требует Windows, pywin32 и настольный Microsoft Word."
+        )
     input_file = Path(input_file).resolve()
     output_pdf = Path(output_pdf).resolve()
     for attempt in range(retries):
@@ -1752,22 +2370,22 @@ def convert_word_to_pdf(input_file, output_pdf, retries=3, use_export=False):
         try:
             # sensitive-start
             if use_export:
-                word = win32com.client.DispatchEx(WORD_COM_APP_EX)
+                word = wc.client.DispatchEx(WORD_COM_APP_EX)
             else:
-                word = win32com.client.Dispatch(WORD_COM_APP)
+                word = wc.client.Dispatch(WORD_COM_APP)
             word.Visible = False
-            word.DisplayAlerts = 0 if use_export else False
+            word.DisplayAlerts = 0
             try:
                 word.AutomationSecurity = WORD_AUTOMATION_SECURITY
             except Exception:
                 pass
             # sensitive-end
-            if use_export:
-                doc = word.Documents.Open(str(input_file), ReadOnly=True,
-                                          AddToRecentFiles=False,
-                                          Visible=False)
-            else:
-                doc = word.Documents.Open(str(input_file))
+            doc = word.Documents.Open(
+                str(input_file),
+                ReadOnly=True,
+                AddToRecentFiles=False,
+                Visible=False,
+            )
             if use_export:
                 try:
                     # sensitive-start
@@ -1788,7 +2406,7 @@ def convert_word_to_pdf(input_file, output_pdf, retries=3, use_export=False):
                 # sensitive-start
                 doc.SaveAs(str(output_pdf), FileFormat=WORD_PDF_FORMAT)
                 # sensitive-end
-            doc.Close(False if use_export else True)
+            doc.Close(False)
             doc = None
             word.Quit()
             word = None
@@ -1821,7 +2439,10 @@ def apply_scanner_artifacts(image_path, output_path, intensity, quality=50):
     if intensity <= 0:
         shutil.copy2(image_path, output_path)
         return
-    img = Image.open(image_path).convert("L")
+    _ensure_pil()
+    _ensure_numpy()
+    with Image.open(image_path) as raw_img:
+        img = raw_img.convert("L")
     img_np = np.array(img, dtype=np.uint8)
     h, w = img_np.shape
     if intensity > 0.1:
@@ -1872,6 +2493,8 @@ def apply_scanner_artifacts(image_path, output_path, intensity, quality=50):
 
 
 def render_pdf_to_images(pdf_doc, dpi, work_dir, quality=50, grayscale=True):
+    _ensure_fitz()
+    _ensure_pil()
     image_paths = []
     zoom = dpi / 72
     # sensitive-start
@@ -1914,8 +2537,9 @@ def apply_effects_and_rotate(image_paths, rotation, artifact_intensity,
         else:
             src_path = img_path
         if rotation != 0:
-            img = Image.open(src_path)
-            rotated = img.rotate(rotation, expand=True, fillcolor='white')
+            _ensure_pil()
+            with Image.open(src_path) as img:
+                rotated = img.rotate(rotation, expand=True, fillcolor='white')
             rotated_path = work_dir / f"rotated_{img_path.stem}.jpg"
             rotated.save(rotated_path, 'JPEG', quality=quality, optimize=True)
             processed.append(rotated_path)
@@ -1926,32 +2550,33 @@ def apply_effects_and_rotate(image_paths, rotation, artifact_intensity,
 
 def assemble_final_pdf(processed_images, output_path, dpi, quality=50,
                        work_dir=None):
-    if work_dir is None:
-        work_dir = Path(tempfile.mkdtemp(prefix="pdf_assembly_"))
-    else:
-        work_dir = Path(work_dir)
+    _ensure_fitz()
+    _ensure_pil()
     # sensitive-start
     doc = fitz.open()
     # sensitive-end
-    for img_path in processed_images:
-        img = Image.open(img_path)
-        if img.mode != 'RGB':
-            img = img.convert('RGB')
-        jpeg_path = work_dir / f"{img_path.stem}.jpg"
-        img.save(jpeg_path, 'JPEG', quality=quality, optimize=True)
-        w_px, h_px = img.size
-        w_pt = w_px * 72 / dpi
-        h_pt = h_px * 72 / dpi
-        page = doc.new_page(width=w_pt, height=h_pt)
-        page.insert_image(page.rect, filename=str(jpeg_path))
-    # sensitive-start
-    doc.save(str(output_path), garbage=4, deflate=True, clean=True)
-    doc.close()
-    # sensitive-end
+    try:
+        for img_path in processed_images:
+            with Image.open(img_path) as src_img:
+                img = src_img.convert('RGB') if src_img.mode != 'RGB' else src_img.copy()
+            buf = BytesIO()
+            img.save(buf, format='JPEG', quality=quality, optimize=True)
+            w_px, h_px = img.size
+            w_pt = w_px * 72 / dpi
+            h_pt = h_px * 72 / dpi
+            page = doc.new_page(width=w_pt, height=h_pt)
+            page.insert_image(page.rect, stream=buf.getvalue())
+        # sensitive-start
+        doc.save(str(output_path), garbage=4, deflate=True, clean=True)
+    finally:
+        doc.close()
+        # sensitive-end
 
 
 def flatten_pdf(input_pdf, output_pdf, dpi=200, quality=75,
                 grayscale=False, log=print):
+    _ensure_fitz()
+    _ensure_pil()
     input_pdf = Path(input_pdf)
     output_pdf = Path(output_pdf)
     # sensitive-start
@@ -1989,6 +2614,8 @@ def flatten_pdf(input_pdf, output_pdf, dpi=200, quality=75,
 
 
 def replace_images_with_transparent(input_pdf, output_pdf, log=print):
+    _ensure_fitz()
+    _ensure_pil()
     input_pdf = Path(input_pdf)
     output_pdf = Path(output_pdf)
     # sensitive-start
@@ -2050,7 +2677,8 @@ def parse_rules(rules_str):
         part = part.strip()
         if not part or ':' not in part:
             continue
-        cond, params = part.split(':', 1)
+        # rsplit(':', 1) сохраняет range:1-5:rot=2 и single:3:rot=1
+        cond, params = part.rsplit(':', 1)
         cond = cond.strip().lower()
         rot, art = 0.0, 0.0
         for pair in params.split(','):
@@ -2059,17 +2687,23 @@ def parse_rules(rules_str):
                 continue
             key, val = pair.split('=', 1)
             key = key.strip().lower()
-            val = val.strip()
-            if key in ('rot', 'rotation'):
-                rot = float(val.replace(',', '.'))
-            elif key in ('art', 'artifact'):
-                art = float(val)
-        rules.append((cond, rot, art))
-    return rules
+            val = val.strip().replace(',', '.')
+            try:
+                if key in ('rot', 'rotation'):
+                    rot = float(val)
+                elif key in ('art', 'artifact'):
+                    art = max(0.0, min(1.0, float(val)))
+            except ValueError:
+                continue
+        if cond:
+            rules.append((cond, rot, art))
+    return rules or [('all', 0.0, 0.0)]
 
 
 def get_params_for_file(file_path, file_index, rules, total_files):
-    match = re.search(r'№(\d+)', file_path.name)
+    if not rules:
+        return 0.0, 0.0
+    match = re.search(r'№(\d+)', Path(file_path).name)
     num = int(match.group(1)) if match else file_index + 1
     for cond, rot, art in rules:
         if cond == 'all':
@@ -2079,14 +2713,20 @@ def get_params_for_file(file_path, file_index, rules, total_files):
         elif cond == 'odd' and num % 2 != 0:
             return rot, art
         elif cond.startswith('range:'):
-            rng = cond.split(':')[1]
+            rng = cond.split(':', 1)[1]
             if '-' in rng:
-                start, end = rng.split('-')
-                if int(start.strip()) <= num <= int(end.strip()):
-                    return rot, art
+                try:
+                    start, end = rng.split('-', 1)
+                    if int(start.strip()) <= num <= int(end.strip()):
+                        return rot, art
+                except ValueError:
+                    continue
         elif cond.startswith('single:'):
-            if num == int(cond.split(':')[1]):
-                return rot, art
+            try:
+                if num == int(cond.split(':', 1)[1].strip()):
+                    return rot, art
+            except ValueError:
+                continue
     return rules[0][1], rules[0][2]
 
 
@@ -2113,49 +2753,53 @@ def process_word_file(input_file, word_mode, dpi, rotation,
     base_name = input_file.stem
     input_dir = input_file.parent
     if word_mode == 'normal':
+        work_dir = make_temp_dir(input_dir, TEMP_PREFIX_SAFE)
+        output_file = None
         try:
-            output_file = input_dir / f"{base_name}.pdf"
-            counter = 1
-            while output_file.exists():
-                output_file = input_dir / f"{base_name}_{counter}.pdf"
-                counter += 1
-            convert_word_to_pdf(input_file, output_file, use_export=False)
+            temp_pdf = work_dir / "normal.pdf"
+            convert_word_to_pdf(input_file, temp_pdf, use_export=False)
+            output_file = reserve_output_path(input_dir, base_name, ".pdf")
+            os.replace(str(temp_pdf), str(output_file))
             log_callback(f"  ✅ Успешно: {output_file.name}")
-            return True
+            return output_file
         except Exception as e:
+            if output_file is not None:
+                output_file.unlink(missing_ok=True)
             log_callback(f"  ❌ Ошибка: {e}")
             return False
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
     if word_mode == 'scan':
         work_dir = make_temp_dir(input_dir, TEMP_PREFIX_SCAN)
+        output_file = None
         try:
+            _ensure_fitz()
             temp_pdf = work_dir / "source.pdf"
             convert_word_to_pdf(input_file, temp_pdf, use_export=False)
             # sensitive-start
-            doc = fitz.open(temp_pdf)
+            with fitz.open(temp_pdf) as doc:
+                image_paths = render_pdf_to_images(doc, dpi, work_dir, quality,
+                                                   grayscale=True)
             # sensitive-end
-            image_paths = render_pdf_to_images(doc, dpi, work_dir, quality,
-                                                grayscale=True)
-            doc.close()
             processed = apply_effects_and_rotate(image_paths, rotation,
-                                                  artifact_intensity,
-                                                  work_dir, quality)
+                                                 artifact_intensity,
+                                                 work_dir, quality)
             final_pdf = work_dir / "final.pdf"
             assemble_final_pdf(processed, final_pdf, dpi, quality,
                                work_dir=work_dir)
-            output_file = input_dir / f"{base_name}_скан.pdf"
-            counter = 1
-            while output_file.exists():
-                output_file = input_dir / f"{base_name}_скан_{counter}.pdf"
-                counter += 1
-            final_pdf.rename(output_file)
+            output_file = reserve_output_path(input_dir, f"{base_name}_скан", ".pdf")
+            os.replace(str(final_pdf), str(output_file))
             log_callback(f"  ✅ Успешно: {output_file.name}")
-            return True
+            return output_file
         except Exception as e:
+            if output_file is not None:
+                output_file.unlink(missing_ok=True)
             log_callback(f"  ❌ Ошибка: {e}")
             return False
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
     work_dir = make_temp_dir(input_dir, TEMP_PREFIX_SAFE)
+    output_file = None
     try:
         native_pdf = work_dir / "native.pdf"
         final_pdf = work_dir / "final.pdf"
@@ -2175,15 +2819,13 @@ def process_word_file(input_file, word_mode, dpi, rotation,
         else:
             log_callback(f"  ❌ Неизвестный режим: {word_mode}")
             return False
-        output_file = input_dir / f"{base_name}{suffix}.pdf"
-        counter = 1
-        while output_file.exists():
-            output_file = input_dir / f"{base_name}{suffix}_{counter}.pdf"
-            counter += 1
-        shutil.move(str(final_pdf), str(output_file))
+        output_file = reserve_output_path(input_dir, f"{base_name}{suffix}", ".pdf")
+        os.replace(str(final_pdf), str(output_file))
         log_callback(f"  ✅ Успешно: {output_file.name}")
-        return True
+        return output_file
     except Exception as e:
+        if output_file is not None:
+            output_file.unlink(missing_ok=True)
         log_callback(f"  ❌ Ошибка: {e}")
         return False
     finally:
@@ -2199,32 +2841,36 @@ def process_pdf_file(input_pdf, dpi, rotation, artifact_intensity, quality,
     base_name = input_pdf.stem
     input_dir = input_pdf.parent
     work_dir = make_temp_dir(input_dir, TEMP_PREFIX_SCAN)
+    output_file = None
     try:
+        _ensure_fitz()
         # sensitive-start
-        doc = fitz.open(input_pdf)
+        with fitz.open(input_pdf) as doc:
+            if doc.needs_pass:
+                log_callback(f"  ❌ PDF защищён паролем: {input_pdf.name}")
+                return False
+            image_paths = render_pdf_to_images(doc, dpi, work_dir, quality,
+                                               grayscale=True)
         # sensitive-end
-        image_paths = render_pdf_to_images(doc, dpi, work_dir, quality,
-                                            grayscale=True)
-        doc.close()
         processed = apply_effects_and_rotate(image_paths, rotation,
-                                              artifact_intensity,
-                                              work_dir, quality)
+                                             artifact_intensity,
+                                             work_dir, quality)
         final_pdf = work_dir / "final.pdf"
         assemble_final_pdf(processed, final_pdf, dpi, quality,
                            work_dir=work_dir)
         orig_kb = input_pdf.stat().st_size // 1024
         new_kb = final_pdf.stat().st_size // 1024
         diff_kb = max(0, orig_kb - new_kb)
-        output_file = input_dir / f"{base_name}_скан_{diff_kb}KB.pdf"
-        counter = 1
-        while output_file.exists():
-            output_file = input_dir / f"{base_name}_скан_{diff_kb}KB_{counter}.pdf"
-            counter += 1
-        final_pdf.rename(output_file)
+        output_file = reserve_output_path(
+            input_dir, f"{base_name}_скан_{diff_kb}KB", ".pdf"
+        )
+        os.replace(str(final_pdf), str(output_file))
         log_callback(f"  ✅ {output_file.name} "
                      f"({orig_kb}KB → {new_kb}KB, экономия {diff_kb}KB)")
-        return True
+        return output_file
     except Exception as e:
+        if output_file is not None:
+            output_file.unlink(missing_ok=True)
         log_callback(f"  ❌ Ошибка: {e}")
         return False
     finally:
@@ -2249,17 +2895,19 @@ def choose_word_mode_interactive():
 
 def choose_pdf_action_interactive(pdf_count):
     print(f"\n📕 PDF-файлов: {pdf_count}. Что делать?")
-    print("   1 - scan            — сжать + эффекты сканера")
-    print("   2 - md              — Markdown (авто)")
-    print("   3 - md_ocr          — Markdown через OCR")
-    print("   4 - skip            — пропустить")
+    print("   1 - scan            — растрировать + эффекты сканера")
+    print("   2 - compress        — сжать без потери качества (*_сжатый.pdf)")
+    print("   3 - md              — Markdown (авто: текст + OCR для сканов)")
+    print("   4 - md_ocr          — Markdown через принудительный OCR")
+    print("   5 - skip            — пропустить")
     if not HAS_MARKITDOWN and not HAS_PYMUPDF4LLM:
         print("   ⚠️  Нет markitdown/pymupdf4llm")
     if not (HAS_PYTESSERACT or HAS_EASYOCR or HAS_RAPIDOCR):
         print("   ⚠️  Нет OCR-движков")
-    choice = ask_choice("   Ваш выбор (1-4, Enter=1): ",
-                        {'1', '2', '3', '4'}, '1')
-    return {'1': 'scan', '2': 'md', '3': 'md_ocr', '4': 'skip'}[choice]
+    choice = ask_choice("   Ваш выбор (1-5, Enter=1): ",
+                        {'1', '2', '3', '4', '5'}, '1')
+    return {'1': 'scan', '2': 'compress', '3': 'md',
+            '4': 'md_ocr', '5': 'skip'}[choice]
 
 
 def choose_ocr_engine_interactive():
@@ -2348,39 +2996,61 @@ def process_single_task(task, dpi, quality, grayscale, ocr_engine,
                         ocr_lang='rus+eng', smart_ocr=False,
                         corrections_conn=None, learn_mode=False,
                         preprocess_tesseract=False, auto_source=True,
-                        log_callback=print):
-    pythoncom.CoInitialize()
+                        log_callback=print, source_file=None,
+                        cancel_event=None):
+    if cancel_event is not None and cancel_event.is_set():
+        return (False, task[0], task[2].name, "отменено")
+
+    pcom = None
+    if task[0] == "word_pdf":
+        _, pcom = _ensure_win32com()
+        if pcom is None:
+            return (False, task[0], task[2].name,
+                    "нужны Windows, pywin32 и Microsoft Word")
+        pcom.CoInitialize()
     try:
         return _process_single_task_impl(
             task, dpi, quality, grayscale, ocr_engine,
             clean_regex, cache_conn, use_cache, no_preprocess, rules,
             ocr_lang, smart_ocr, corrections_conn, learn_mode,
-            preprocess_tesseract, auto_source, log_callback
+            preprocess_tesseract, auto_source, log_callback,
+            source_file=source_file, cancel_event=cancel_event,
         )
     finally:
-        try:
-            pythoncom.CoUninitialize()
-        except Exception:
-            pass
+        if pcom is not None:
+            try:
+                pcom.CoUninitialize()
+            except Exception:
+                pass
 
 
 def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
-                               clean_regex, cache_conn=None, use_cache=True,
-                               no_preprocess=False, rules=None,
-                               ocr_lang='rus+eng', smart_ocr=False,
-                               corrections_conn=None, learn_mode=False,
-                               preprocess_tesseract=False, auto_source=True,
-                               log_callback=print):
+                              clean_regex, cache_conn=None, use_cache=True,
+                              no_preprocess=False, rules=None,
+                              ocr_lang='rus+eng', smart_ocr=False,
+                              corrections_conn=None, learn_mode=False,
+                              preprocess_tesseract=False, auto_source=True,
+                              log_callback=print, source_file=None,
+                              cancel_event=None):
     ttype, wm, f, rot, art = task
+    output_md = None
+    ok = False
     try:
-        actual_engine = resolve_actual_engine(ocr_engine)
-        if actual_engine is None:
-            log_callback(f"   ❌ Нет OCR для {f.name}")
-            return (False, ttype, f.name, "нет OCR")
-        if actual_engine != ocr_engine:
+        if cancel_event is not None and cancel_event.is_set():
+            return (False, ttype, f.name, "отменено")
+
+        resolved = resolve_actual_engine(ocr_engine)
+        # OCR нужен только если PDF действительно потребует распознавания.
+        actual_engine = resolved or ocr_engine
+        if resolved is not None and resolved != ocr_engine:
             log_callback(f"   ⚠️  {ocr_engine} → {actual_engine}")
 
         params_hash = get_params_hash(
+            source=os.path.normcase(str(f.resolve())),
+            task=ttype,
+            **({"pdf_md_revision": 2} if ttype == "pdf_md" else {}),
+            smart_ocr=smart_ocr,
+            preprocess_tesseract=preprocess_tesseract,
             dpi=dpi, quality=quality, grayscale=grayscale,
             rotation=rot, artifact_intensity=art, rules=rules,
             word_mode=wm, ocr_engine=actual_engine, ocr_lang=ocr_lang,
@@ -2394,7 +3064,7 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
                     cache_conn, file_hash, params_hash, ttype, wm,
                     actual_engine)
                 if cached_output:
-                    log_callback(f"   ⏩ [КЭШ] {f.name} (движок={actual_engine})")
+                    log_callback(f"   ⏩ [КЭШ] {f.name}")
                     return (True, ttype, f.name, "из кэша")
             except Exception as e:
                 log_callback(f"   ⚠️  Кэш: {e}")
@@ -2404,70 +3074,52 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
 
         if ttype == 'word_pdf':
             with _WORD_LOCK:
-                ok = process_word_file(f, wm, dpi, rot, art, quality,
-                                       grayscale, log_callback)
-            if ok:
-                suffix_map = {
-                    'scan': '_скан.pdf',
-                    'safe-flatten': '_защищённый.pdf',
-                    'safe-transparent': '_бк.pdf',
-                    'safe-asis': '_оригинал.pdf',
-                }
-                output_path = f.parent / f"{f.stem}{suffix_map.get(wm, '.pdf')}"
+                output_path = process_word_file(f, wm, dpi, rot, art, quality,
+                                                grayscale, log_callback)
+            ok = bool(output_path)
 
         elif ttype == 'pdf_scan':
-            ok = process_pdf_file(f, dpi, rot, art, quality, log_callback)
-            if ok:
-                candidates = list(f.parent.glob(f"{f.stem}_скан_*.pdf"))
-                if candidates:
-                    output_path = sorted(candidates,
-                                         key=lambda p: p.stat().st_mtime)[-1]
+            output_path = process_pdf_file(f, dpi, rot, art, quality,
+                                           log_callback)
+            ok = bool(output_path)
 
         elif ttype == 'pdf_md':
-            output_md = f.parent / f"{f.stem}.md"
-            counter = 1
-            while output_md.exists():
-                output_md = f.parent / f"{f.stem}_{counter}.md"
-                counter += 1
+            output_md = reserve_markdown_path(f)
             ok = process_pdf_to_md(
                 f, output_md, force_ocr=wm, dpi=300, lang=ocr_lang,
                 preprocess=not no_preprocess, ocr_engine=actual_engine,
                 smart_ocr=smart_ocr, corrections_conn=corrections_conn,
                 preprocess_tesseract=preprocess_tesseract,
-                log_callback=log_callback)
+                log_callback=log_callback, cancel_event=cancel_event)
             if ok:
                 try:
                     text = output_md.read_text(encoding='utf-8')
                     if clean_regex:
                         text = smart_clean_markdown(text, log_callback)
-                    output_md.write_text(text, encoding='utf-8')
+                    atomic_write_text(output_md, text, encoding='utf-8')
                     ocr_text_for_learning = text
                 except Exception as e:
                     log_callback(f"   ⚠️  Постобработка: {e}")
-            output_path = output_md
+                output_path = output_md
 
         elif ttype == 'file_md':
-            output_md = f.parent / f"{f.stem}.md"
-            counter = 1
-            while output_md.exists():
-                output_md = f.parent / f"{f.stem}_{counter}.md"
-                counter += 1
+            output_md = reserve_markdown_path(f)
             ok = process_file_to_md(
                 f, output_md, force_ocr=False, dpi=300, lang=ocr_lang,
                 preprocess=not no_preprocess, ocr_engine=actual_engine,
                 smart_ocr=smart_ocr, corrections_conn=corrections_conn,
                 preprocess_tesseract=preprocess_tesseract,
-                log_callback=log_callback)
+                log_callback=log_callback, cancel_event=cancel_event)
             if ok:
                 try:
                     text = output_md.read_text(encoding='utf-8')
                     if clean_regex:
                         text = smart_clean_markdown(text, log_callback)
-                    output_md.write_text(text, encoding='utf-8')
+                    atomic_write_text(output_md, text, encoding='utf-8')
                     ocr_text_for_learning = text
                 except Exception as e:
                     log_callback(f"   ⚠️  Постобработка: {e}")
-            output_path = output_md
+                output_path = output_md
         else:
             return (False, ttype, f.name, f"неизвестный тип: {ttype}")
 
@@ -2480,12 +3132,17 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
             except Exception as e:
                 log_callback(f"   ⚠️  Кэш save: {e}")
 
-        # Автообучение из исходника (только для OCR-задач)
-        if (ok and auto_source and ocr_text_for_learning is not None
-                and ttype == 'pdf_md'):
+        # Автообучение из исходника (явный --source-file или поиск рядом с PDF)
+        if (ok and ocr_text_for_learning is not None and ttype == 'pdf_md'
+                and (source_file or auto_source)):
             try:
-                source = find_source_file(f)
-                if source:
+                explicit = Path(source_file) if source_file else None
+                source = explicit if (explicit and explicit.is_file()) else (
+                    find_source_file(f) if auto_source else None
+                )
+                if explicit and not explicit.is_file():
+                    log_callback(f"   ⚠️  Исходник не найден: {explicit}")
+                elif source:
                     auto_learn_from_source(
                         ocr_text_for_learning, source,
                         engine=actual_engine,
@@ -2507,29 +3164,229 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
             except Exception as e:
                 log_callback(f"   ⚠️  Интерактивное обучение: {e}")
 
-        return (ok, ttype, f.name, "успешно" if ok else "ошибка")
+        status_msg = "успешно" if ok else (
+            "отменено" if (cancel_event is not None and cancel_event.is_set())
+            else "ошибка"
+        )
+        return (ok, ttype, f.name, status_msg)
 
     except Exception as e:
         return (False, ttype, f.name, f"исключение: {e}")
+    finally:
+        if output_md is not None and not ok:
+            output_md.unlink(missing_ok=True)
+
+
+# ============================================================
+# СЖАТИЕ PDF БЕЗ ПОТЕРИ КАЧЕСТВА
+# ============================================================
+def compress_batch(files, log_callback=print, progress_callback=None,
+                   cancel_event=None):
+    files = [Path(p) for p in files]
+    if not files:
+        log_callback('Нет PDF для сжатия.')
+        return 1
+    fz = _ensure_fitz()
+    started = time.monotonic()
+    saved = failed = written = skipped = 0
+    total = len(files)
+    for i, source in enumerate(files, 1):
+        if cancel_event is not None and cancel_event.is_set():
+            log_callback('⏹️  Сжатие остановлено пользователем.')
+            failed += (total - i + 1)
+            break
+        log_callback(f'[{i}/{total}] {source}')
+        target = source.with_stem(source.stem + '_сжатый')
+        status_ok = True
+        msg = 'сжато'
+        try:
+            if target.exists():
+                skipped += 1
+                msg = 'пропущено (уже существует)'
+                log_callback(
+                    f'  Пропуск: уже есть {target.name}. Для пересборки удалите копию.'
+                )
+            else:
+                before = source.stat().st_size
+                with tempfile.TemporaryDirectory(dir=source.parent) as folder:
+                    tmp = Path(folder) / 'result.pdf'
+                    with fz.open(source) as doc:
+                        if doc.needs_pass or doc.get_sigflags() > 0 or doc.is_repaired:
+                            raise ValueError(
+                                'защищённый, подписанный или повреждённый PDF; '
+                                'оставлен без изменений'
+                            )
+                        doc.save(tmp, garbage=4, deflate=True, use_objstms=1,
+                                 encryption=fz.PDF_ENCRYPT_KEEP)
+                    after = tmp.stat().st_size
+                    if after >= before:
+                        skipped += 1
+                        msg = 'пропущено (без экономии)'
+                        log_callback(
+                            '  Оригинал не больше результата — копия не создана.'
+                        )
+                    else:
+                        # Эксклюзивное создание защищает от перезаписи файла другим процессом.
+                        with tmp.open('rb') as src, target.open('xb') as dst:
+                            try:
+                                shutil.copyfileobj(src, dst)
+                                dst.flush()
+                            except BaseException:
+                                dst.close()
+                                target.unlink(missing_ok=True)
+                                raise
+                        written += 1
+                        saved += before - after
+                        pct = 100 * (before - after) / before if before else 0.0
+                        msg = f'−{pct:.1f}%'
+                        log_callback(
+                            f'  ✅ {target.name}: {before:,} → {after:,} байт '
+                            f'(−{pct:.1f}%)'
+                        )
+        except Exception as exc:
+            failed += 1
+            status_ok = False
+            msg = f'ошибка: {exc}'
+            log_callback(f'  ❌ Ошибка: {exc}')
+        if progress_callback is not None:
+            progress_callback(i, total, status_ok, source.name, msg, False)
+    log_callback(
+        f'PDF: {total} | Сжато: {written} | Пропущено: {skipped} | '
+        f'Ошибок: {failed} | Экономия в копиях: {saved:,} байт | '
+        f'{time.monotonic() - started:.1f} с'
+    )
+    return int(bool(failed))
+
+
+# ============================================================
+# ПАКЕТНЫЙ ИСПОЛНИТЕЛЬ (CLI + GUI)
+# ============================================================
+def run_batch_tasks(tasks, dpi=200, quality=75, grayscale=False,
+                    ocr_engine='tesseract', clean_regex=True,
+                    use_cache=True, no_preprocess=False, rules=None,
+                    ocr_lang=OCR_LANG_DEFAULT, smart_ocr=False,
+                    learn_mode=False, preprocess_tesseract=False,
+                    auto_source=False, threads=4, source_file=None,
+                    log_callback=print, progress_callback=None,
+                    cancel_event=None):
+    """Выполняет список задач и возвращает словарь со статистикой."""
+    started = time.monotonic()
+    cache_conn = None
+    if use_cache:
+        try:
+            cache_conn = init_cache_db()
+            log_callback(f"💾 Кэш: {_resolve_db_path(CACHE_DB_NAME)}")
+        except Exception as e:
+            log_callback(f"⚠️  Кэш недоступен: {e}")
+            use_cache = False
+    else:
+        log_callback("💾 Кэш отключён")
+
+    corrections_conn = None
+    needs_corrections = any(t[0] in ('pdf_md', 'file_md') for t in tasks)
+    if needs_corrections:
+        try:
+            corrections_conn = init_corrections_db()
+            cnt = len(load_corrections(conn=corrections_conn))
+            if cnt or learn_mode or auto_source or source_file:
+                log_callback(
+                    f"📚 База исправлений: {_resolve_db_path(CORRECTIONS_DB_NAME)} "
+                    f"({cnt} записей)"
+                )
+        except Exception as e:
+            log_callback(f"⚠️  База исправлений недоступна: {e}")
+
+    effective_threads = max(1, int(threads))
+    if learn_mode and len(tasks) > 1:
+        effective_threads = 1
+        log_callback("ℹ️  Режим обучения: потоки=1 (последовательно)")
+
+    log_callback(
+        f"\n🔄 Обработка {len(tasks)} документов "
+        f"(потоков: {effective_threads})...\n"
+    )
+    success_count = 0
+    cache_hits = 0
+    cancelled = False
+
+    try:
+        with ThreadPoolExecutor(max_workers=effective_threads) as executor:
+            futures = {
+                executor.submit(
+                    process_single_task,
+                    task, dpi, quality, grayscale, ocr_engine, clean_regex,
+                    cache_conn, use_cache, no_preprocess, rules,
+                    ocr_lang, smart_ocr, corrections_conn, learn_mode,
+                    preprocess_tesseract, auto_source, log_callback,
+                    source_file, cancel_event,
+                ): task
+                for task in tasks
+            }
+            for idx, future in enumerate(as_completed(futures), 1):
+                task = futures[future]
+                _, _, f, _, _ = task
+                try:
+                    ok, _, fname, message = future.result()
+                except Exception as e:
+                    ok, fname, message = False, f.name, f"исключение: {e}"
+                from_cache = ok and message == "из кэша"
+                if message == "отменено":
+                    cancelled = True
+                status = "✅" if ok else ("⏹️" if message == "отменено" else "❌")
+                log_callback(f"[{idx}/{len(tasks)}] {status} {fname} — {message}")
+                if ok:
+                    success_count += 1
+                    if from_cache:
+                        cache_hits += 1
+                if progress_callback is not None:
+                    progress_callback(idx, len(tasks), ok, fname, message, from_cache)
+    finally:
+        if cache_conn is not None:
+            cache_conn.close()
+        if corrections_conn is not None:
+            corrections_conn.close()
+
+    elapsed = time.monotonic() - started
+    return {
+        "total": len(tasks),
+        "success": success_count,
+        "failed": len(tasks) - success_count,
+        "cache_hits": cache_hits,
+        "cancelled": cancelled,
+        "elapsed": elapsed,
+    }
 
 
 # ============================================================
 # ОСНОВНАЯ ЛОГИКА
 # ============================================================
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(
         description=f'Единый конвертер документов (v{VERSION})')
-    parser.add_argument('--filelist')
-    parser.add_argument('files', nargs='*')
-    parser.add_argument('--mode', choices=['word', 'pdf', 'md'], default=None)
+    parser.add_argument('--version', action='store_true',
+                        help='Показать версию и выйти')
+    parser.add_argument('--check', action='store_true',
+                        help='Проверить зависимости и OCR-окружение и выйти')
+    parser.add_argument('--gui', action='store_true',
+                        help='Открыть графический интерфейс (tkinter)')
+    parser.add_argument('--filelist',
+                        help='Текстовый файл со списком путей (по одному на строку)')
+    parser.add_argument('files', nargs='*',
+                        help='Файлы и/или папки для обработки')
+    parser.add_argument('--mode', choices=['word', 'pdf', 'md', 'compress'],
+                        default=None,
+                        help='word | pdf | md | compress (сжать PDF без растрирования)')
     parser.add_argument('--word-mode',
                         choices=['normal', 'scan', 'safe-flatten',
                                  'safe-asis', 'safe-transparent'],
                         default=None)
-    parser.add_argument('--rules')
+    parser.add_argument('--rules',
+                        help='Правила групп, напр.: "even:rot=1;odd:rot=-1,art=0.2"')
     parser.add_argument('--dpi', type=int, default=None)
     parser.add_argument('--quality', type=int, default=None)
     parser.add_argument('--grayscale', action='store_true')
+    parser.add_argument('--force-ocr', action='store_true',
+                        help='Принудительный OCR всех страниц PDF в режиме md')
     parser.add_argument('--ocr-lang', default=OCR_LANG_DEFAULT)
     parser.add_argument('--ocr-engine',
                         choices=['tesseract', 'easyocr', 'rapidocr'],
@@ -2540,7 +3397,8 @@ def main():
                              '(по умолчанию отключён)')
     parser.add_argument('--clean-md', action='store_true')
     parser.add_argument('--no-clean-md', action='store_true')
-    parser.add_argument('--auto', action='store_true')
+    parser.add_argument('--auto', action='store_true',
+                        help='Неинтерактивный режим без запросов ввода')
     parser.add_argument('--threads', type=int, default=4)
     parser.add_argument('--no-cache', action='store_true')
     parser.add_argument('--clear-cache', action='store_true')
@@ -2558,32 +3416,48 @@ def main():
     parser.add_argument('--show-corrections', action='store_true')
     parser.add_argument('--clear-corrections', action='store_true')
     parser.add_argument('--export-corrections', type=str, default=None)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+
+    if args.version:
+        print(f"Converter Unified {VERSION} (Python {sys.version.split()[0]})")
+        return 0
+
+    if args.check:
+        ok = print_environment_report()
+        return 0 if ok else 1
+
+    if args.gui:
+        from converter_gui import launch_gui
+        return launch_gui(initial_paths=args.files)
+
+    if args.threads < 1:
+        parser.error("--threads должен быть больше нуля")
 
     if args.clear_cache:
         print(f"✅ Кэш очищен: {CACHE_DB_NAME}"
               if clear_cache() else f"⚠️  Не удалось удалить {CACHE_DB_NAME}")
-        sys.exit(0)
+        return 0
 
     if args.show_corrections:
         list_corrections(log_callback=print)
-        sys.exit(0)
+        return 0
 
     if args.clear_corrections:
         clear_corrections(log_callback=print)
-        sys.exit(0)
+        return 0
 
     if args.export_corrections:
         try:
             corrections = load_corrections()
-            with open(args.export_corrections, 'w', encoding='utf-8') as f:
-                f.write("# error_text\tcorrect_text\tengine\tfrequency\n")
-                for err, corr, eng, freq in corrections:
-                    f.write(f"{err}\t{corr}\t{eng or ''}\t{freq}\n")
+            lines = ["# error_text\tcorrect_text\tengine\tfrequency"]
+            for err, corr, eng, freq in corrections:
+                lines.append(f"{err}\t{corr}\t{eng or ''}\t{freq}")
+            atomic_write_text(args.export_corrections, "\n".join(lines) + "\n")
             print(f"✅ Экспортировано {len(corrections)} записей")
+            return 0
         except Exception as e:
             print(f"❌ Ошибка: {e}")
-        sys.exit(0)
+            return 1
 
     print("\n" + "=" * 60)
     print(f"🖨️  КОНВЕРТЕР ДОКУМЕНТОВ  (v{VERSION})")
@@ -2598,18 +3472,27 @@ def main():
     for arg in args.files:
         paths.append(arg)
 
+    if not paths and args.auto:
+        parser.error("Укажите файл или папку для --auto")
     if not paths:
         folder_input = input("\n📂 Введите путь (Enter — текущая папка): ").strip()
         folder_input = folder_input.strip('"').strip("'")
         paths = [folder_input if folder_input else "."]
 
-    scan_result = scan_paths(paths)
+    scan_result = scan_paths(paths, compress=(args.mode == 'compress'))
+    if args.mode == 'compress':
+        try:
+            return compress_batch(scan_result['pdf'])
+        except RuntimeError as exc:
+            print(f"❌ {exc}")
+            return 1
+
     total_files = sum(len(scan_result[k]) for k in scan_result)
     if total_files == 0:
         print("\n❌ Нет поддерживаемых файлов.")
         if not args.auto:
             input("\nEnter для выхода...")
-        sys.exit(1)
+        return 1
 
     print_scan_report(scan_result)
 
@@ -2621,40 +3504,39 @@ def main():
     do_word_pdf = False
     word_mode = args.word_mode
     do_pdf_scan = False
+    do_pdf_compress = False
     do_md = False
-    pdf_md_ocr = False
+    pdf_md_ocr = args.force_ocr
 
     if args.mode == 'word':
         if not word_files:
             print("\n❌ Word/RTF не найдено.")
             if not args.auto:
                 input("\nEnter...")
-            sys.exit(1)
+            return 1
         do_word_pdf = True
     elif args.mode == 'pdf':
         if not pdf_files:
             print("\n❌ PDF не найдено.")
             if not args.auto:
                 input("\nEnter...")
-            sys.exit(1)
+            return 1
         do_pdf_scan = True
     elif args.mode == 'md':
         if not (word_files + pdf_files + other_md_files):
             print("\n❌ Нет конвертируемых файлов.")
             if not args.auto:
                 input("\nEnter...")
-            sys.exit(1)
+            return 1
         do_md = True
     else:
         if args.auto:
             if word_files:
                 do_word_pdf = True
-                word_mode = 'scan'
+                word_mode = word_mode or 'scan'
             if pdf_files:
                 do_pdf_scan = True
-            if other_md_files and not (word_files or pdf_files):
-                do_md = True
-            elif other_md_files:
+            if other_md_files:
                 do_md = True
         else:
             options = []
@@ -2663,16 +3545,15 @@ def main():
                                 f"Word/RTF → PDF ({len(word_files)} файлов)"))
             if pdf_files:
                 options.append(('pdf',
-                                f"PDF → PDF с эффектами ({len(pdf_files)} файлов)"))
+                                f"PDF ({len(pdf_files)} файлов: скан / сжатие / MD)"))
             all_md_count = len(word_files) + len(pdf_files) + len(other_md_files)
             if all_md_count > 0:
                 options.append(('md',
                                 f"Конвертировать в Markdown ({all_md_count} файлов)"))
             if not options:
                 print("   (нет действий)")
-                if not args.auto:
-                    input("\nEnter...")
-                sys.exit(1)
+                input("\nEnter...")
+                return 1
             print("\n📌 Что вы хотите сделать?")
             for i, (_, desc) in enumerate(options, 1):
                 print(f"   {i} - {desc}")
@@ -2691,6 +3572,8 @@ def main():
                 pdf_action = choose_pdf_action_interactive(len(pdf_files))
                 if pdf_action == 'scan':
                     do_pdf_scan = True
+                elif pdf_action == 'compress':
+                    do_pdf_compress = True
                 elif pdf_action == 'md':
                     do_md = True
                     pdf_md_ocr = False
@@ -2699,6 +3582,16 @@ def main():
                     pdf_md_ocr = True
             elif chosen == 'md':
                 do_md = True
+
+    if do_pdf_compress:
+        selected = ask_file_selection(pdf_files, "Сжатие PDF")
+        if not selected:
+            print("\n⚠️  Нет задач.")
+            input("\nEnter...")
+            return 0
+        rc = compress_batch(selected)
+        input("\nНажмите Enter для выхода...")
+        return rc
 
     word_pdf_selected = []
     pdf_scan_selected = []
@@ -2721,6 +3614,16 @@ def main():
     if do_word_pdf and word_pdf_selected and word_mode is None:
         word_mode = 'scan' if args.auto else choose_word_mode_interactive()
 
+    # Режимная диагностика: проверяем Word COM только для Word → PDF
+    if do_word_pdf and word_pdf_selected:
+        _, pcom = _ensure_win32com()
+        if pcom is None:
+            print("\n❌ Для экспорта Word → PDF требуются Windows, pywin32 "
+                  "и настольный Microsoft Word.")
+            if not args.auto:
+                input("\nEnter...")
+            return 1
+
     if do_word_pdf and word_mode == 'safe-flatten':
         default_dpi, default_quality = 200, 75
     elif do_pdf_scan or (do_word_pdf and word_mode == 'scan'):
@@ -2739,7 +3642,7 @@ def main():
     grayscale = args.grayscale
     rotation = 0.0
     default_artifact = 0.0
-    rules = [('all', 0.0, 0.0)]
+    rules = parse_rules(args.rules) if args.rules else [('all', 0.0, 0.0)]
 
     if not args.auto:
         if needs_dpi:
@@ -2750,7 +3653,7 @@ def main():
                        else ask_int(f"Качество JPEG (0-100, "
                                     f"Enter={default_quality}): ",
                                     default_quality, 0, 100))
-        if needs_rules:
+        if needs_rules and not args.rules:
             rotation = ask_float("Угол поворота (Enter=0): ",
                                  0.0, -360.0, 360.0)
             art_input = ask_int("Артефакты 0-100 (Enter=0): ",
@@ -2759,8 +3662,7 @@ def main():
             print("\nПравила групп (Enter — единые):")
             rules_str = input("Ваш выбор: ").strip()
             rules = ([('all', rotation, default_artifact)] if not rules_str
-                     else parse_rules(rules_str) or
-                          [('all', rotation, default_artifact)])
+                     else parse_rules(rules_str))
         if needs_grayscale and not args.grayscale:
             gc = ask_choice("Цветной или Ч/Б? (1-цв, 2-ч/б, Enter=1): ",
                             {'1', '2'}, '1')
@@ -2825,7 +3727,7 @@ def main():
         print("\n⚠️  Нет задач.")
         if not args.auto:
             input("\nEnter...")
-        sys.exit(0)
+        return 0
 
     print(f"\n📋 Всего задач: {len(tasks)}")
     if do_md:
@@ -2834,6 +3736,8 @@ def main():
         print(f"   Smart OCR: {'вкл' if smart_ocr else 'выкл'}")
         print(f"   Интерактивное обучение: {'вкл' if learn_mode else 'выкл'}")
         print(f"   Автообучение из исходников: {'вкл' if auto_source else 'выкл'}")
+        if args.source_file:
+            print(f"   Исходник для обучения: {args.source_file}")
         print(f"   Препроцессинг для Tesseract: "
               f"{'вкл' if args.preprocess_tesseract else 'выкл (по умолчанию)'}")
     print(f"   Потоков: {args.threads}")
@@ -2842,74 +3746,36 @@ def main():
     if not args.auto:
         if not ask_yes_no("\n▶️  Начать? (д/н, Enter=д): ", True):
             print("❌ Отменено.")
-            sys.exit(0)
+            return 0
 
-    cache_conn = None
-    use_cache = not args.no_cache
-    if use_cache:
-        try:
-            cache_conn = init_cache_db()
-            print(f"💾 Кэш: {CACHE_DB_NAME}")
-        except Exception as e:
-            print(f"⚠️  Кэш: {e}")
-            use_cache = False
-    else:
-        print("💾 Кэш отключён")
+    stats = run_batch_tasks(
+        tasks,
+        dpi=dpi,
+        quality=quality,
+        grayscale=grayscale,
+        ocr_engine=ocr_engine,
+        clean_regex=clean_regex,
+        use_cache=not args.no_cache,
+        no_preprocess=args.no_preprocess,
+        rules=rules,
+        ocr_lang=args.ocr_lang,
+        smart_ocr=smart_ocr,
+        learn_mode=learn_mode,
+        preprocess_tesseract=args.preprocess_tesseract,
+        auto_source=auto_source,
+        threads=args.threads,
+        source_file=args.source_file,
+        log_callback=print,
+    )
 
-    corrections_conn = None
-    try:
-        corrections_conn = init_corrections_db()
-        cnt = len(load_corrections(conn=corrections_conn))
-        print(f"📚 База исправлений: {CORRECTIONS_DB_NAME} ({cnt} записей)")
-    except Exception as e:
-        print(f"⚠️  База исправлений: {e}")
-
-    # В режиме обучения — последовательно
-    effective_threads = 1 if (learn_mode and len(tasks) > 1) else args.threads
-    if learn_mode and len(tasks) > 1:
-        print("ℹ️  Режим обучения: потоки=1 (последовательно)")
-
-    print(f"\n🔄 Обработка {len(tasks)} документов в "
-          f"{effective_threads} потоков...\n")
-    success_count = 0
-    cache_hits = 0
-
-    task_args = [
-        (task, dpi, quality, grayscale, ocr_engine, clean_regex,
-         cache_conn, use_cache, args.no_preprocess, rules,
-         args.ocr_lang, smart_ocr, corrections_conn, learn_mode,
-         args.preprocess_tesseract, auto_source, print)
-        for task in tasks
-    ]
-
-    with ThreadPoolExecutor(max_workers=effective_threads) as executor:
-        futures = {executor.submit(process_single_task, *targs): targs[0]
-                   for targs in task_args}
-        for idx, future in enumerate(as_completed(futures), 1):
-            task = futures[future]
-            ttype, wm, f, _, _ = task
-            try:
-                ok, _, fname, message = future.result()
-                status = "✅" if ok else "❌"
-                print(f"[{idx}/{len(tasks)}] {status} {fname} — {message}")
-                if ok:
-                    success_count += 1
-                    if message == "из кэша":
-                        cache_hits += 1
-            except Exception as e:
-                print(f"[{idx}/{len(tasks)}] ❌ {f.name}: {e}")
-
-    if cache_conn:
-        cache_conn.close()
-    if corrections_conn:
-        corrections_conn.close()
-
-    print(f"\n✅ Готово! Успешно: {success_count} из {len(tasks)}")
-    if cache_hits > 0:
-        print(f"   ⏩ Из кэша: {cache_hits}")
+    print(f"\n✅ Готово! Успешно: {stats['success']} из {stats['total']} "
+          f"({stats['elapsed']:.1f} с)")
+    if stats['cache_hits'] > 0:
+        print(f"   ⏩ Из кэша: {stats['cache_hits']}")
     if not args.auto:
         input("\nНажмите Enter для выхода...")
+    return 0 if stats['success'] == stats['total'] else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

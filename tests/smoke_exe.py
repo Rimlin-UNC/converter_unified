@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""End-to-end smoke test for the built standalone ConverterUnified.exe."""
+
+import io
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from docx import Document
+from PIL import Image, ImageDraw, ImageFont
+import pymupdf
+
+
+def run_exe(exe, cwd, *args, expect_code=0, timeout=120):
+    proc = subprocess.run(
+        [str(exe), *map(str, args)],
+        cwd=str(cwd),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+    if expect_code is not None and proc.returncode != expect_code:
+        raise AssertionError(
+            f"Command {args} exited with {proc.returncode}, expected {expect_code}\n"
+            f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
+    return proc
+
+
+def main():
+    if len(sys.argv) < 2:
+        raise SystemExit("Usage: python tests/smoke_exe.py <path-to-ConverterUnified.exe>")
+    exe = Path(sys.argv[1]).resolve()
+    if not exe.is_file():
+        raise SystemExit(f"Executable not found: {exe}")
+
+    print(f"Smoke testing: {exe} ({exe.stat().st_size / (1024 * 1024):.1f} MB)")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+
+        # 1. --version, --help, --check
+        ver = run_exe(exe, root, "--version")
+        assert "Converter Unified" in ver.stdout, ver.stdout
+        print("  [OK] --version:", ver.stdout.strip())
+
+        hlp = run_exe(exe, root, "--help")
+        assert "--mode" in hlp.stdout and "compress" in hlp.stdout, hlp.stdout
+        print("  [OK] --help")
+
+        chk = run_exe(exe, root, "--check")
+        assert "PyMuPDF" in chk.stdout, chk.stdout
+        print("  [OK] --check")
+
+        # 2. GUI smoke test (verifies tkinter + ttk + widget creation inside .exe)
+        gui = run_exe(exe, root, "--gui-smoke")
+        assert "GUI_SMOKE_OK" in gui.stdout, gui.stdout
+        print("  [OK] --gui-smoke")
+
+        # 3. TXT + HTML + DOCX + Cyrillic + [1] -> MD + cache hit
+        txt = root / "Отчёт [1].txt"
+        txt.write_text("Проверка TXT 00017", encoding="utf-8")
+        html = root / "Страница & Тест.html"
+        html.write_text("<h1>Заголовок</h1><p>HTML body</p>", encoding="utf-8")
+        docx_path = root / "Документ [2].docx"
+        d = Document()
+        d.add_paragraph("Проверка DOCX через MarkItDown")
+        d.save(docx_path)
+
+        run_exe(exe, root, "--auto", "--mode", "md", txt, html, docx_path)
+        assert "Проверка TXT 00017" in txt.with_suffix(".md").read_text(encoding="utf-8")
+        assert "HTML body" in html.with_suffix(".md").read_text(encoding="utf-8")
+        assert "Проверка DOCX" in docx_path.with_suffix(".md").read_text(encoding="utf-8")
+
+        rerun = run_exe(exe, root, "--auto", "--mode", "md", txt, html, docx_path)
+        assert "Из кэша: 3" in rerun.stdout, rerun.stdout
+        print("  [OK] TXT/HTML/DOCX -> MD + cache hit")
+
+        # 4. Text PDF -> MD, compress, raster PDF
+        pdf = root / "Договор [3].pdf"
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            for i in range(60):
+                page.insert_text((30, 20 + 12 * i), "Contract sample line 12345")
+            doc.save(pdf)
+
+        run_exe(exe, root, "--auto", "--mode", "compress", pdf)
+        compressed = pdf.with_stem(pdf.stem + "_сжатый")
+        assert compressed.is_file() and compressed.stat().st_size < pdf.stat().st_size
+        print("  [OK] --mode compress")
+
+        run_exe(exe, root, "--auto", "--mode", "pdf", "--dpi", "72", pdf)
+        scans = list(root.glob("Договор [3]_скан_*KB.pdf"))
+        assert len(scans) == 1, scans
+        print("  [OK] --mode pdf (raster)")
+
+        run_exe(exe, root, "--auto", "--mode", "md", pdf)
+        assert "Contract sample line 12345" in pdf.with_suffix(".md").read_text(encoding="utf-8")
+        print("  [OK] text PDF -> MD")
+
+        # 5. Corrupt PDF isolates failure and exits with 1
+        bad = root / "broken.pdf"
+        bad.write_bytes(b"not a pdf")
+        run_exe(exe, root, "--auto", "--mode", "md", bad, expect_code=1)
+        assert not bad.with_suffix(".md").exists()
+        print("  [OK] corrupt PDF isolation + exit code 1")
+
+        # 6. OCR on scanned PDF when CONVERTER_TEST_OCR=1
+        if os.environ.get("CONVERTER_TEST_OCR") == "1":
+            scan_pdf = root / "Скан [4].pdf"
+            img = Image.new("RGB", (1400, 300), "white")
+            font = ImageFont.truetype("arial.ttf" if os.name == "nt" else "DejaVuSans.ttf", 65)
+            ImageDraw.Draw(img).text((60, 80), "Проверка документа Invoice", font=font, fill="black")
+            buf = io.BytesIO()
+            img.save(buf, "PNG")
+            with pymupdf.open() as doc:
+                p = doc.new_page(width=560, height=120)
+                p.insert_image(p.rect, stream=buf.getvalue())
+                doc.save(scan_pdf)
+            run_exe(exe, root, "--auto", "--no-cache", "--mode", "md", scan_pdf)
+            ocr_text = scan_pdf.with_suffix(".md").read_text(encoding="utf-8").lower()
+            for word in ("проверка", "документа", "invoice"):
+                assert word in ocr_text, ocr_text
+            # Missing OCR language must fail without leaving an extra .md
+            bad_ocr = run_exe(
+                exe, root, "--auto", "--no-cache", "--mode", "md",
+                "--ocr-lang", "missing_model", scan_pdf, expect_code=None,
+            )
+            assert bad_ocr.returncode != 0
+            print("  [OK] OCR PDF -> MD + missing model failure")
+
+    print("ALL EXE SMOKE TESTS PASSED!")
+
+
+if __name__ == "__main__":
+    main()

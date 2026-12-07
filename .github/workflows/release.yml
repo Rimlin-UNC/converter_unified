@@ -1,0 +1,170 @@
+name: Release Windows EXE
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Тег релиза (например v3.5.0)'
+        required: true
+        default: 'v3.5.0'
+      prerelease:
+        description: 'Отметить как pre-release'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: 'requirements-windows.txt'
+
+      - name: Install dependencies and PyInstaller
+        run: |
+          python -m pip install -r requirements-windows.txt
+          python -m pip install "pyinstaller>=6.10"
+          python -m pip check
+
+      - name: Install OCR engine and language models
+        run: ./setup-ocr.ps1
+
+      - name: Run full unit test suite
+        run: python -m unittest discover -s tests -v
+        env:
+          CONVERTER_TEST_OCR: "1"
+
+      - name: Verify PowerShell launcher and SendTo shortcut
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location $env:RUNNER_TEMP
+          try {
+            'first' | Set-Content -LiteralPath 'One [1].txt'
+            'second' | Set-Content -LiteralPath 'Two words.txt'
+            & "$env:GITHUB_WORKSPACE/run_converter.ps1" -Mode md -Auto 'One [1].txt' 'Two words.txt'
+            if ($LASTEXITCODE -ne 0) { throw 'Launcher conversion failed' }
+          } finally {
+            Pop-Location
+          }
+          & "$env:GITHUB_WORKSPACE/tests/test_sendto.ps1"
+
+      - name: Generate icon and build ConverterUnified.exe
+        run: |
+          python scripts/make_icon.py ConverterUnified.ico
+          python -m PyInstaller --clean --noconfirm converter_unified.spec
+
+      - name: Smoke test standalone ConverterUnified.exe
+        run: python tests/smoke_exe.py dist/ConverterUnified.exe
+        env:
+          CONVERTER_TEST_OCR: "1"
+
+      - name: Package release assets and checksums
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'cu_release_stage'
+          $out = 'release_assets'
+          if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stage, $out | Out-Null
+          Copy-Item -LiteralPath 'dist\ConverterUnified.exe' -Destination $stage
+          foreach ($f in 'setup-ocr.ps1','sendto.ps1','install-sendto.cmd','remove-sendto.cmd','README.md','LICENSE') {
+            Copy-Item -LiteralPath $f -Destination $stage
+          }
+          Copy-Item -LiteralPath 'dist\ConverterUnified.exe' -Destination $out
+          Copy-Item -LiteralPath 'setup-ocr.ps1' -Destination $out
+          Compress-Archive -Path "$stage\*" -DestinationPath "$out\ConverterUnified-windows-x64.zip" -Force
+          Get-ChildItem -LiteralPath $out -File | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLower()
+            "$h  $($_.Name)"
+          } | Set-Content -LiteralPath "$out\SHA256SUMS.txt" -Encoding ascii
+          Get-ChildItem -LiteralPath $out -File | Format-Table Name, Length -AutoSize
+
+      - name: Publish GitHub Release
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = if ($env:REF_TYPE -eq 'tag') { $env:REF_NAME } else { $env:INPUT_TAG }
+          if (-not $tag) { throw 'Release tag is empty' }
+          $exeMb = [math]::Round((Get-Item -LiteralPath 'release_assets\ConverterUnified.exe').Length / 1MB, 1)
+          $notes = @"
+          ## Converter Unified $tag (Windows x64)
+
+          Автономная сборка **GUI (`tkinter`) + CLI** — Python не требуется.
+
+          ### Состав релиза
+          - **`ConverterUnified.exe`** (~$exeMb МБ) — готовое приложение:
+            - двойной клик или перетаскивание файлов/папок → открывается графическое окно;
+            - запуск с флагами (`--auto`, `--mode md|compress|pdf|word`, `--help`, `--check`, `--version`) → быстрый CLI;
+            - кнопка «Меню «Отправить»» прямо в окне программы.
+          - **`ConverterUnified-windows-x64.zip`** — `ConverterUnified.exe` + `setup-ocr.ps1` + скрипты меню «Отправить» (`install-sendto.cmd` / `remove-sendto.cmd`) + `README.md` + `LICENSE`.
+          - **`setup-ocr.ps1`** — опциональная установка Tesseract OCR и языковых моделей `rus` + `eng` в `%LOCALAPPDATA%\ConverterUnified\tessdata` (для текстовых документов не нужна).
+          - **`SHA256SUMS.txt`** — контрольные суммы SHA-256.
+
+          ### Что нового в v3.5.0
+          - Встроенный лёгкий GUI (`tkinter/ttk`) с прогрессом, отменой, журналом, диагностикой окружения, просмотром/экспортом базы исправлений OCR и настройкой меню «Отправить».
+          - Сжатие PDF без потери качества (`--mode compress`, `*_сжатый.pdf`) с атомарным откатом и защитой подписанных/запароленных PDF.
+          - Умная постраничная конвертация смешанных PDF (точный текст + OCR только для страниц-сканов).
+          - Ускорение пакетной работы: ленивые импорты (`--help`/`--version`/`--check` работают мгновенно), thread-local `MarkItDown`, прямой путь для `.txt`, кэш проверки Tesseract, SQLite WAL.
+          - Исправления надёжности и безопасности: безопасный Word COM (`ReadOnly=True`, `Close(False)`, `AutomationSecurity=3`), защита от гонок имён при многопоточности, корректные `parse_rules` (`range:`/`single:`), безопасные подстановки `apply_corrections`, сохранение чисел в `smart_clean_markdown`, автопоиск Tesseract и `tessdata`, честные коды возврата, исправленный `run_converter.ps1`.
+
+          ### Примечания
+          - Для распознавания сканов (OCR) выполните `.\setup-ocr.ps1`.
+          - Для экспорта Word/RTF → PDF (`--mode word`) требуется установленный настольный Microsoft Word.
+          "@
+          $notesFile = Join-Path $env:RUNNER_TEMP 'release_notes.md'
+          $notes | Set-Content -LiteralPath $notesFile -Encoding utf8
+
+          $assets = @(
+            'release_assets\ConverterUnified.exe',
+            'release_assets\ConverterUnified-windows-x64.zip',
+            'release_assets\setup-ocr.ps1',
+            'release_assets\SHA256SUMS.txt'
+          )
+
+          $exists = $false
+          try {
+            gh release view $tag *> $null
+            if ($LASTEXITCODE -eq 0) { $exists = $true }
+          } catch {}
+
+          if ($exists) {
+            gh release upload $tag @assets --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed' }
+            gh release edit $tag --title "Converter Unified $tag" --notes-file $notesFile
+            if ($LASTEXITCODE -ne 0) { throw 'gh release edit failed' }
+          } else {
+            $createArgs = @(
+              'release', 'create', $tag,
+              '--target', $env:COMMIT_SHA,
+              '--title', "Converter Unified $tag",
+              '--notes-file', $notesFile
+            )
+            if ($env:INPUT_PRERELEASE -eq 'true' -or $tag -match '-') {
+              $createArgs += '--prerelease'
+            }
+            $createArgs += $assets
+            & gh @createArgs
+            if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
+          }

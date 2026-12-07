@@ -8,6 +8,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: 'requirements-windows.txt'
       - run: python -m pip install -r requirements-windows.txt
       - run: python -m pip check
       - name: Install OCR engine and language models
@@ -29,3 +31,53 @@ jobs:
       - name: Verify current-user SendTo shortcut and mixed selection
         shell: powershell
         run: ./tests/test_sendto.ps1
+
+  build-exe:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: 'requirements-windows.txt'
+      - name: Install runtime and PyInstaller
+        run: |
+          python -m pip install -r requirements-windows.txt
+          python -m pip install "pyinstaller>=6.10"
+      - name: Install OCR engine and language models for exe smoke test
+        run: ./setup-ocr.ps1
+      - name: Generate icon and build ConverterUnified.exe
+        run: |
+          python scripts/make_icon.py ConverterUnified.ico
+          python -m PyInstaller --clean --noconfirm converter_unified.spec
+      - name: Smoke test built ConverterUnified.exe
+        run: python tests/smoke_exe.py dist/ConverterUnified.exe
+        env:
+          CONVERTER_TEST_OCR: "1"
+      - name: Package release archive and SHA256SUMS
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'cu_stage'
+          $out = 'release_artifacts'
+          New-Item -ItemType Directory -Force -Path $stage, $out | Out-Null
+          Copy-Item -LiteralPath 'dist\ConverterUnified.exe' -Destination $stage
+          foreach ($f in 'setup-ocr.ps1','sendto.ps1','install-sendto.cmd','remove-sendto.cmd','README.md','LICENSE') {
+            Copy-Item -LiteralPath $f -Destination $stage
+          }
+          Copy-Item -LiteralPath 'dist\ConverterUnified.exe' -Destination $out
+          Copy-Item -LiteralPath 'setup-ocr.ps1' -Destination $out
+          Compress-Archive -Path "$stage\*" -DestinationPath "$out\ConverterUnified-windows-x64.zip" -Force
+          Get-ChildItem -LiteralPath $out -File | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLower()
+            "$h  $($_.Name)"
+          } | Set-Content -LiteralPath "$out\SHA256SUMS.txt" -Encoding ascii
+          Get-Content -LiteralPath "$out\SHA256SUMS.txt"
+      - name: Upload built Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ConverterUnified-windows-x64
+          path: release_artifacts/
+          retention-days: 14

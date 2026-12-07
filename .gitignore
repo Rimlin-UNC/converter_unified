@@ -31,6 +31,15 @@ MANIFEST
 #   before PyInstaller builds the exe, so as to inject date/other infos into it.
 *.manifest
 *.spec
+!converter_unified.spec
+
+# Converter Unified runtime databases and built icon/exe artifacts
+.converter_cache.db
+.converter_cache.db-*
+.converter_corrections.db
+.converter_corrections.db-*
+ConverterUnified.exe
+ConverterUnified.ico
 
 # Installer logs
 pip-log.txt

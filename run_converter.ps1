@@ -1,18 +1,20 @@
-﻿# run_converter.ps1  —  v2.4.2
+# run_converter.ps1  —  v2.5.0
 #
 # Лаунчер для converter_unified.py.
-# Базируется на v2.4.1. Исправлено:
-#   * Все позиционные аргументы идут через $args (не через [string]$Path)
-#   * try/finally с обязательным pause — окно не закроется при краше
-#   * Корректная обработка нескольких файлов разных форматов
+#   * Все позиционные аргументы идут через $Paths (корректно с пробелами и [1])
+#   * -LiteralPath для всех файловых проверок
+#   * try/finally с паузой только в интерактивном режиме и честным кодом возврата
 #
 # Использование:
 #   .\run_converter.ps1 "D:\Документы"
-#   .\run_converter.ps1 "file1.docx" "file2.pdf" "file3.txt"
+#   .\run_converter.ps1 "file1.docx" "file2 [1].pdf" "file3.txt"
 #   .\run_converter.ps1 "D:\Документы" -Mode md
-#   .\run_converter.ps1 "D:\Документы" -Auto
+#   .\run_converter.ps1 "D:\Документы" -Mode compress -Auto
 
+[CmdletBinding(PositionalBinding=$false)]
 param(
+    [Parameter(Position=0, ValueFromRemainingArguments=$true)]
+    [string[]]$Paths,
     [switch]$Auto,
     [string]$Mode = "",
     [string]$WordMode = "",
@@ -21,6 +23,9 @@ param(
     [switch]$Grayscale,
     [string]$OcrLang = "",
     [string]$OcrEngine = "",
+    [int]$Threads = 0,
+    [switch]$ForceOcr,
+    [switch]$NoCache,
     [switch]$DebugArgs
 )
 
@@ -28,7 +33,7 @@ param(
 # Кодировка UTF-8
 # ============================================================
 $chcpPath = Join-Path $env:SystemRoot "System32\chcp.com"
-if (Test-Path $chcpPath) {
+if (Test-Path -LiteralPath $chcpPath) {
     & $chcpPath 65001 | Out-Null
 } else {
     & cmd.exe /c "chcp 65001 > nul" 2>$null | Out-Null
@@ -50,16 +55,18 @@ if ($DebugArgs) {
     Write-Host "=== ДИАГНОСТИКА АРГУМЕНТОВ ===" -ForegroundColor Yellow
     Write-Host "PSCommandPath: $PSCommandPath"
     Write-Host "CommandLine: $([Environment]::CommandLine)"
-    Write-Host "args.Count: $($args.Count)"
+    Write-Host "Paths.Count: $($Paths.Count)"
     $i = 0
-    foreach ($a in $args) {
-        Write-Host "   args[$i] = '$a'"
+    foreach ($a in $Paths) {
+        Write-Host "   Paths[$i] = '$a'"
         $i++
     }
     Write-Host "==============================" -ForegroundColor Yellow
     Write-Host ""
 }
 
+$exitCode = 1
+$listFile = $null
 $ErrorActionPreference = "Continue"
 
 # ============================================================
@@ -67,56 +74,22 @@ $ErrorActionPreference = "Continue"
 # ============================================================
 try {
     # sensitive-start
-    $pythonScript = "D:\printer\converter_unified.py"
+    $pythonScript = Join-Path $PSScriptRoot "converter_unified.py"
     # sensitive-end
 
     # ============================================================
-    # СБОР ПУТЕЙ ИЗ $args
+    # СБОР ПУТЕЙ ИЗ $Paths
     # ============================================================
-    $execPolicyValues = @('Bypass', 'Restricted', 'AllSigned',
-                          'RemoteSigned', 'Unrestricted', 'Undefined')
-    $flagsWithValue = @(
-        'File', 'Command', 'Mode', 'WordMode', 'Dpi', 'Quality',
-        'OcrLang', 'OcrEngine', 'ExecutionPolicy', 'WindowStyle'
-    )
-
     $rawPaths = @()
+    if ($Paths) { $rawPaths = $Paths }
 
-    # 1) Из $args (все позиционные аргументы)
-    if ($args -and $args.Count -gt 0) {
-        foreach ($a in $args) {
-            $s = "$a".Trim()
-            if (-not $s) { continue }
-            if ($s.StartsWith('-')) { continue }
-            if ($execPolicyValues -contains $s) { continue }
-            $rawPaths += $s
-        }
-    }
-
-    # 2) Из env:CONVERTER_PATHS (fallback)
+    # Fallback из env:CONVERTER_PATHS
     if ($rawPaths.Count -eq 0 -and $env:CONVERTER_PATHS) {
         foreach ($p in ($env:CONVERTER_PATHS -split '\|')) {
             if ($p -and "$p".Trim() -ne '') {
                 $rawPaths += "$p".Trim()
             }
         }
-    }
-
-    # 3) Из GetCommandLineArgs (крайний fallback)
-    if ($rawPaths.Count -eq 0) {
-        try {
-            $clArgs = [Environment]::GetCommandLineArgs()
-            for ($i = 1; $i -lt $clArgs.Count; $i++) {
-                $a = $clArgs[$i]
-                if ($a -match '^-(\w+)$') {
-                    $fn = $Matches[1]
-                    if ($flagsWithValue -contains $fn) { $i++ }
-                    continue
-                }
-                if ($execPolicyValues -contains $a) { continue }
-                if ($a -and "$a".Trim() -ne '') { $rawPaths += $a }
-            }
-        } catch {}
     }
 
     # Очистка
@@ -130,6 +103,10 @@ try {
     # Автоопределение Python
     # ============================================================
     function Find-PythonCommand {
+        $venvPy = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
+        if (Test-Path -LiteralPath $venvPy -PathType Leaf) {
+            return @{ Cmd = $venvPy }
+        }
         foreach ($cmd in @('python', 'python3', 'py')) {
             try {
                 $ver = & $cmd --version 2>&1
@@ -153,7 +130,7 @@ try {
             $where = & where.exe python 2>$null
             if ($where) {
                 $first = ("$where" -split "`n")[0].Trim()
-                if (Test-Path $first) { return @{ Cmd = $first } }
+                if (Test-Path -LiteralPath $first) { return @{ Cmd = $first } }
             }
         } catch {}
         return $null
@@ -165,7 +142,7 @@ try {
 
     if (-not $py) {
         Write-Host "❌ Python не найден." -ForegroundColor Red
-        Write-Host "   Установите Python 3.10+ и добавьте в PATH." -ForegroundColor Yellow
+        Write-Host "   Установите Python 3.10+ или запустите setup.cmd." -ForegroundColor Yellow
         throw "Python not found"
     }
 
@@ -173,7 +150,7 @@ try {
     $pyVersion = & $pythonCmd --version 2>&1
     Write-Host "✅ Найден: $pyVersion" -ForegroundColor Green
 
-    if (-not (Test-Path $pythonScript)) {
+    if (-not (Test-Path -LiteralPath $pythonScript -PathType Leaf)) {
         Write-Host "❌ Python-скрипт не найден: $pythonScript" -ForegroundColor Red
         throw "Python script not found"
     }
@@ -181,24 +158,24 @@ try {
     # ============================================================
     # Интерактивный ввод пути (если аргументы не пришли)
     # ============================================================
+    if ($Auto -and $cleanPaths.Count -eq 0) {
+        throw "Укажите файл или папку для -Auto"
+    }
     if ($cleanPaths.Count -eq 0) {
         Write-Host ""
         Write-Host "============================================================" -ForegroundColor Cyan
         Write-Host "🖨️  КОНВЕРТЕР ДОКУМЕНТОВ  (PDF / Markdown)" -ForegroundColor Cyan
         Write-Host "============================================================" -ForegroundColor Cyan
         Write-Host ""
-        Write-Host "ℹ️  Аргументы не получены." -ForegroundColor DarkYellow
-        Write-Host "   Если вы запускали через SendTo — добавьте %* в ярлык." -ForegroundColor DarkYellow
-        Write-Host ""
         $userPath = Read-Host "📂 Введите путь к папке или файлу (Enter для текущей папки)"
         if (-not $userPath) { $userPath = "." }
         $cleanPaths = @("$userPath".Trim('"').Trim("'"))
     }
 
-    # Проверка существования + отчёт
+    # Проверка существования + отчёт (строго -LiteralPath для имён с [1])
     $validPaths = @()
     foreach ($p in $cleanPaths) {
-        if (Test-Path $p) {
+        if (Test-Path -LiteralPath $p) {
             $validPaths += $p
         } else {
             Write-Host "⚠️  Путь не существует: $p" -ForegroundColor Yellow
@@ -227,7 +204,7 @@ try {
     # Временный файл со списком путей (UTF-8 без BOM)
     # ============================================================
     # sensitive-start
-    $listFile = [System.IO.Path]::GetTempFileName() + ".txt"
+    $listFile = [System.IO.Path]::GetTempFileName()
     # sensitive-end
     $utf8NoBom = New-Object System.Text.UTF8Encoding $false
     [System.IO.File]::WriteAllLines($listFile, $validPaths, $utf8NoBom)
@@ -237,17 +214,29 @@ try {
     # ============================================================
     $pyArgs = @($pythonScript, "--filelist", $listFile)
 
-    if ($Mode -and $Mode -in @('word', 'pdf', 'md')) {
+    if ($Mode) {
+        if ($Mode -notin @('word', 'pdf', 'md', 'compress')) {
+            throw "Неизвестный режим -Mode '$Mode' (ожидается: word, pdf, md, compress)"
+        }
         $pyArgs += @("--mode", $Mode)
     }
-    if ($WordMode -and $WordMode -in @('normal','scan','safe-flatten','safe-asis','safe-transparent')) {
+    if ($WordMode) {
+        if ($WordMode -notin @('normal','scan','safe-flatten','safe-asis','safe-transparent')) {
+            throw "Неизвестный подрежим -WordMode '$WordMode'"
+        }
         $pyArgs += @("--word-mode", $WordMode)
     }
     if ($Dpi -gt 0)     { $pyArgs += @("--dpi", "$Dpi") }
     if ($Quality -gt 0) { $pyArgs += @("--quality", "$Quality") }
     if ($Grayscale)     { $pyArgs += "--grayscale" }
+    if ($ForceOcr)      { $pyArgs += "--force-ocr" }
+    if ($NoCache)       { $pyArgs += "--no-cache" }
+    if ($Threads -gt 0) { $pyArgs += @("--threads", "$Threads") }
     if ($OcrLang)       { $pyArgs += @("--ocr-lang", $OcrLang) }
-    if ($OcrEngine -and $OcrEngine -in @('tesseract','easyocr','paddleocr')) {
+    if ($OcrEngine) {
+        if ($OcrEngine -notin @('tesseract','easyocr','rapidocr')) {
+            throw "Неизвестный движок -OcrEngine '$OcrEngine' (ожидается: tesseract, easyocr, rapidocr)"
+        }
         $pyArgs += @("--ocr-engine", $OcrEngine)
     }
     if ($Auto)          { $pyArgs += "--auto" }
@@ -259,33 +248,22 @@ try {
     # ============================================================
     # Запуск Python
     # ============================================================
-    try {
-        $env:PYTHONIOENCODING = "utf-8"
-        $env:PYTHONUTF8 = "1"
+    $env:PYTHONIOENCODING = "utf-8"
+    $env:PYTHONUTF8 = "1"
 
-        & $pythonCmd @pyArgs
-        $exitCode = $LASTEXITCODE
+    & $pythonCmd @pyArgs
+    $exitCode = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 1 }
 
-        if ($exitCode -ne 0) {
-            Write-Host ""
-            Write-Host "⚠️  Конвертер завершился с кодом: $exitCode" -ForegroundColor Yellow
-        } else {
-            Write-Host ""
-            Write-Host "✅ Конвертер завершил работу успешно." -ForegroundColor Green
-        }
-    } catch {
+    if ($exitCode -ne 0) {
         Write-Host ""
-        Write-Host "❌ Ошибка при запуске Python-скрипта:" -ForegroundColor Red
-        Write-Host "   $_" -ForegroundColor Red
-    }
-
-    # Уборка
-    Start-Sleep -Milliseconds 500
-    if (Test-Path $listFile) {
-        Remove-Item $listFile -Force -ErrorAction SilentlyContinue
+        Write-Host "⚠️  Конвертер завершился с кодом: $exitCode" -ForegroundColor Yellow
+    } else {
+        Write-Host ""
+        Write-Host "✅ Конвертер завершил работу успешно." -ForegroundColor Green
     }
 
 } catch {
+    $exitCode = 1
     Write-Host ""
     Write-Host "❌ Ошибка в лаунчере:" -ForegroundColor Red
     Write-Host "   $_" -ForegroundColor Red
@@ -293,7 +271,13 @@ try {
     Write-Host "Стек:" -ForegroundColor DarkGray
     Write-Host "   $($_.ScriptStackTrace)" -ForegroundColor DarkGray
 } finally {
-    Write-Host ""
-    Write-Host "Нажмите Enter для выхода..." -ForegroundColor Cyan
-    try { $null = Read-Host } catch {}
+    if ($listFile -and (Test-Path -LiteralPath $listFile)) {
+        Remove-Item -LiteralPath $listFile -Force -ErrorAction SilentlyContinue
+    }
+    if (-not $Auto -and -not [Console]::IsInputRedirected) {
+        Write-Host ""
+        Write-Host "Нажмите Enter для выхода..." -ForegroundColor Cyan
+        try { $null = Read-Host } catch {}
+    }
 }
+exit $exitCode
