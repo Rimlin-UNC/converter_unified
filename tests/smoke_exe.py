@@ -9,6 +9,13 @@ import sys
 import tempfile
 from pathlib import Path
 
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
 from docx import Document
 from PIL import Image, ImageDraw, ImageFont
 import pymupdf
@@ -161,6 +168,7 @@ if __name__ == "__main__":
     try:
         main()
     except BaseException as exc:
-        msg = str(exc).replace("\r", " ").replace("\n", " | ")[:800]
-        print(f"::error::{type(exc).__name__}: {msg}", flush=True)
+        raw = f"{type(exc).__name__}: {exc}".replace("\r", " ").replace("\n", " | ")
+        safe = raw.encode("ascii", "backslashreplace").decode("ascii")[:900]
+        print(f"::error::{safe}", flush=True)
         raise

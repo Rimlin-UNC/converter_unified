@@ -71,6 +71,7 @@ jobs:
         run: python tests/smoke_exe.py dist/ConverterUnified.exe
         env:
           CONVERTER_TEST_OCR: "1"
+          PYTHONUTF8: "1"
 
       - name: Package release assets and checksums
         shell: powershell
