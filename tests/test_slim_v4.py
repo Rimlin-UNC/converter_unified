@@ -64,8 +64,113 @@ def _write_epub(path: Path):
 
 
 class TestSlimCoreV4(unittest.TestCase):
-    def test_version_is_4_1_0(self):
-        self.assertEqual(cu.VERSION, "4.1.0")
+    def test_version_is_4_2_0(self):
+        self.assertEqual(cu.VERSION, "4.2.0")
+
+    def test_brand_logo_asset_valid_and_compact(self):
+        logo_p = cu.find_brand_logo_path()
+        self.assertIsNotNone(logo_p, "assets/brand_logo.png must exist")
+        self.assertTrue(logo_p.is_file())
+        self.assertLess(logo_p.stat().st_size, 65 * 1024, "Logo PNG should stay compact (<65 KB)")
+        with Image.open(logo_p) as im:
+            self.assertEqual(im.mode, "RGBA")
+            self.assertGreaterEqual(im.width, 160)
+            self.assertGreaterEqual(im.height, 120)
+
+    def test_size_estimator_monotonicity_and_real_pdf_accuracy(self):
+        # 1. Монотонность по DPI, качеству JPEG, шуму, цвету и штампу (оба движка)
+        for eng in ("python", "native"):
+            k_lo_dpi = cu.estimate_scan_page_kb(100, 55, 0.25, True, 0.0, None, 1.0, 1.0, engine=eng)
+            k_hi_dpi = cu.estimate_scan_page_kb(300, 55, 0.25, True, 0.0, None, 1.0, 1.0, engine=eng)
+            self.assertGreater(k_hi_dpi, k_lo_dpi * 2.5)
+
+            k_lo_q = cu.estimate_scan_page_kb(150, 25, 0.25, True, 0.0, None, 1.0, 1.0, engine=eng)
+            k_hi_q = cu.estimate_scan_page_kb(150, 90, 0.25, True, 0.0, None, 1.0, 1.0, engine=eng)
+            self.assertGreater(k_hi_q, k_lo_q * 2.5)
+
+            k_gray = cu.estimate_scan_page_kb(150, 65, 0.12, True, 0.0, None, 1.0, 1.0, engine=eng)
+            k_col = cu.estimate_scan_page_kb(150, 65, 0.12, False, 0.0, None, 1.0, 1.0, engine=eng)
+            self.assertGreater(k_col, k_gray)
+
+            k_plain = cu.estimate_scan_page_kb(150, 55, 0.25, True, 0.0, None, 1.0, 1.0, engine=eng)
+            k_stamp = cu.estimate_scan_page_kb(150, 55, 0.25, True, 0.0, "КОПИЯ ВЕРНА", 1.0, 1.0, engine=eng)
+            self.assertGreater(k_stamp, k_plain)
+
+            k_n0 = cu.estimate_scan_page_kb(150, 55, 0.10, True, 0.0, None, 1.0, 1.0, engine=eng)
+            k_n1 = cu.estimate_scan_page_kb(150, 55, 0.85, True, 0.0, None, 1.0, 1.0, engine=eng)
+            self.assertGreater(k_n1, k_n0)
+
+        # 2. Эталон при 0 файлов должен показывать прогноз на 1 стр. A4 и меняться от DPI
+        e0_lo = cu.estimate_batch_size([], mode="pdf", dpi=100, quality=45)
+        e0_hi = cu.estimate_batch_size([], mode="pdf", dpi=300, quality=80)
+        self.assertIn("стр. A4", e0_lo["headline"])
+        self.assertGreater(e0_hi["per_page_bytes"], e0_lo["per_page_bytes"] * 3)
+
+        # 3. Пробинг DOCX (<Pages> из docProps/app.xml) и реального PDF + точность против process_pdf_file
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dx = root / "report.docx"
+            with zipfile.ZipFile(dx, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("word/document.xml", "<w:document/>")
+                zf.writestr(
+                    "docProps/app.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">'
+                    '<Pages>12</Pages><Characters>21600</Characters></Properties>',
+                )
+            dinfo = cu.probe_document_info(dx)
+            self.assertTrue(dinfo["exact_pages"])
+            self.assertEqual(dinfo["pages"], 12)
+            self.assertAlmostEqual(dinfo["avg_chars"], 1800.0, delta=1.0)
+
+            pdf_p = root / "contract_3p.pdf"
+            with pymupdf.open() as doc:
+                for pno in range(3):
+                    pg = doc.new_page(width=595, height=842)
+                    for i in range(42):
+                        pg.insert_text(
+                            (42, 46 + i * 17.5),
+                            f"Clause {pno + 1}.{i + 1}: Standard construction contract delivery terms ref 2026-{i:03d}.",
+                            fontsize=9.2,
+                        )
+                doc.save(pdf_p)
+
+            items = [{"path": pdf_p, "category": "pdf", "size": pdf_p.stat().st_size}]
+            # Проверка диапазона страниц и режимов
+            e_all = cu.estimate_batch_size(items, mode="pdf", dpi=150, quality=55, intensity=0.25)
+            e_one = cu.estimate_batch_size(items, mode="pdf", dpi=150, quality=55, intensity=0.25, page_range="1")
+            self.assertEqual(e_all["pages"], 3)
+            self.assertEqual(e_one["pages"], 1)
+            self.assertGreater(e_all["expected_bytes"], e_one["expected_bytes"] * 2.5)
+
+            e_split1 = cu.estimate_batch_size(items, mode="split", split_every=1)
+            e_split2 = cu.estimate_batch_size(items, mode="split", split_every=2)
+            self.assertEqual(e_split1["output_files"], 3)
+            self.assertEqual(e_split2["output_files"], 2)
+
+            e_cmp = cu.estimate_batch_size(items, mode="compress")
+            self.assertGreater(e_cmp["expected_bytes"], 0)
+            self.assertLessEqual(e_cmp["expected_bytes"], pdf_p.stat().st_size)
+
+            e_md = cu.estimate_batch_size(items, mode="md")
+            self.assertGreater(e_md["expected_bytes"], 2000)
+
+            # Реальный прогон process_pdf_file (economy & standard) и проверка точности прогноза
+            rel_errs = []
+            for dpi, q, inten in ((120, 45, 0.15), (150, 55, 0.25), (200, 75, 0.15)):
+                pred = cu.estimate_batch_size(
+                    items, mode="pdf", dpi=dpi, quality=q, intensity=inten, engine="python"
+                )["expected_bytes"]
+                out_pdf = cu.process_pdf_file(
+                    pdf_p, dpi=dpi, rotation=0.0, artifact_intensity=inten,
+                    quality=q, log_callback=lambda *_: None,
+                )
+                self.assertTrue(out_pdf and out_pdf.is_file())
+                actual = out_pdf.stat().st_size
+                out_pdf.unlink()
+                rel_errs.append(abs(pred - actual) / actual)
+            mape = sum(rel_errs) / len(rel_errs)
+            self.assertLess(mape, 0.25, f"Real PDF estimator MAPE too high: {mape:.3f} ({rel_errs})")
 
     def test_runtime_profile_integrity_and_tamper_resistance(self):
         import _rt_profile as rtp

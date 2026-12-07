@@ -11,7 +11,7 @@ namespace ConverterUnified
     internal static class AppConstants
     {
         public const string AppName = "Converter Unified";
-        public const string Version = "4.1.0";
+        public const string Version = "4.2.0";
         public const string DefaultMode = "word";
         public const string DefaultWordMode = "scan";
         public const int DefaultDpi = 150;
@@ -197,6 +197,12 @@ namespace ConverterUnified
         public bool Checked { get; set; }
         public string Status { get; set; }
         public string LastError { get; set; }
+        public bool MetaProbed { get; set; }
+        public int PageCount { get; set; }
+        public bool PageCountExact { get; set; }
+        public double AvgCharsPerPage { get; set; }
+        public double PageAreaRatio { get; set; }
+        public long EmbeddedMediaBytes { get; set; }
 
         public FileItem()
         {
@@ -208,6 +214,9 @@ namespace ConverterUnified
             Status = "Готов";
             LastError = string.Empty;
             Checked = true;
+            PageCount = 1;
+            AvgCharsPerPage = 1600.0;
+            PageAreaRatio = 1.0;
         }
     }
 

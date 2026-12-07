@@ -444,6 +444,95 @@ namespace ConverterUnified
             }
         }
 
+        /// <summary>
+        /// Быстрое снятие метрик PDF (число страниц, средняя плотность текста и формат листа
+        /// относительно A4 по выборке до 3 страниц: первая, средняя, последняя). Не рендерит растр.
+        /// </summary>
+        public static bool ProbePdfMetrics(
+            string pdfPath,
+            out int pageCount,
+            out double avgChars,
+            out double areaRatio)
+        {
+            pageCount = 1;
+            avgChars = 1600.0;
+            areaRatio = 1.0;
+            if (!IsAvailable()) return false;
+            try
+            {
+                lock (PdfiumLock)
+                {
+                    using (PinnedPdfDocument doc = new PinnedPdfDocument(pdfPath))
+                    {
+                        pageCount = Math.Max(1, doc.PageCount);
+                        int[] rawIdxs = new int[] { 0, pageCount / 2, pageCount - 1 };
+                        List<int> idxs = new List<int>(3);
+                        for (int k = 0; k < rawIdxs.Length; k++)
+                        {
+                            int ix = rawIdxs[k];
+                            if (ix >= 0 && ix < doc.PageCount && !idxs.Contains(ix))
+                            {
+                                idxs.Add(ix);
+                            }
+                        }
+                        if (idxs.Count == 0) return true;
+
+                        double sumChars = 0.0;
+                        double sumArea = 0.0;
+                        int sampled = 0;
+                        for (int k = 0; k < idxs.Count; k++)
+                        {
+                            IntPtr page = FPDF_LoadPage(doc.Handle, idxs[k]);
+                            if (page == IntPtr.Zero) continue;
+                            try
+                            {
+                                double wPt = FPDF_GetPageWidth(page);
+                                double hPt = FPDF_GetPageHeight(page);
+                                if (wPt <= 0) wPt = 595.0;
+                                if (hPt <= 0) hPt = 842.0;
+                                double ratio = (wPt * hPt) / (595.0 * 842.0);
+                                if (ratio < 0.15) ratio = 0.15;
+                                if (ratio > 8.0) ratio = 8.0;
+                                sumArea += ratio;
+
+                                int ch = 0;
+                                IntPtr tp = FPDFText_LoadPage(page);
+                                if (tp != IntPtr.Zero)
+                                {
+                                    try
+                                    {
+                                        int rawCnt = FPDFText_CountChars(tp);
+                                        // ~16% символов в текстовом слое PDF — пробелы/переносы
+                                        ch = rawCnt > 0 ? (int)Math.Round(rawCnt * 0.84) : 0;
+                                    }
+                                    finally
+                                    {
+                                        FPDFText_ClosePage(tp);
+                                    }
+                                }
+                                sumChars += ch;
+                                sampled++;
+                            }
+                            finally
+                            {
+                                FPDF_ClosePage(page);
+                            }
+                        }
+                        if (sampled > 0)
+                        {
+                            avgChars = sumChars / sampled;
+                            areaRatio = sumArea / sampled;
+                        }
+                        return true;
+                    }
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         public static bool IsTextPdf(string pdfPath, int samplePages, int minCharsPerPage)
         {
             try

@@ -351,3 +351,506 @@ def write_csv_report(report_path, records):
                 tmp.unlink()
             except OSError:
                 pass
+
+
+# ============================================================
+# Логотип разработчика и калиброванный оценщик итогового размера
+# ============================================================
+_MAX_DEEP_PROBE_FILES = 60
+
+_Q_CONTENT_PTS = (
+    (15.0, 0.50), (20.0, 0.57), (35.0, 0.75), (45.0, 0.87), (55.0, 1.00),
+    (65.0, 1.14), (75.0, 1.32), (80.0, 1.46), (85.0, 1.66), (90.0, 2.08),
+    (95.0, 2.95),
+)
+_Q_NOISE_PTS = (
+    (15.0, 0.14), (20.0, 0.19), (35.0, 0.42), (45.0, 0.68), (55.0, 1.00),
+    (65.0, 1.62), (75.0, 2.55), (80.0, 3.25), (85.0, 4.45), (90.0, 6.40),
+    (95.0, 10.50),
+)
+
+
+def find_brand_logo_path():
+    """Находит встроенный файл логотипа assets/brand_logo.png (в .exe и исходниках)."""
+    import sys as _sys
+    bases = []
+    meipass = getattr(_sys, "_MEIPASS", None)
+    if meipass:
+        bases.append(Path(meipass))
+    bases.append(Path(__file__).resolve().parent)
+    try:
+        bases.append(Path(_sys.executable).resolve().parent)
+    except Exception:
+        pass
+    for base in bases:
+        for rel in (Path("assets") / "brand_logo.png", Path("brand_logo.png")):
+            cand = base / rel
+            if cand.is_file():
+                return cand
+    return None
+
+
+def _interp_q(q: float, pts) -> float:
+    qf = max(pts[0][0], min(pts[-1][0], float(q)))
+    for i in range(len(pts) - 1):
+        x0, y0 = pts[i]
+        x1, y1 = pts[i + 1]
+        if qf <= x1:
+            return y0 + (qf - x0) / (x1 - x0) * (y1 - y0)
+    return pts[-1][1]
+
+
+def compute_density_score(avg_chars: float, avg_imgs: float = 0.0,
+                          is_likely_scan: bool = False) -> float:
+    """Оценка визуальной насыщенности страницы A4 (0.32..1.90, 1.0 ≈ типовой счёт/договор)."""
+    if avg_chars < 15.0 and (avg_imgs >= 0.5 or is_likely_scan):
+        return 1.05
+    c = max(0.0, float(avg_chars))
+    c1 = min(c, 2000.0)
+    c2 = max(0.0, min(c, 6500.0) - 2000.0)
+    text_term = 0.16 + 0.00051 * c1 + 0.00023 * c2
+    img_term = 0.13 * min(max(0.0, float(avg_imgs)), 4.0)
+    return max(0.32, min(1.90, text_term + img_term))
+
+
+def estimate_scan_page_kb(dpi: int, quality: int, intensity: float = 0.25,
+                          grayscale: bool = True, rotate_deg: float = 0.0,
+                          stamp_text=None, density: float = 1.0,
+                          area_ratio: float = 1.0,
+                          engine: str = "python") -> float:
+    """Двухкомпонентная откалиброванная модель размера 1 страницы скан-PDF (в КБ).
+
+    Откалибровано по реальным замерам (42 прогона Python + 54 прогона Native):
+      - контент (текст/таблицы/графика): (DPI/150)^1.38 * Qc(Q)
+      - гауссово зерно/шум сканера:      (DPI/150)^1.88 * Qn(Q)
+      - субаддитивное перекрытие DCT-блоков (-0.38 * min), размытие, цвет, поворот, штамп.
+    """
+    safe_dpi = max(48.0, min(600.0, float(dpi)))
+    safe_q = max(15.0, min(95.0, float(quality)))
+    safe_i = max(0.0, min(1.0, float(intensity)))
+    safe_area = max(0.15, min(8.0, float(area_ratio)))
+    safe_dens = max(0.25, min(2.2, float(density)))
+
+    dpi_c = (safe_dpi / 150.0) ** (1.33 if engine == "python" else 1.38)
+    dpi_n = (safe_dpi / 150.0) ** 1.88
+    qc = _interp_q(safe_q, _Q_CONTENT_PTS)
+    qn = _interp_q(safe_q, _Q_NOISE_PTS)
+
+    content_base = 195.0 * safe_dens
+    if engine == "python":
+        # Pillow optimize=True экономит ~8% на чистом высоком DPI/Q без сильного шума
+        opt_factor = 0.92 if safe_i <= 0.12 else 0.98
+        blur_damp = 1.0 - 0.30 * min(1.0, max(0.0, safe_i - 0.25) / 0.50)
+        noise_base = (240.0 * (safe_i ** 1.25)) if safe_i > 0.01 else 0.0
+    else:
+        opt_factor = 1.0
+        blur_damp = (0.68 if safe_i <= 0.45 else 0.56) if (grayscale and safe_i > 0.20) else 1.0
+        if safe_i <= 0.05:
+            noise_base = 0.0
+        else:
+            eff_i = safe_i - 0.05
+            noise_base = (325.0 if grayscale else 225.0) * (eff_i ** 1.15)
+
+    ck = content_base * blur_damp * dpi_c * qc
+    nk = noise_base * dpi_n * qn
+    page_kb = (ck + nk - 0.38 * min(ck, nk)) * safe_area * opt_factor
+
+    if not grayscale:
+        page_kb *= 1.09
+    if rotate_deg and float(rotate_deg) > 0.05 and safe_i < 0.20:
+        page_kb *= 1.0 + min(0.035, float(rotate_deg) * 0.01)
+    if stamp_text and str(stamp_text).strip():
+        st_add = 4.5 if str(stamp_text).strip().startswith("/") else 2.8
+        page_kb += st_add * ((safe_dpi / 150.0) ** 1.20) * qc
+
+    return max(5.0, page_kb)
+
+
+def probe_document_info(file_path, size_bytes=None, allow_deep: bool = True) -> dict:
+    """Быстро извлекает метаданные документа (страницы, плотность текста, формат, медиа) без рендера."""
+    p = Path(file_path)
+    if size_bytes is None:
+        try:
+            size_bytes = p.stat().st_size
+        except OSError:
+            size_bytes = 0
+    info = {
+        "pages": 1,
+        "exact_pages": False,
+        "avg_chars": 1600.0,
+        "avg_imgs": 0.15,
+        "area_ratio": 1.0,
+        "media_bytes": 0,
+        "size_bytes": int(size_bytes),
+    }
+    ext = p.suffix.lower()
+    if ext == ".pdf":
+        if allow_deep and 0 < size_bytes <= 120 * 1024 * 1024:
+            try:
+                import pymupdf as _fitz
+                with _fitz.open(str(p)) as doc:
+                    if not doc.needs_pass and len(doc) > 0:
+                        n = len(doc)
+                        idxs = sorted({0, n // 2, n - 1})
+                        ch_l, im_l, ar_l = [], [], []
+                        for ix in idxs:
+                            pg = doc[ix]
+                            txt = pg.get_text("text") or ""
+                            ch_l.append(sum(1 for c in txt if not c.isspace()))
+                            im_l.append(len(pg.get_images()))
+                            r = pg.rect
+                            ar = (r.width * r.height) / (595.0 * 842.0) if (r.width > 0 and r.height > 0) else 1.0
+                            ar_l.append(max(0.15, min(8.0, ar)))
+                        info.update(
+                            pages=n,
+                            exact_pages=True,
+                            avg_chars=sum(ch_l) / len(ch_l),
+                            avg_imgs=sum(im_l) / len(im_l),
+                            area_ratio=sum(ar_l) / len(ar_l),
+                        )
+                        return info
+            except Exception:
+                pass
+        info["pages"] = max(1, round(size_bytes / 110000.0))
+        info["avg_chars"] = 1500.0
+        return info
+
+    if ext == ".docx":
+        if allow_deep and 0 < size_bytes <= 60 * 1024 * 1024:
+            try:
+                import zipfile
+                import xml.etree.ElementTree as ET
+                with zipfile.ZipFile(str(p), "r") as zf:
+                    pages = 0
+                    chars = 0
+                    doc_xml_sz = 0
+                    media_b = 0
+                    for zi in zf.infolist():
+                        fn = zi.filename.replace("\\", "/")
+                        fl = fn.lower()
+                        if fl.startswith("word/media/"):
+                            media_b += zi.compress_size
+                        elif fl == "word/document.xml":
+                            doc_xml_sz = zi.file_size
+                        elif fl == "docprops/app.xml" and zi.file_size <= 262144:
+                            raw = zf.read(zi.filename)
+                            root = ET.fromstring(raw)
+                            for el in root:
+                                tag = el.tag.rsplit("}", 1)[-1]
+                                if tag == "Pages" and el.text and el.text.strip().isdigit():
+                                    pv = int(el.text.strip())
+                                    if pv > 0:
+                                        pages = pv
+                                elif tag == "Characters" and el.text and el.text.strip().isdigit():
+                                    cv = int(el.text.strip())
+                                    if cv > 0:
+                                        chars = cv
+                    info["media_bytes"] = media_b
+                    if pages > 0:
+                        info["pages"] = pages
+                        info["exact_pages"] = True
+                    elif doc_xml_sz > 0:
+                        info["pages"] = max(1, round(doc_xml_sz / 16000.0))
+                    if chars > 0:
+                        info["avg_chars"] = max(150.0, chars / info["pages"])
+                    elif doc_xml_sz > 0:
+                        info["avg_chars"] = max(300.0, min(4500.0, (doc_xml_sz * 0.11) / info["pages"]))
+                    info["avg_imgs"] = 0.8 if media_b > 40000 else 0.1
+                    return info
+            except Exception:
+                pass
+        info["pages"] = max(1, round(size_bytes / 18000.0))
+        return info
+
+    if ext in (".doc", ".rtf"):
+        info["pages"] = max(1, round(size_bytes / 28000.0))
+        return info
+
+    info["pages"] = max(1, round(size_bytes / 3500.0))
+    return info
+
+
+def format_compact_size(num_bytes: int) -> str:
+    b = max(0, int(round(num_bytes)))
+    if b < 1024:
+        return f"{b} Б"
+    kb = b / 1024.0
+    if kb < 1024.0:
+        return f"{kb:.0f} КБ"
+    mb = kb / 1024.0
+    if mb < 100.0:
+        return f"{mb:.1f} МБ"
+    if mb < 1024.0:
+        return f"{mb:.0f} МБ"
+    return f"{mb / 1024.0:.2f} ГБ"
+
+
+def _fmt_delta_pct(in_bytes: int, out_bytes: int) -> str:
+    if in_bytes <= 0:
+        return ""
+    pct = (out_bytes - in_bytes) / in_bytes * 100.0
+    if abs(pct) < 1.0:
+        return "≈ исходному"
+    if pct < 0:
+        return f"−{abs(pct):.0f}%"
+    return f"+{pct:.0f}%"
+
+
+def _count_sel_pages(page_range, total_pages: int) -> int:
+    if not page_range or not str(page_range).strip():
+        return max(1, int(total_pages))
+    try:
+        sel = parse_page_range(str(page_range), int(total_pages))
+        return max(1, int(total_pages)) if sel is None else len(sel)
+    except Exception:
+        return max(1, int(total_pages))
+
+
+def estimate_batch_size(items, mode: str = "word", word_mode: str = "scan",
+                        dpi: int = 150, quality: int = 55,
+                        intensity: float = 0.25, grayscale: bool = True,
+                        rotate_deg: float = 0.0, stamp_text=None,
+                        page_range=None, split_every: int = 1,
+                        meta_cache: dict = None,
+                        engine: str = "python") -> dict:
+    """Возвращает словарь с прогнозом итогового размера для GUI и CLI (--estimate).
+
+    items: список dict/объектов с полями path (Path|str), category (str), size (int).
+    """
+    is_scan = (
+        mode == "pdf"
+        or (mode == "word" and word_mode in ("scan", "safe-flatten", "merge_scan"))
+    )
+    eff_intensity = 0.0 if (mode == "word" and word_mode == "safe-flatten") else float(intensity)
+    eff_gray = True if mode == "pdf" else bool(grayscale)
+    if mode == "word" and word_mode == "scan":
+        eff_gray = bool(grayscale)
+
+    compat = []
+    for it in (items or ()):
+        if isinstance(it, dict):
+            path = Path(it["path"])
+            cat = it.get("category", "")
+            sz = int(it.get("size", 0) or 0)
+        else:
+            path = Path(it.path)
+            cat = getattr(it, "category", "")
+            sz = int(getattr(it, "size", 0) or 0)
+        if mode == "word" and cat == "word":
+            compat.append((path, cat, sz))
+        elif mode in ("pdf", "compress", "merge", "split") and cat == "pdf":
+            compat.append((path, cat, sz))
+        elif mode == "md" and cat in ("word", "pdf", "html", "text", "data", "epub"):
+            compat.append((path, cat, sz))
+
+    if not compat:
+        if is_scan:
+            pk = estimate_scan_page_kb(
+                dpi, quality, eff_intensity, eff_gray, rotate_deg,
+                stamp_text, density=1.0, area_ratio=1.0, engine=engine,
+            ) + 0.55
+            per_page = round(pk * 1024)
+            exp_b = per_page + 2250
+            return {
+                "min_bytes": round(exp_b * 0.55),
+                "expected_bytes": exp_b,
+                "max_bytes": round(exp_b * 1.55),
+                "per_page_bytes": per_page,
+                "input_bytes": 0,
+                "files": 0,
+                "pages": 1,
+                "exact_pages": False,
+                "output_files": 0,
+                "headline": f"~{format_compact_size(per_page)} / стр. A4",
+                "detail": (
+                    f"10 стр. ≈ {format_compact_size(per_page * 10 + 2250)}  •  "
+                    f"100 стр. ≈ {format_compact_size(per_page * 100 + 2250)}"
+                ),
+            }
+        labels = {
+            "word": ("~45–120 КБ + ~25 КБ / стр.", "Векторный PDF через Microsoft Word (+ размер картинок)"),
+            "compress": ("~70–98% от исходного PDF", "Сжатие без потерь и растрирования"),
+            "merge": ("~98–100% суммы PDF", "Добавьте 2+ PDF для расчёта размера"),
+            "split": (f"По {max(1, int(split_every))} стр. на файл", "Добавьте PDF для расчёта числа частей"),
+            "md": ("~2–5 КБ / стр. (UTF-8 .md)", "Чистый текст Markdown, в 20–100× легче PDF"),
+        }
+        hl, dt = labels.get(mode, ("—", ""))
+        return {
+            "min_bytes": 0, "expected_bytes": 0, "max_bytes": 0,
+            "per_page_bytes": 0, "input_bytes": 0, "files": 0,
+            "pages": 0, "exact_pages": False, "output_files": 0,
+            "headline": hl, "detail": dt,
+        }
+
+    cache = meta_cache if meta_cache is not None else {}
+    probed = []
+    all_exact = True
+    total_in = 0
+    for idx, (path, cat, sz) in enumerate(compat):
+        key = (str(path), sz)
+        mi = cache.get(key)
+        if mi is None:
+            mi = probe_document_info(path, size_bytes=sz, allow_deep=(idx < _MAX_DEEP_PROBE_FILES))
+            cache[key] = mi
+        if not mi["exact_pages"]:
+            all_exact = False
+        total_in += max(0, sz)
+        probed.append((path, cat, sz, mi))
+
+    if is_scan:
+        total_kb = 0.0
+        total_pages = 0
+        active_docs = 0
+        is_merged = (mode == "word" and word_mode == "merge_scan")
+        for path, cat, sz, mi in probed:
+            sel = _count_sel_pages(page_range, mi["pages"]) if mode == "pdf" else mi["pages"]
+            if sel <= 0:
+                continue
+            active_docs += 1
+            total_pages += sel
+            likely_scan = (cat == "pdf" and mi["avg_chars"] < 15.0 and (sz / max(1, mi["pages"])) > 25000)
+            dens = compute_density_score(mi["avg_chars"], mi["avg_imgs"], likely_scan)
+            pk = estimate_scan_page_kb(
+                dpi, quality, eff_intensity, eff_gray, rotate_deg,
+                stamp_text, density=dens, area_ratio=mi["area_ratio"], engine=engine,
+            )
+            total_kb += sel * (pk + 0.55) + (0.0 if is_merged else 2.2)
+        if is_merged and active_docs > 0:
+            total_kb += 2.2
+        if total_pages == 0:
+            return {
+                "min_bytes": 0, "expected_bytes": 0, "max_bytes": 0,
+                "per_page_bytes": 0, "input_bytes": total_in, "files": len(probed),
+                "pages": 0, "exact_pages": all_exact, "output_files": 0,
+                "headline": "0 стр. в диапазоне",
+                "detail": f"Диапазон «{page_range}» пуст",
+            }
+        exp_b = max(2048, round(total_kb * 1024))
+        spread = 0.22 if all_exact else 0.34
+        min_b = round(exp_b * (1.0 - spread))
+        max_b = round(exp_b * (1.0 + spread))
+        per_p = exp_b // max(1, total_pages)
+        delta = _fmt_delta_pct(total_in, exp_b)
+        pref = "" if all_exact else "≈"
+        return {
+            "min_bytes": min_b, "expected_bytes": exp_b, "max_bytes": max_b,
+            "per_page_bytes": per_p, "input_bytes": total_in, "files": len(probed),
+            "pages": total_pages, "exact_pages": all_exact,
+            "output_files": 1 if is_merged else active_docs,
+            "headline": f"~{format_compact_size(exp_b)}  ({format_compact_size(min_b)}–{format_compact_size(max_b)})",
+            "detail": f"{pref}{total_pages} стр. • ~{format_compact_size(per_p)}/стр." + (f" • {delta}" if delta else ""),
+        }
+
+    if mode == "word":
+        total_kb = 0.0
+        total_pages = 0
+        for path, cat, sz, mi in probed:
+            total_pages += mi["pages"]
+            media_kb = (mi["media_bytes"] / 1024.0) * (0.15 if word_mode == "safe-transparent" else 1.05)
+            doc_kb = 52.0 + mi["pages"] * 24.0 + media_kb
+            if path.suffix.lower() in (".doc", ".rtf"):
+                doc_kb = max(doc_kb, (sz / 1024.0) * (0.65 if word_mode == "safe-transparent" else 0.95))
+            total_kb += doc_kb
+        exp_b = max(12288, round(total_kb * 1024))
+        min_b, max_b = round(exp_b * 0.65), round(exp_b * 1.45)
+        pref = "" if all_exact else "≈"
+        return {
+            "min_bytes": min_b, "expected_bytes": exp_b, "max_bytes": max_b,
+            "per_page_bytes": exp_b // max(1, total_pages),
+            "input_bytes": total_in, "files": len(probed), "pages": total_pages,
+            "exact_pages": all_exact, "output_files": len(probed),
+            "headline": f"~{format_compact_size(exp_b)}  ({format_compact_size(min_b)}–{format_compact_size(max_b)})",
+            "detail": f"{pref}{total_pages} стр. • векторный PDF ({len(probed)} файл.)",
+        }
+
+    if mode == "compress":
+        min_s = exp_s = max_s = 0.0
+        total_pages = 0
+        for _, _, sz, mi in probed:
+            total_pages += mi["pages"]
+            kb_p = (sz / 1024.0) / max(1, mi["pages"])
+            ratio = 0.80 if kb_p > 450 else (0.89 if kb_p > 120 else 0.96)
+            min_s += sz * max(0.55, ratio - 0.16)
+            exp_s += sz * ratio
+            max_s += sz
+        exp_b, min_b, max_b = round(exp_s), round(min_s), round(max_s)
+        return {
+            "min_bytes": min_b, "expected_bytes": exp_b, "max_bytes": max_b,
+            "per_page_bytes": exp_b // max(1, total_pages),
+            "input_bytes": total_in, "files": len(probed), "pages": total_pages,
+            "exact_pages": all_exact, "output_files": len(probed),
+            "headline": f"~{format_compact_size(exp_b)}  ({format_compact_size(min_b)}–{format_compact_size(max_b)})",
+            "detail": f"Исходно: {format_compact_size(total_in)} • {_fmt_delta_pct(total_in, exp_b)} (без потерь)",
+        }
+
+    if mode == "merge":
+        total_pages = sum(mi["pages"] for *_, mi in probed)
+        exp_b = max(2048, round(total_in * 0.99))
+        return {
+            "min_bytes": round(total_in * 0.94), "expected_bytes": exp_b,
+            "max_bytes": round(total_in * 1.02),
+            "per_page_bytes": exp_b // max(1, total_pages),
+            "input_bytes": total_in, "files": len(probed), "pages": total_pages,
+            "exact_pages": all_exact, "output_files": 1,
+            "headline": f"~{format_compact_size(exp_b)}  (1 файл)",
+            "detail": f"{len(probed)} PDF • {'' if all_exact else '≈'}{total_pages} стр. • без потерь",
+        }
+
+    if mode == "split":
+        chunk = max(1, int(split_every))
+        chunks_n = 0
+        total_pages = 0
+        exp_s = 0.0
+        for _, _, sz, mi in probed:
+            sel = _count_sel_pages(page_range, mi["pages"])
+            if sel <= 0:
+                continue
+            total_pages += sel
+            parts = (sel + chunk - 1) // chunk
+            chunks_n += parts
+            exp_s += sz * (sel / max(1, mi["pages"])) + parts * 4096.0
+        if chunks_n == 0:
+            return {
+                "min_bytes": 0, "expected_bytes": 0, "max_bytes": 0,
+                "per_page_bytes": 0, "input_bytes": total_in, "files": len(probed),
+                "pages": 0, "exact_pages": all_exact, "output_files": 0,
+                "headline": "0 стр. в диапазоне", "detail": f"Диапазон «{page_range}» пуст",
+            }
+        exp_b = max(2048, round(exp_s))
+        per_chunk = exp_b // chunks_n
+        return {
+            "min_bytes": round(exp_b * 0.85), "expected_bytes": exp_b,
+            "max_bytes": round(exp_b * 1.20),
+            "per_page_bytes": exp_b // max(1, total_pages),
+            "input_bytes": total_in, "files": len(probed), "pages": total_pages,
+            "exact_pages": all_exact, "output_files": chunks_n,
+            "headline": f"~{format_compact_size(exp_b)}  ({chunks_n} файлов)",
+            "detail": f"~{format_compact_size(per_chunk)} / файл • {total_pages} стр. (по {chunk} стр.)",
+        }
+
+    # md
+    md_b = 0.0
+    total_pages = 0
+    for _, cat, sz, mi in probed:
+        if cat in ("pdf", "word"):
+            sel = _count_sel_pages(page_range, mi["pages"]) if cat == "pdf" else mi["pages"]
+            total_pages += sel
+            ch = mi["avg_chars"] if mi["avg_chars"] > 20 else 1500.0
+            md_b += sel * (ch * 1.85 + 64.0)
+        elif cat == "html":
+            md_b += max(256.0, sz * 0.22)
+        elif cat == "epub":
+            md_b += max(512.0, sz * 0.35)
+        else:
+            md_b += max(128.0, sz * 0.98)
+    exp_b = max(256, round(md_b))
+    min_b, max_b = max(128, round(exp_b * 0.60)), round(exp_b * 1.55)
+    delta = _fmt_delta_pct(total_in, exp_b)
+    return {
+        "min_bytes": min_b, "expected_bytes": exp_b, "max_bytes": max_b,
+        "per_page_bytes": exp_b // max(1, total_pages or len(probed)),
+        "input_bytes": total_in, "files": len(probed), "pages": total_pages,
+        "exact_pages": all_exact, "output_files": len(probed),
+        "headline": f"~{format_compact_size(exp_b)}  ({format_compact_size(min_b)}–{format_compact_size(max_b)})",
+        "detail": f"UTF-8 Markdown • {len(probed)} файл." + (f" • {delta}" if delta else ""),
+    }

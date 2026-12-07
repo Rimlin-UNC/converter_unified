@@ -509,6 +509,11 @@ SCAN_PRESETS = _rtp.SCAN_PRESETS
 parse_page_range = _rtp.parse_page_range
 apply_office_stamp = _rtp.apply_office_stamp
 write_csv_report = _rtp.write_csv_report
+estimate_scan_page_kb = _rtp.estimate_scan_page_kb
+probe_document_info = _rtp.probe_document_info
+estimate_batch_size = _rtp.estimate_batch_size
+find_brand_logo_path = _rtp.find_brand_logo_path
+format_compact_size = _rtp.format_compact_size
 
 
 def print_environment_report(info=None, log_callback=print):
@@ -649,7 +654,7 @@ def reserve_markdown_path(source):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "4.1.0"
+VERSION = "4.2.0"
 WORD_SESSION_RECYCLE_EVERY = 50
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
@@ -4448,6 +4453,8 @@ def main(argv=None):
                         help='Папка сохранения для режимов merge/split')
     parser.add_argument('--report', type=str, default=None,
                         help='Сохранить Excel CSV-отчёт (UTF-8 BOM, разделитель ";")')
+    parser.add_argument('--estimate', action='store_true',
+                        help='Рассчитать прогноз итогового размера без конвертации и выйти')
     parser.add_argument('--force-ocr', action='store_true',
                         help='Принудительный OCR всех страниц PDF в режиме md')
     parser.add_argument('--ocr-lang', default=OCR_LANG_DEFAULT)
@@ -4504,6 +4511,46 @@ def main(argv=None):
     if args.gui:
         from converter_gui import launch_gui
         return launch_gui(initial_paths=args.files)
+
+    if args.estimate:
+        est_paths = []
+        if args.filelist:
+            for line in read_filelist(args.filelist):
+                line = line.strip().strip('"').strip("'")
+                if line:
+                    est_paths.append(line)
+        est_paths.extend(args.files)
+        est_items = []
+        if est_paths:
+            sr = scan_paths(est_paths, compress=(args.mode in ('compress', 'merge', 'split')))
+            for cat, plist in sr.items():
+                for fp in plist:
+                    try:
+                        sz = fp.stat().st_size
+                    except OSError:
+                        sz = 0
+                    est_items.append({"path": fp, "category": cat, "size": sz})
+        est_mode = args.mode or "word"
+        est_wm = args.word_mode or "scan"
+        est_dpi = args.dpi if args.dpi is not None else (150 if est_mode == "pdf" else 200)
+        est_q = args.quality if args.quality is not None else (55 if est_mode == "pdf" else 75)
+        est_inten = SCAN_PRESETS[args.preset]["intensity"] if args.preset else 0.25
+        est_gray = True if est_mode == "pdf" else bool(args.grayscale)
+        est = _rtp.estimate_batch_size(
+            est_items, mode=est_mode, word_mode=est_wm,
+            dpi=est_dpi, quality=est_q, intensity=est_inten,
+            grayscale=est_gray, stamp_text=args.stamp,
+            page_range=args.pages, split_every=args.split_every,
+            engine="python",
+        )
+        print(
+            f"ESTIMATE expected_bytes={est['expected_bytes']} "
+            f"min_bytes={est['min_bytes']} max_bytes={est['max_bytes']} "
+            f"pages={est['pages']} files={est['files']} "
+            f"exact={1 if est['exact_pages'] else 0} | "
+            f"{est['headline']} ({est['detail']})"
+        )
+        return 0
 
     if args.threads < 1:
         parser.error("--threads должен быть больше нуля")

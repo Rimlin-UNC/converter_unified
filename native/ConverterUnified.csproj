@@ -40,7 +40,13 @@
     <Compile Include="Program.cs" />
     <Compile Include="RuntimeProfile.cs" />
     <Compile Include="ScanEffects.cs" />
+    <Compile Include="SizeEstimator.cs" />
     <Compile Include="WordInterop.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('..\assets\brand_logo.png')">
+    <EmbeddedResource Include="..\assets\brand_logo.png">
+      <LogicalName>brand_logo.png</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
   <ItemGroup Condition="Exists('.build-cache\pdfium.dll.deflate')">
     <EmbeddedResource Include=".build-cache\pdfium.dll.deflate">

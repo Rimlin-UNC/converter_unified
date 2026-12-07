@@ -190,13 +190,25 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("Из кэша:", batch_cs)
         self.assertIn("RuntimeProfile.RequireValid()", batch_cs)
 
-        # Версия 4.1.0 + потоковый StreamingPdfWriter + WordComSession + PdfiumLock
-        self.assertIn('Version = "4.1.0"', models_cs)
+        # Версия 4.2.0 + потоковый StreamingPdfWriter + WordComSession + PdfiumLock + SizeEstimator + логотип
+        self.assertIn('Version = "4.2.0"', models_cs)
         self.assertIn("WordComSession", word_cs)
         self.assertIn("PdfiumLock", pdf_cs)
         self.assertIn("SplitPdfLossless", pdf_cs)
+        self.assertIn("ProbePdfMetrics", pdf_cs)
         writer_cs = (NATIVE_DIR / "PdfWriter.cs").read_text(encoding="utf-8")
         self.assertIn("class StreamingPdfWriter", writer_cs)
+        est_cs = (NATIVE_DIR / "SizeEstimator.cs").read_text(encoding="utf-8")
+        self.assertIn("EstimateBatch", est_cs)
+        self.assertIn("EstimateScanPageKb", est_cs)
+        main_cs = (NATIVE_DIR / "MainForm.cs").read_text(encoding="utf-8")
+        self.assertIn("brand_logo.png", main_cs)
+        self.assertIn("UpdateSizeEstimate", main_cs)
+        self.assertTrue((ROOT / "assets" / "brand_logo.png").is_file())
+        ps1_text = (NATIVE_DIR / "build-native.ps1").read_text(encoding="utf-8-sig")
+        csproj_text = (NATIVE_DIR / "ConverterUnified.csproj").read_text(encoding="utf-8")
+        self.assertIn("brand_logo.png", ps1_text)
+        self.assertIn("brand_logo.png", csproj_text)
 
         # Проверка распределённой маскировки бренда (без открытых литералов вне AssemblyInfo.cs)
         import hashlib

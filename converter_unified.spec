@@ -20,6 +20,7 @@ from PyInstaller.utils.hooks import (
 
 ROOT = Path(SPECPATH).resolve()
 ICON_PATH = ROOT / "ConverterUnified.ico"
+LOGO_PATH = ROOT / "assets" / "brand_logo.png"
 BUILD_MODE = os.environ.get("CONVERTER_BUILD_MODE", "onefile").strip().lower()
 if BUILD_MODE not in ("onefile", "onedir"):
     raise ValueError(f"Unsupported CONVERTER_BUILD_MODE={BUILD_MODE!r}")
@@ -28,6 +29,8 @@ INCLUDE_EXTRAS = os.environ.get("CONVERTER_INCLUDE_EXTRAS", "0").strip().lower()
 )
 
 datas = []
+if LOGO_PATH.is_file():
+    datas.append((str(LOGO_PATH), "assets"))
 binaries = []
 hiddenimports = [
     "_rt_profile",
@@ -40,6 +43,7 @@ hiddenimports = [
     "sqlite3",
     "pytesseract",
     "PIL",
+    "PIL.ImageTk",
     "PIL._tkinter_finder",
     "win32com",
     "win32com.client",
@@ -288,8 +292,8 @@ if os.name == "nt":
         )
         _win_version_info = VSVersionInfo(
             ffi=FixedFileInfo(
-                filevers=(4, 1, 0, 0),
-                prodvers=(4, 1, 0, 0),
+                filevers=(4, 2, 0, 0),
+                prodvers=(4, 2, 0, 0),
                 mask=0x3F,
                 flags=0x0,
                 OS=0x40004,
@@ -304,12 +308,12 @@ if os.name == "nt":
                         [
                             StringStruct("CompanyName", 'ООО "Ямастер"'),
                             StringStruct("FileDescription", "Converter Unified — пакетная обработка документов, PDF и OCR"),
-                            StringStruct("FileVersion", "4.1.0.0"),
+                            StringStruct("FileVersion", "4.2.0.0"),
                             StringStruct("InternalName", "ConverterUnified"),
                             StringStruct("LegalCopyright", '© 2026 ООО "Ямастер" — https://ymaster.ru/'),
                             StringStruct("OriginalFilename", "ConverterUnified.exe"),
                             StringStruct("ProductName", "Converter Unified"),
-                            StringStruct("ProductVersion", "4.1.0.0"),
+                            StringStruct("ProductVersion", "4.2.0.0"),
                         ],
                     )
                 ]),

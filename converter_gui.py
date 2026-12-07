@@ -792,7 +792,13 @@ class ConverterApp:
         self.summary_var = tk.StringVar(value="Файлы не выбраны")
         self.status_var = tk.StringVar(value="Готов к работе")
         self.env_badge_var = tk.StringVar(value="Проверка окружения…")
+        self.estimate_headline_var = tk.StringVar(value="расчёт…")
+        self.estimate_detail_var = tk.StringVar(value="")
         self.progress_var = tk.DoubleVar(value=0.0)
+        self._meta_cache = {}
+        self._logo_photo = None
+        self._about_logo_photo = None
+        self.logo_widget = None
 
         self._setup_styles()
         self._build_layout()
@@ -800,6 +806,19 @@ class ConverterApp:
         self._refresh_tree()
 
         self.filter_var.trace_add("write", lambda *_a: self._refresh_tree())
+        for _v in (
+            self.mode_var,
+            self.word_mode_var,
+            self.dpi_var,
+            self.quality_var,
+            self.rotation_var,
+            self.artifact_var,
+            self.grayscale_var,
+            self.rules_var,
+        ):
+            if hasattr(_v, "trace_add"):
+                _v.trace_add("write", lambda *_a: self._update_size_estimate())
+        self._update_size_estimate()
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(60, self._poll_queue)
@@ -909,13 +928,42 @@ class ConverterApp:
         container.rowconfigure(1, weight=4)
         container.rowconfigure(4, weight=2)
 
-        # ---- 0. Шапка ----
+        # ---- 0. Шапка с кликабельным логотипом разработчика ----
         header = ttk.Frame(container, style="App.TFrame")
         header.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         header.columnconfigure(0, weight=1)
 
-        title_box = ttk.Frame(header, style="App.TFrame")
-        title_box.grid(row=0, column=0, sticky="w")
+        brand_row = ttk.Frame(header, style="App.TFrame")
+        brand_row.grid(row=0, column=0, sticky="w")
+
+        self._logo_photo = self._load_logo_photo(max_w=66, max_h=52)
+        if self._logo_photo is not None:
+            logo_card = tk.Frame(
+                brand_row,
+                bg="#ffffff",
+                highlightbackground="#cbd5e1",
+                highlightthickness=1,
+                padx=3,
+                pady=2,
+                cursor="hand2",
+            )
+            logo_card.pack(side="left", padx=(0, 10))
+            self.logo_widget = ttk.Label(
+                logo_card,
+                image=self._logo_photo,
+                style="Card.TLabel",
+                cursor="hand2",
+            )
+            self.logo_widget.pack()
+            logo_card.bind("<Button-1>", lambda _e: self._open_vendor_site())
+            self.logo_widget.bind("<Button-1>", lambda _e: self._open_vendor_site())
+            logo_card.bind("<Enter>", lambda _e: logo_card.configure(highlightbackground="#f59e0b"))
+            logo_card.bind("<Leave>", lambda _e: logo_card.configure(highlightbackground="#cbd5e1"))
+            self.logo_widget.bind("<Enter>", lambda _e: logo_card.configure(highlightbackground="#f59e0b"))
+            self.logo_widget.bind("<Leave>", lambda _e: logo_card.configure(highlightbackground="#cbd5e1"))
+
+        title_box = ttk.Frame(brand_row, style="App.TFrame")
+        title_box.pack(side="left")
         title_line = ttk.Frame(title_box, style="App.TFrame")
         title_line.pack(anchor="w")
         ttk.Label(
@@ -927,8 +975,10 @@ class ConverterApp:
             title_line,
             text=f"  •  {_rtp.owner_name()}",
             style="Sub.TLabel",
+            cursor="hand2",
         )
         self.brand_header_label.pack(side="left", pady=(4, 0))
+        self.brand_header_label.bind("<Button-1>", lambda _e: self._open_vendor_site())
         ttk.Label(
             title_box,
             text="Word → PDF с эффектом скана, обработка PDF и OCR-распознавание документов",
@@ -1134,6 +1184,40 @@ class ConverterApp:
         self.params_col.columnconfigure(1, weight=1)
         self.params_col.columnconfigure(3, weight=1)
 
+        # ---- 2b. Живой прогноз итогового размера ----
+        est_bar = tk.Frame(
+            opts_card,
+            bg="#eff6ff",
+            highlightbackground="#93c5fd",
+            highlightthickness=1,
+            padx=10,
+            pady=5,
+        )
+        est_bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        ttk.Label(
+            est_bar,
+            text="Возможный размер:",
+            background="#eff6ff",
+            foreground="#1e40af",
+            font=(self.font_family, 9, "bold"),
+        ).pack(side="left", padx=(0, 6))
+        self.estimate_headline_label = ttk.Label(
+            est_bar,
+            textvariable=self.estimate_headline_var,
+            background="#eff6ff",
+            foreground="#0f172a",
+            font=(self.font_family, 9, "bold"),
+        )
+        self.estimate_headline_label.pack(side="left", padx=(0, 10))
+        self.estimate_detail_label = ttk.Label(
+            est_bar,
+            textvariable=self.estimate_detail_var,
+            background="#eff6ff",
+            foreground="#475569",
+            font=(self.font_family, 8),
+        )
+        self.estimate_detail_label.pack(side="left")
+
         # ---- 3. Панель действий ----
         actions = ttk.Frame(container, style="App.TFrame")
         actions.grid(row=3, column=0, sticky="ew", pady=(0, 8))
@@ -1265,19 +1349,151 @@ class ConverterApp:
         except Exception:
             pass
 
+    def _load_logo_photo(self, max_w=66, max_h=52):
+        logo_path = _rtp.find_brand_logo_path()
+        if logo_path is None:
+            return None
+        try:
+            from PIL import Image, ImageTk
+            with Image.open(logo_path) as raw:
+                im = raw.convert("RGBA")
+                scale = min(max_w / max(1, im.width), max_h / max(1, im.height))
+                nw = max(1, round(im.width * scale))
+                nh = max(1, round(im.height * scale))
+                res = im.resize((nw, nh), Image.Resampling.LANCZOS)
+                return ImageTk.PhotoImage(res, master=self.root)
+        except Exception:
+            try:
+                if hasattr(self.tk, "PhotoImage"):
+                    return self.tk.PhotoImage(file=str(logo_path), master=self.root)
+            except Exception:
+                return None
+        return None
+
+    def _safe_float(self, text, default, lo, hi):
+        try:
+            val = float(str(text).strip().replace(",", "."))
+            return max(lo, min(hi, val))
+        except Exception:
+            return default
+
+    def _safe_int(self, text, default, lo, hi):
+        try:
+            val = int(round(float(str(text).strip().replace(",", "."))))
+            return max(lo, min(hi, val))
+        except Exception:
+            return default
+
+    def _update_size_estimate(self):
+        try:
+            mode = self.mode_var.get()
+            wm = self._selected_word_mode_key()
+            dpi = self._safe_int(self.dpi_var.get(), 150, 48, 600)
+            quality = self._safe_int(self.quality_var.get(), 55, 15, 95)
+            intensity = self._safe_float(self.artifact_var.get(), 0.25, 0.0, 1.0)
+            rot = abs(self._safe_float(self.rotation_var.get(), 0.0, -15.0, 15.0))
+            gray = bool(self.grayscale_var.get())
+            checked_items = [e for e in self.model.entries if e.checked]
+            est = _rtp.estimate_batch_size(
+                checked_items,
+                mode=mode,
+                word_mode=wm,
+                dpi=dpi,
+                quality=quality,
+                intensity=intensity,
+                grayscale=gray,
+                rotate_deg=rot,
+                meta_cache=self._meta_cache,
+                engine="python",
+            )
+            self.estimate_headline_var.set(tk_safe(est["headline"]))
+            self.estimate_detail_var.set(tk_safe(est["detail"]))
+        except Exception:
+            pass
+
     def _show_about(self):
         from tkinter import messagebox
         _rtp.require_valid()
-        msg = (
-            f"Converter Unified v{cu.VERSION}\n\n"
-            f"Разработчик: {_rtp.owner_name()}\n"
-            f"Официальный сайт: {_rtp.site_url()}\n"
-            f"Год создания: {_rtp.release_year()}\n"
-            f"Цифровой ключ целостности: OK [{_rtp.key_fingerprint()}]\n\n"
-            f"Открыть сайт {_rtp.site_url()}?"
+        if not hasattr(self.tk, "Toplevel"):
+            msg = (
+                f"Converter Unified v{cu.VERSION}\n\n"
+                f"Разработчик: {_rtp.owner_name()}\n"
+                f"Официальный сайт: {_rtp.site_url()}\n"
+                f"Год создания: {_rtp.release_year()}\n"
+                f"Цифровой ключ целостности: OK [{_rtp.key_fingerprint()}]\n\n"
+                f"Открыть сайт {_rtp.site_url()}?"
+            )
+            if messagebox.askyesno("О программе — Converter Unified", msg, parent=self.root):
+                self._open_vendor_site()
+            return
+
+        tk, ttk = self.tk, self.ttk
+        win = tk.Toplevel(self.root)
+        win.title("О программе — Converter Unified")
+        win.configure(bg="#ffffff")
+        win.resizable(False, False)
+        win.transient(self.root)
+        win.grab_set()
+
+        body = ttk.Frame(win, style="Card.TFrame", padding=18)
+        body.pack(fill="both", expand=True)
+
+        self._about_logo_photo = self._load_logo_photo(max_w=190, max_h=156)
+        if self._about_logo_photo is not None:
+            pic = ttk.Label(
+                body,
+                image=self._about_logo_photo,
+                style="Card.TLabel",
+                cursor="hand2",
+            )
+            pic.pack(pady=(0, 10))
+            pic.bind("<Button-1>", lambda _e: self._open_vendor_site())
+
+        ttk.Label(
+            body,
+            text=f"Converter Unified  v{cu.VERSION}",
+            background="#ffffff",
+            foreground="#0f172a",
+            font=(self.font_family, 13, "bold"),
+        ).pack()
+        ttk.Label(
+            body,
+            text=(
+                f"Разработчик: {_rtp.owner_name()}  •  Год: {_rtp.release_year()}\n"
+                f"Цифровой ключ целостности: OK [{_rtp.key_fingerprint()}]"
+            ),
+            background="#ffffff",
+            foreground="#475569",
+            justify="center",
+            font=(self.font_family, 9),
+        ).pack(pady=(4, 4))
+        lnk = ttk.Label(
+            body,
+            text=_rtp.site_url(),
+            background="#ffffff",
+            foreground="#2563eb",
+            cursor="hand2",
+            font=(self.font_family, 10, "underline"),
         )
-        if messagebox.askyesno("О программе — Converter Unified", msg, parent=self.root):
-            self._open_vendor_site()
+        lnk.pack(pady=(0, 10))
+        lnk.bind("<Button-1>", lambda _e: self._open_vendor_site())
+
+        ttk.Label(
+            body,
+            text=(
+                "Нажмите на логотип или ссылку, чтобы открыть официальный сайт.\n"
+                "Встроен калиброванный прогноз итогового размера документа."
+            ),
+            background="#ffffff",
+            foreground="#64748b",
+            justify="center",
+            font=(self.font_family, 8),
+        ).pack(pady=(0, 12))
+
+        btns = ttk.Frame(body, style="Card.TFrame")
+        btns.pack()
+        ttk.Button(btns, text="Открыть сайт", command=self._open_vendor_site).pack(side="left", padx=(0, 8))
+        ttk.Button(btns, text="Закрыть", command=win.destroy).pack(side="left")
 
     def verify_brand_presence(self) -> bool:
         if not _rtp.ensure_verified():
@@ -1285,11 +1501,15 @@ class ConverterApp:
         head = str(self.brand_header_label.cget("text"))
         copy_t = str(self.footer_copy_label.cget("text"))
         link_t = str(self.footer_link_label.cget("text"))
+        est_t = str(self.estimate_headline_var.get())
+        logo_ok = (_rtp.find_brand_logo_path() is None) or (self.logo_widget is not None)
         return (
             _rtp.owner_name() in head
             and _rtp.owner_name() in copy_t
             and _rtp.release_year() in copy_t
             and _rtp.site_url() in link_t
+            and bool(est_t.strip())
+            and logo_ok
         )
 
     def _selected_word_mode_key(self):
@@ -1635,6 +1855,8 @@ class ConverterApp:
             self.file_tree.heading("check", text=CHECK_ON if all_on else CHECK_OFF)
         else:
             self.file_tree.heading("check", text=CHECK_ON)
+
+        self._update_size_estimate()
 
     def _refresh_tree(self):
         mode = self.mode_var.get()
@@ -2484,6 +2706,16 @@ def launch_gui(initial_paths=None, smoke_test=False):
                     app._on_mode_change()
             app._parse_params()
         assert app.verify_brand_presence(), "Brand verification failed in GUI"
+        # Проверяем, что прогноз размера пересчитывается при изменении параметров
+        app.mode_var.set("pdf")
+        app._on_mode_change()
+        app.dpi_var.set("100")
+        app.quality_var.set("40")
+        est_low = app.estimate_headline_var.get()
+        app.dpi_var.set("300")
+        app.quality_var.set("85")
+        est_high = app.estimate_headline_var.get()
+        assert est_low != est_high, f"Expected estimate to change: {est_low!r} vs {est_high!r}"
         root.update_idletasks()
         root.destroy()
         print("GUI_SMOKE_OK")

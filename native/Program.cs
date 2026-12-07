@@ -35,7 +35,7 @@ namespace ConverterUnified
             "--color", "--grayscale", "--rotate", "--pages", "--stamp", "--split-every",
             "--ocr-dpi", "--ocr-lang", "--force-ocr", "--output", "-o", "--keep-tree",
             "--no-overwrite", "--no-cache", "--recursive", "-r", "--merge-name",
-            "--threads", "-j", "--report"
+            "--threads", "-j", "--report", "--estimate"
         };
 
         [STAThread]
@@ -182,6 +182,7 @@ namespace ConverterUnified
 
             BatchOptions opts = new BatchOptions();
             List<string> inputs = new List<string>();
+            bool estimateOnly = false;
 
             try
             {
@@ -335,6 +336,11 @@ namespace ConverterUnified
                         opts.ReportPath = RequireValue(args, ref i, a);
                         continue;
                     }
+                    if (a == "--estimate")
+                    {
+                        estimateOnly = true;
+                        continue;
+                    }
                     inputs.Add(a);
                 }
             }
@@ -342,6 +348,23 @@ namespace ConverterUnified
             {
                 Console.Error.WriteLine("Ошибка параметров: " + ex.Message);
                 return 2;
+            }
+
+            if (estimateOnly)
+            {
+                List<FileItem> estItems = new List<FileItem>();
+                if (inputs.Count > 0)
+                {
+                    int su, sg;
+                    estItems = FileScanner.ScanPaths(inputs, opts.Recursive, true, out su, out sg);
+                }
+                SizeEstimate est = SizeEstimator.EstimateBatch(estItems, opts);
+                Console.WriteLine(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "ESTIMATE expected_bytes={0} min_bytes={1} max_bytes={2} pages={3} files={4} exact={5} | {6} ({7})",
+                    est.ExpectedBytes, est.MinBytes, est.MaxBytes, est.TotalPages, est.FileCount,
+                    est.ExactPages ? 1 : 0, est.Headline, est.Detail));
+                return 0;
             }
 
             if (inputs.Count == 0)
@@ -478,6 +501,7 @@ namespace ConverterUnified
             Console.WriteLine("  --no-cache                                Не использовать кэш");
             Console.WriteLine("  --merge-name <имя>                        Имя объединённого PDF");
             Console.WriteLine("  --report <файл.csv>                       Сохранить Excel CSV-отчёт (UTF-8 BOM)");
+            Console.WriteLine("  --estimate                                Рассчитать прогноз итогового размера без конвертации");
             Console.WriteLine("  --check                                   Диагностика среды");
             Console.WriteLine("  --gui / --gui-smoke                       Запуск GUI / smoke-проверка окна");
             Console.WriteLine("  -v, --version / -h, --help                Версия / справка");

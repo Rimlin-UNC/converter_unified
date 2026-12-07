@@ -104,7 +104,7 @@ def main():
         ver = run_exe(exe, root, "--version")
         cold_ms = (time.perf_counter() - t0) * 1000.0
         assert "Converter Unified" in ver.stdout, ver.stdout
-        assert "4.1.0" in ver.stdout, ver.stdout
+        assert "4.2.0" in ver.stdout, ver.stdout
         assert "https://ymaster.ru/" in ver.stdout, ver.stdout
         assert "2026" in ver.stdout, ver.stdout
         is_native = "(native)" in ver.stdout.lower()
@@ -167,22 +167,42 @@ def main():
             assert len(cdoc) == 1
         print("  [OK] --mode compress")
 
+        # 4a. --estimate calibration & live sensitivity check vs actual output
+        import re as _re
+        est_lo = run_exe(exe, root, "--estimate", "--mode", "pdf", "--dpi", "100", "--quality", "40", pdf)
+        est_hi = run_exe(exe, root, "--estimate", "--mode", "pdf", "--dpi", "300", "--quality", "85", pdf)
+        m_lo = _re.search(r"expected_bytes=(\d+)", est_lo.stdout)
+        m_hi = _re.search(r"expected_bytes=(\d+)", est_hi.stdout)
+        assert m_lo and m_hi, (est_lo.stdout, est_hi.stdout)
+        assert int(m_hi.group(1)) > int(m_lo.group(1)) * 3, (est_lo.stdout, est_hi.stdout)
+
+        est_std = run_exe(
+            exe, root, "--estimate", "--mode", "pdf", "--preset", "economy",
+            "--dpi", "120", "--stamp", "КОПИЯ ВЕРНА", pdf,
+        )
+        m_std = _re.search(r"expected_bytes=(\d+)", est_std.stdout)
+        assert m_std, est_std.stdout
+        est_pred_b = int(m_std.group(1))
+
         run_exe(
             exe, root, "--auto", "--mode", "pdf", "--preset", "economy",
-            "--dpi", "72", "--stamp", "КОПИЯ ВЕРНА", "--report", root / "rep.csv", pdf,
+            "--dpi", "120", "--stamp", "КОПИЯ ВЕРНА", "--report", root / "rep.csv", pdf,
         )
         scans = [
             p for p in root.iterdir()
             if p.name.startswith("Договор [3]_скан_") and p.name.endswith("KB.pdf")
         ]
         assert len(scans) == 1, list(root.iterdir())
+        actual_scan_b = scans[0].stat().st_size
+        est_err_pct = abs(est_pred_b - actual_scan_b) / max(1, actual_scan_b) * 100.0
+        est_ratio_info = f"est={est_pred_b//1024}KB/act={actual_scan_b//1024}KB(err={est_err_pct:.1f}%)"
         rep_raw = (root / "rep.csv").read_bytes()
         assert rep_raw.startswith(b"\xef\xbb\xbf") and ";" in rep_raw.decode("utf-8-sig")
         with pymupdf.open(scans[0]) as sdoc:
             assert len(sdoc) == 1
             meta = sdoc.metadata or {}
             assert "ymaster.ru" in (meta.get("producer", "") + meta.get("creator", "")), meta
-        print("  [OK] --mode pdf (preset + stamp + metadata + CSV):", scans[0].name)
+        print(f"  [OK] --mode pdf (preset + stamp + metadata + CSV + estimate {est_ratio_info}):", scans[0].name)
 
         # 4b. --mode merge & --mode split
         mp1 = root / "m1.pdf"
@@ -272,7 +292,7 @@ def main():
         print(
             f"::notice title=EXE Smoke ({bundle_kind})::"
             f"kind={bundle_kind} | exe={exe_mb:.1f}MB | total={total_mb:.1f}MB | "
-            f"start_cold={cold_ms:.0f}ms | start_warm={warm_ms:.0f}ms",
+            f"start_cold={cold_ms:.0f}ms | start_warm={warm_ms:.0f}ms | {est_ratio_info}",
             flush=True,
         )
     print("ALL EXE SMOKE TESTS PASSED!")

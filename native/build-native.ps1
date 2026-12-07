@@ -184,6 +184,7 @@ $csFiles = @(
     "PdfWriter.cs",
     "ScanEffects.cs",
     "PdfEngine.cs",
+    "SizeEstimator.cs",
     "WordInterop.cs",
     "MarkdownConverters.cs",
     "BatchProcessor.cs",
@@ -215,6 +216,10 @@ if (-not [string]::IsNullOrWhiteSpace($IconPath) -and (Test-Path $IconPath)) {
 }
 if (-not [string]::IsNullOrWhiteSpace($deflateRes) -and (Test-Path $deflateRes)) {
     $cscArgs += "/resource:$deflateRes,pdfium.dll.deflate"
+}
+$logoRes = Join-Path $RepoRoot "assets\brand_logo.png"
+if (Test-Path $logoRes) {
+    $cscArgs += "/resource:$logoRes,brand_logo.png"
 }
 $cscArgs += $csFiles
 
