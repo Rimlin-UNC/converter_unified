@@ -6,14 +6,18 @@
 #
 # Примеры:
 #   .\scripts\build-windows.ps1
+#   .\scripts\build-windows.ps1 -Mode native             # только ~4 МБ C# .exe (без Python!)
+#   .\scripts\build-windows.ps1 -Mode onefile            # только облегчённый Python ~36-45 МБ .exe
 #   .\scripts\build-windows.ps1 -Mode onedir -SkipTests
 #   .\scripts\build-windows.ps1 -Benchmark -SaveBaseline
-#   .\scripts\build-windows.ps1 -Benchmark -PublishTag v3.6.0
+#   .\scripts\build-windows.ps1 -Benchmark -PublishTag v4.0.0
 
 param(
-    [ValidateSet('all', 'onefile', 'onedir')]
+    [ValidateSet('all', 'native', 'onefile', 'onedir')]
     [string]$Mode = 'all',
     [switch]$InstallDeps,
+    [switch]$IncludeExtras,
+    [switch]$SkipPdfium,
     [switch]$SkipTests,
     [switch]$SkipSmoke,
     [switch]$Benchmark,
@@ -29,26 +33,48 @@ Push-Location $root
 try {
     $env:PYTHONUTF8 = '1'
     $env:PYTHONIOENCODING = 'utf-8'
-
-    $venvPy = Join-Path $root '.venv\Scripts\python.exe'
-    if (Test-Path -LiteralPath $venvPy -PathType Leaf) {
-        $py = $venvPy
+    if ($IncludeExtras) {
+        $env:CONVERTER_INCLUDE_EXTRAS = '1'
     } else {
-        $py = 'python'
+        $env:CONVERTER_INCLUDE_EXTRAS = '0'
     }
 
-    Write-Host "Python: $py" -ForegroundColor Cyan
-    & $py --version
-    if ($LASTEXITCODE -ne 0) { throw 'Python не найден. Запустите setup.cmd или установите Python 3.12.' }
+    $needsPython = ($Mode -ne 'native') -or (-not $SkipTests) -or (-not $SkipSmoke) -or $Benchmark -or $InstallDeps
+    $py = $null
+    if ($needsPython) {
+        $venvPy = Join-Path $root '.venv\Scripts\python.exe'
+        if (Test-Path -LiteralPath $venvPy -PathType Leaf) {
+            $py = $venvPy
+        } else {
+            $py = 'python'
+        }
 
-    if ($InstallDeps) {
+        Write-Host "Python: $py" -ForegroundColor Cyan
+        & $py --version
+        if ($LASTEXITCODE -ne 0) {
+            if ($Mode -eq 'native') {
+                Write-Host 'Python не найден — пропускаем Python-тесты и собираем только нативный C# .exe.' -ForegroundColor Yellow
+                $py = $null
+            } else {
+                throw 'Python не найден. Для сборки без Python используйте -Mode native.'
+            }
+        }
+    }
+
+    if ($py -and $InstallDeps) {
         & $py -m pip install -r requirements-windows.txt
         if ($LASTEXITCODE -ne 0) { throw 'pip install requirements failed' }
-        & $py -m pip install 'pyinstaller>=6.10'
-        if ($LASTEXITCODE -ne 0) { throw 'pip install pyinstaller failed' }
+        if ($IncludeExtras) {
+            & $py -m pip install -r requirements-extra.txt
+            if ($LASTEXITCODE -ne 0) { throw 'pip install requirements-extra failed' }
+        }
+        if ($Mode -in @('all', 'onefile', 'onedir')) {
+            & $py -m pip install 'pyinstaller>=6.10'
+            if ($LASTEXITCODE -ne 0) { throw 'pip install pyinstaller failed' }
+        }
         & $py -m pip check
         if ($LASTEXITCODE -ne 0) { throw 'pip check failed' }
-    } else {
+    } elseif ($py -and ($Mode -in @('all', 'onefile', 'onedir'))) {
         & $py -c 'import PyInstaller' 2>$null
         if ($LASTEXITCODE -ne 0) {
             Write-Host 'Устанавливаем PyInstaller...' -ForegroundColor Yellow
@@ -57,7 +83,7 @@ try {
         }
     }
 
-    if (-not $SkipTests) {
+    if ($py -and (-not $SkipTests)) {
         Write-Host "`n[1/4] Автотесты (unittest)..." -ForegroundColor Cyan
         & $py -m unittest discover -s tests -v
         if ($LASTEXITCODE -ne 0) { throw 'Unit tests failed' }
@@ -66,7 +92,7 @@ try {
     $outPath = Join-Path $root $OutDir
     New-Item -ItemType Directory -Force -Path $outPath | Out-Null
 
-    if ($Benchmark) {
+    if ($py -and $Benchmark) {
         Write-Host "`n[2/4] Бенчмарк OCR (CER / WER / мс на страницу)..." -ForegroundColor Cyan
         $benchJson = Join-Path $outPath 'ocr-benchmark-windows.json'
         $benchArgs = @('benchmarks/ocr_benchmark.py', '--save-json', $benchJson)
@@ -82,9 +108,23 @@ try {
         }
     }
 
-    Write-Host "`n[3/4] Генерация иконки и сборка PyInstaller ($Mode)..." -ForegroundColor Cyan
-    & $py scripts/make_icon.py ConverterUnified.ico
-    if ($LASTEXITCODE -ne 0) { throw 'make_icon failed' }
+    Write-Host "`n[3/4] Генерация иконки и сборка ($Mode)..." -ForegroundColor Cyan
+    if ($py) {
+        & $py scripts/make_icon.py ConverterUnified.ico
+        if ($LASTEXITCODE -ne 0) { throw 'make_icon failed' }
+    }
+
+    if ($Mode -in @('all', 'native')) {
+        Write-Host "`n  -> Нативный C# (.NET 4.8) .exe..." -ForegroundColor Cyan
+        $nativeArgs = @{ OutDir = $outPath; ExeName = 'ConverterUnified-native.exe' }
+        if ($SkipPdfium) { $nativeArgs['SkipPdfium'] = $true }
+        & (Join-Path $root 'native\build-native.ps1') @nativeArgs
+        if ($LASTEXITCODE -ne 0) { throw 'Native C# build failed' }
+        if ($py -and (-not $SkipSmoke) -and (-not $SkipPdfium)) {
+            & $py tests/smoke_exe.py (Join-Path $outPath 'ConverterUnified-native.exe')
+            if ($LASTEXITCODE -ne 0) { throw 'Smoke test native failed' }
+        }
+    }
 
     if ($Mode -in @('all', 'onefile')) {
         $env:CONVERTER_BUILD_MODE = 'onefile'

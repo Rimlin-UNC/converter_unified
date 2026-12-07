@@ -38,8 +38,13 @@ MANIFEST
 .converter_cache.db-*
 .converter_corrections.db
 .converter_corrections.db-*
+.converter_native_cache.json
 ConverterUnified.exe
+ConverterUnified-native.exe
 ConverterUnified.ico
+native/.build-cache/
+native/bin/
+native/obj/
 benchmarks/_generated/
 dist_onefile/
 dist_onedir/

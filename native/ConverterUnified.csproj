@@ -1,0 +1,50 @@
+<Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props"
+          Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Release</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">x64</Platform>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>ConverterUnified</RootNamespace>
+    <AssemblyName>ConverterUnified-native</AssemblyName>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <LangVersion>5</LangVersion>
+    <FileAlignment>512</FileAlignment>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <Deterministic>true</Deterministic>
+    <Optimize>true</Optimize>
+    <OutputPath>..\dist\native-msbuild\</OutputPath>
+    <PlatformTarget>x64</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <ApplicationIcon Condition="Exists('..\ConverterUnified.ico')">..\ConverterUnified.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Xml" />
+    <Reference Include="System.Xml.Linq" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="AssemblyInfo.cs" />
+    <Compile Include="BatchProcessor.cs" />
+    <Compile Include="MainForm.cs" />
+    <Compile Include="MarkdownConverters.cs" />
+    <Compile Include="Models.cs" />
+    <Compile Include="PdfEngine.cs" />
+    <Compile Include="PdfWriter.cs" />
+    <Compile Include="Program.cs" />
+    <Compile Include="ScanEffects.cs" />
+    <Compile Include="WordInterop.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="Exists('.build-cache\pdfium.dll.deflate')">
+    <EmbeddedResource Include=".build-cache\pdfium.dll.deflate">
+      <LogicalName>pdfium.dll.deflate</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>

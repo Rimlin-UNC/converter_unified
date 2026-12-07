@@ -11,11 +11,15 @@
 import io
 import json
 import os
+import random
 import sys
 from pathlib import Path
 
-import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+try:
+    import numpy as np
+except ImportError:
+    np = None
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 import pymupdf
 
 for _stream in (sys.stdout, sys.stderr):
@@ -101,19 +105,41 @@ def _save_image_pdf(images, out_pdf, dpi=200):
 def _degrade_noisy_low_contrast(img, rng):
     """Имитирует шумную малоконтрастную ксерокопию (детерминированно)."""
     blurred = img.filter(ImageFilter.GaussianBlur(radius=0.8))
-    arr = np.array(blurred, dtype=np.float32)
-    # Лёгкий градиент освещённости слева направо
-    grad = np.linspace(-10.0, 12.0, arr.shape[1], dtype=np.float32)[None, :, None]
-    noise = rng.normal(0.0, 16.0, arr.shape).astype(np.float32)
-    arr = np.clip(arr + grad + noise, 0, 255).astype(np.uint8)
-    out = Image.fromarray(arr)
+    if np is not None:
+        arr = np.array(blurred, dtype=np.float32)
+        # Лёгкий градиент освещённости слева направо
+        grad = np.linspace(-10.0, 12.0, arr.shape[1], dtype=np.float32)[None, :, None]
+        noise = rng.normal(0.0, 16.0, arr.shape).astype(np.float32)
+        arr = np.clip(arr + grad + noise, 0, 255).astype(np.uint8)
+        out = Image.fromarray(arr)
+        h, w = arr.shape[:2]
+        next_int = lambda lo, hi: int(rng.integers(lo, hi))
+    else:
+        w, h = blurred.size
+        gray = blurred.convert("L")
+        grad_row = bytes(
+            max(0, min(255, int(round(128.0 + (-10.0 + 22.0 * x / max(1, w - 1))))))
+            for x in range(w)
+        )
+        grad_img = Image.frombytes("L", (w, 1), grad_row).resize((w, h))
+        mid = Image.new("L", (w, h), 128)
+        gray = ImageChops.subtract(
+            ImageChops.add(gray, ImageChops.subtract(grad_img, mid)),
+            ImageChops.subtract(mid, grad_img),
+        )
+        # Детерминированный шум без numpy (строка пикселей с шагом rng)
+        px = bytearray(gray.tobytes())
+        for i in range(len(px)):
+            val = px[i] + int(rng.gauss(0.0, 16.0))
+            px[i] = 0 if val < 0 else (255 if val > 255 else val)
+        out = Image.frombytes("L", (w, h), bytes(px)).convert("RGB")
+        next_int = lambda lo, hi: int(rng.randrange(lo, hi))
     draw = ImageDraw.Draw(out)
     # Несколько мелких точек пыли вне текста
-    h, w = arr.shape[:2]
     for _ in range(40):
-        x = int(rng.integers(10, w - 10))
-        y = int(rng.integers(10, h - 10))
-        r = int(rng.integers(1, 3))
+        x = next_int(10, w - 10)
+        y = next_int(10, h - 10)
+        r = next_int(1, 3)
         draw.ellipse((x - r, y - r, x + r, y + r), fill=(90, 90, 90))
     return out
 
@@ -169,7 +195,7 @@ def build_synthetic_corpus(output_dir, seed=42):
     """
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
-    rng = np.random.default_rng(seed)
+    rng = np.random.default_rng(seed) if np is not None else random.Random(seed)
     items = []
 
     def record(doc_id, category, pages, pdf_path, ref_text):

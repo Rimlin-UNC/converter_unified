@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Статическая валидация нативного C# (.NET Framework 4.8 / строгий C# 5.0 для встроенного csc.exe)."""
+
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+NATIVE_DIR = ROOT / "native"
+
+
+def _strip_csharp_strings_and_comments(src: str) -> str:
+    """Заменяет содержимое комментариев, строковых и символьных литералов на пробелы (сохраняя переносы)."""
+    out = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        # Однострочный комментарий //
+        if ch == "/" and nxt == "/":
+            while i < n and src[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        # Многострочный комментарий /* ... */
+        if ch == "/" and nxt == "*":
+            out.append("  ")
+            i += 2
+            while i < n:
+                if src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    out.append("  ")
+                    i += 2
+                    break
+                out.append("\n" if src[i] == "\n" else " ")
+                i += 1
+            continue
+        # Запрещённая в C# 5.0 интерполяция $"..." или $@"..." / @$"..."
+        if (ch == "$" and nxt == '"') or (ch == "$" and nxt == "@") or (ch == "@" and nxt == "$"):
+            out.append(src[i:i + 2])
+            i += 2
+            continue
+        # Verbatim string @"..."
+        if ch == "@" and nxt == '"':
+            out.append("  ")
+            i += 2
+            while i < n:
+                if src[i] == '"':
+                    if i + 1 < n and src[i + 1] == '"':
+                        out.append("  ")
+                        i += 2
+                        continue
+                    out.append(" ")
+                    i += 1
+                    break
+                out.append("\n" if src[i] == "\n" else " ")
+                i += 1
+            continue
+        # Обычная строка "..."
+        if ch == '"':
+            out.append(" ")
+            i += 1
+            while i < n:
+                if src[i] == "\\":
+                    out.append("  ")
+                    i += 2
+                    continue
+                if src[i] == '"':
+                    out.append(" ")
+                    i += 1
+                    break
+                out.append("\n" if src[i] == "\n" else " ")
+                i += 1
+            continue
+        # Символьный литерал '...'
+        if ch == "'":
+            out.append(" ")
+            i += 1
+            while i < n:
+                if src[i] == "\\":
+                    out.append("  ")
+                    i += 2
+                    continue
+                if src[i] == "'":
+                    out.append(" ")
+                    i += 1
+                    break
+                out.append(" ")
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+class TestNativeCSharp5Compatibility(unittest.TestCase):
+    def test_all_cs_files_registered_in_build_script_and_csproj(self):
+        cs_files = sorted(p.name for p in NATIVE_DIR.glob("*.cs"))
+        self.assertGreaterEqual(len(cs_files), 10)
+        ps1_text = (NATIVE_DIR / "build-native.ps1").read_text(encoding="utf-8-sig")
+        csproj_text = (NATIVE_DIR / "ConverterUnified.csproj").read_text(encoding="utf-8")
+        for name in cs_files:
+            self.assertIn(f'"{name}"', ps1_text, f"{name} missing in native/build-native.ps1")
+            self.assertIn(f'Include="{name}"', csproj_text, f"{name} missing in native/ConverterUnified.csproj")
+
+    def test_strict_csharp5_syntax_and_balanced_delimiters(self):
+        # Конструкции C# 6+, которые НЕ компилируются встроенным Windows csc.exe (.NET 4.8)
+        forbidden_patterns = [
+            (r'\$"|@\$|\$@', "C# 6 string interpolation ($)"),
+            (r'\?\.|\?\[', "C# 6 null-conditional operator (?./?[)"),
+            (r'\bnameof\s*\(', "C# 6 nameof()"),
+            (r'\bout\s+var\b', "C# 7 out var"),
+            (r'\busing\s+var\b', "C# 8 using var"),
+            (r'\?\?=', "C# 8 null-coalescing assignment (??=)"),
+            (r'\busing\s+static\b', "C# 6 using static"),
+            (r'\bcatch\s*\([^)]*\)\s*when\s*\(', "C# 6 exception filter (when)"),
+            (r'\b0[bB][01_]+\b', "C# 7 binary literal"),
+            (r'\b\d+_\d+\b', "C# 7 digit separator"),
+            (r'\}\s*=\s*[^;=]+;', "C# 6 auto-property initializer"),
+            (r'\bnew\s*\(\s*\)', "C# 9 target-typed new()"),
+            (r'\bpublic\s+record\b|\binternal\s+record\b', "C# 9 record"),
+        ]
+        pairs = {"{": "}", "(": ")", "[": "]"}
+        closing = set(pairs.values())
+
+        for cs_path in sorted(NATIVE_DIR.glob("*.cs")):
+            raw = cs_path.read_text(encoding="utf-8")
+            stripped = _strip_csharp_strings_and_comments(raw)
+
+            for pattern, desc in forbidden_patterns:
+                m = re.search(pattern, stripped)
+                if m:
+                    line_no = stripped[:m.start()].count("\n") + 1
+                    self.fail(f"{cs_path.name}:{line_no}: forbidden {desc}: {m.group(0)!r}")
+
+            # Проверка баланса скобок {, (, [
+            stack = []
+            for idx, ch in enumerate(stripped):
+                if ch in pairs:
+                    stack.append((ch, idx))
+                elif ch in closing:
+                    self.assertTrue(
+                        stack,
+                        f"{cs_path.name}:{stripped[:idx].count(chr(10)) + 1}: unmatched {ch!r}",
+                    )
+                    top_ch, top_idx = stack.pop()
+                    self.assertEqual(
+                        pairs[top_ch], ch,
+                        f"{cs_path.name}:{stripped[:idx].count(chr(10)) + 1}: "
+                        f"expected {pairs[top_ch]!r} for {top_ch!r} at line "
+                        f"{stripped[:top_idx].count(chr(10)) + 1}, got {ch!r}",
+                    )
+            self.assertFalse(stack, f"{cs_path.name}: unclosed delimiters: {stack[:3]}")
+
+            # Не допускаем C# 6+ expression-bodied => (в нашем коде используются только delegate)
+            self.assertNotIn("=>", stripped, f"{cs_path.name}: unexpected '=>' token")
+
+    def test_security_and_behavior_invariants(self):
+        pdf_cs = (NATIVE_DIR / "PdfEngine.cs").read_text(encoding="utf-8")
+        # Безопасность кириллицы: открываем PDF только через память, не через ANSI FPDF_LoadDocument
+        self.assertIn("FPDF_LoadMemDocument", pdf_cs)
+        self.assertNotIn("FPDF_LoadDocument(", pdf_cs)
+        # Пропуск подписанных (ЭЦП) и зашифрованных PDF при сжатии
+        self.assertIn("/ByteRange", pdf_cs)
+        self.assertIn("/Encrypt", pdf_cs)
+
+        word_cs = (NATIVE_DIR / "WordInterop.cs").read_text(encoding="utf-8")
+        for token in (
+            "AutomationSecurity",
+            "ReadOnly",
+            "ExportAsFixedFormat",
+            "ExportFormat",
+            "SaveAs2",
+            "SaveAs",
+            "FinalReleaseComObject",
+            "ApartmentState.STA",
+        ):
+            self.assertIn(token, word_cs, f"Missing Word COM safeguard: {token}")
+
+        models_cs = (NATIVE_DIR / "Models.cs").read_text(encoding="utf-8")
+        self.assertIn('DefaultMode = "word"', models_cs)
+        self.assertIn('DefaultWordMode = "scan"', models_cs)
+
+        prog_cs = (NATIVE_DIR / "Program.cs").read_text(encoding="utf-8")
+        self.assertIn("GUI_SMOKE_OK", prog_cs)
+        self.assertIn("AttachConsole", prog_cs)
+
+        batch_cs = (NATIVE_DIR / "BatchProcessor.cs").read_text(encoding="utf-8")
+        self.assertIn("Из кэша:", batch_cs)
+
+        # Проверка UTF-8 BOM на всех PowerShell 5.1 скриптах с кириллицей
+        for ps1 in (
+            ROOT / "run_converter.ps1",
+            ROOT / "sendto.ps1",
+            ROOT / "scripts" / "build-windows.ps1",
+            NATIVE_DIR / "build-native.ps1",
+        ):
+            head = ps1.read_bytes()[:3]
+            self.assertEqual(head, b"\xef\xbb\xbf", f"{ps1.relative_to(ROOT)} must have UTF-8 BOM for PS 5.1")
+
+
+if __name__ == "__main__":
+    unittest.main()

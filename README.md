@@ -1,18 +1,22 @@
-# Конвертер документов для Windows (`Converter Unified v3.6.0`)
+# Конвертер документов для Windows (`Converter Unified v4.0.0`)
 
-**Готовый `.exe` из Releases (рекомендуется, Python не нужен):** в разделе **Releases** на GitHub доступны два варианта:
-- **`ConverterUnified-portable-windows-x64.zip`** *(быстрый старт, рекомендуется)* — распакуйте в постоянную папку и запускайте `ConverterUnified\ConverterUnified.exe` без распаковки во временный каталог при каждом старте (внутри также `setup-ocr.ps1` и скрипты меню «Отправить»).
-- **`ConverterUnified.exe`** — облегчённый одиночный файл (`--onefile`, удобно переносить одним файлом; в сборке отключён UPX для снижения ложных срабатываний антивирусов).
-- **Двойной клик** (или перетаскивание файлов/папок на `ConverterUnified.exe`) открывает **графический интерфейс (GUI)**: по умолчанию выбран режим **«Word / RTF → PDF (скан)»** (`scan`, создаёт `*_скан.pdf`); при выборе папок и отдельных файлов открывается **таблица с галочками (`☑`/`☐`)**, кнопками «Выбрать все» / «Снять все», фильтром «Только подходящие для режима» и поиском — обрабатываются только отмеченные файлы. При несовпадении формата файлов и режима окно подсвечивает статус и предлагает в один клик переключить режим. Также доступны прогресс, отмена, журнал, диагностика окружения, база исправлений OCR и кнопка установки пункта **«Отправить → Converter Unified»**.
+**Готовый `.exe` (Python не нужен):** доступны три варианта сборки:
+- **`ConverterUnified-native.exe`** *(**~4.0–4.3 МБ** один файл, старт **~0.1 с**, рекомендуется)* — нативное Windows-приложение на C# (`.NET Framework 4.8` WinForms + CLI, исходники в `native/`) со встроенным Google Chrome `pdfium.dll`, нативными галочками и **перетаскиванием (Drag-and-Drop)** файлов/папок прямо в окно. Собирается за 3 секунды встроенным в Windows `csc.exe` (без Visual Studio и Python): `.\native\build-native.ps1`. Вариант `-SkipPdfium` весит **~120 КБ**.
+- **`ConverterUnified.exe`** *(**~36–45 МБ**, облегчён на ~75–78% против 180.6 МБ в `v3.5.0`)* — одиночный Python-файл (`--onefile`, без `opencv`/`onnxruntime`/`magika`/`numpy`/`markitdown` благодаря встроенным stdlib/Pillow-конвертерам; без UPX для снижения ложных срабатываний антивирусов).
+- **`ConverterUnified-portable-windows-x64.zip`** — быстрая `--onedir` Python-сборка (`ConverterUnified\ConverterUnified.exe` + `_internal\`) + `setup-ocr.ps1` + скрипты меню «Отправить».
+- **Двойной клик** (или перетаскивание файлов/папок на `.exe`) открывает **графический интерфейс (GUI)**: по умолчанию выбран режим **«Word / RTF → PDF (скан)»** (`scan`, создаёт `*_скан.pdf`); при выборе папок и отдельных файлов открывается **таблица с галочками**, кнопками «Выбрать все» / «Снять все», фильтром «Только подходящие для режима» и поиском — обрабатываются только отмеченные файлы. При несовпадении формата файлов и режима окно подсвечивает статус и предлагает в один клик переключить режим.
 - **Запуск с флагами** работает как быстрый **CLI** с полноценным выводом и кодами возврата:
   ```powershell
-  .\ConverterUnified.exe --version
-  .\ConverterUnified.exe --check
-  .\ConverterUnified.exe --auto --mode md "D:\Отчёт [1].pdf" "D:\Письмо.docx"
-  .\ConverterUnified.exe --auto --mode compress "D:\Документы"
+  .\ConverterUnified-native.exe --version
+  .\ConverterUnified-native.exe --check
+  .\ConverterUnified-native.exe --auto --mode md "D:\Отчёт [1].pdf" "D:\Письмо.docx"
+  .\ConverterUnified-native.exe --auto --mode compress "D:\Документы"
   ```
 - **Для OCR (распознавания сканов)** при необходимости запустите `.\setup-ocr.ps1` (приложен в релизе). Для текстовых документов Tesseract не нужен.
-- **Локальная сборка `.exe` на Windows** (если не используется GitHub Actions): `.\scripts\build-windows.ps1 -Benchmark` (добавьте `-PublishTag v3.6.0` для публикации в Releases).
+- **Локальная сборка `.exe` на Windows** (если не используется GitHub Actions):
+  - только нативный ~4 МБ C# `.exe` (Python не нужен): `.\native\build-native.ps1` или `.\scripts\build-windows.ps1 -Mode native`
+  - все 3 сборки + тесты + бенчмарк: `.\scripts\build-windows.ps1 -Benchmark` (добавьте `-PublishTag v4.0.0` для публикации в Releases)
+  - опциональные тяжёлые Python-пакеты (`numpy`, `opencv-python-headless`, `markitdown`, `python-docx`): `pip install -r requirements-extra.txt` (и `-IncludeExtras` для PyInstaller).
 - **Бенчмарк качества OCR (CER / WER / мс на страницу):** `python benchmarks/ocr_benchmark.py` (подробнее — `benchmarks/README.md`).
 
 **Установка из исходников (Windows x64):** установите Python 3.12 с Python Launcher, распакуйте весь архив в доступную для записи папку и один раз запустите `setup.cmd` (понадобится интернет). Затем запускайте `python run.py` (GUI), перетащите документы на `converter.cmd` или вызовите `converter_unified.py` напрямую. Если Windows блокирует скачанный сценарий, проверьте источник архива и снимите блокировку в свойствах ZIP перед распаковкой.

@@ -100,6 +100,16 @@ jobs:
           CONVERTER_TEST_OCR: "1"
           PYTHONUTF8: "1"
 
+      - name: Build native C# (.NET Framework 4.8) standalone exe
+        shell: pwsh
+        run: .\native\build-native.ps1 -OutDir dist_native -ExeName ConverterUnified-native.exe
+
+      - name: Smoke test native ConverterUnified-native.exe
+        run: python tests/smoke_exe.py --ci-notice dist_native/ConverterUnified-native.exe
+        env:
+          CONVERTER_TEST_OCR: "1"
+          PYTHONUTF8: "1"
+
       - name: Package release assets and checksums
         shell: pwsh
         run: |
@@ -112,6 +122,7 @@ jobs:
             Copy-Item -LiteralPath $f -Destination $portableDir
           }
           Copy-Item -LiteralPath 'dist_onefile\ConverterUnified.exe' -Destination $out
+          Copy-Item -LiteralPath 'dist_native\ConverterUnified-native.exe' -Destination $out
           Copy-Item -LiteralPath 'setup-ocr.ps1' -Destination $out
           Copy-Item -LiteralPath 'ocr-benchmark-windows.json' -Destination $out
           Compress-Archive -Path $portableDir -DestinationPath "$out\ConverterUnified-portable-windows-x64.zip" -Force
@@ -134,6 +145,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $tag = if ($env:REF_TYPE -eq 'tag') { $env:REF_NAME } else { $env:INPUT_TAG }
           if (-not $tag) { throw 'Release tag is empty' }
+          $natMb = [math]::Round((Get-Item -LiteralPath 'release_assets\ConverterUnified-native.exe').Length / 1MB, 2)
           $exeMb = [math]::Round((Get-Item -LiteralPath 'release_assets\ConverterUnified.exe').Length / 1MB, 1)
           $zipMb = [math]::Round((Get-Item -LiteralPath 'release_assets\ConverterUnified-portable-windows-x64.zip').Length / 1MB, 1)
           $bench = Get-Content -LiteralPath 'release_assets\ocr-benchmark-windows.json' -Raw | ConvertFrom-Json
@@ -153,19 +165,20 @@ jobs:
           $notes = @'
           ## Converter Unified __TAG__ (Windows x64)
 
-          Автономная сборка **GUI (`tkinter`) + CLI** — Python не требуется.
+          Автономная сборка **GUI + CLI** — Python не требуется. По умолчанию открывается режим **Word → PDF с эффектом скана**.
 
-          ### Два варианта запуска (выберите удобный)
-          - **`ConverterUnified-portable-windows-x64.zip`** (~__ZIP_MB__ МБ, **рекомендуется для скорости**) — распакованная `--onedir` сборка (`ConverterUnified\ConverterUnified.exe` + `_internal\`) + `setup-ocr.ps1` + скрипты меню «Отправить» (`install-sendto.cmd` / `remove-sendto.cmd`) + `README.md` + `LICENSE`. **Мгновенный старт** без распаковки во временную папку при каждом запуске.
-          - **`ConverterUnified.exe`** (~__EXE_MB__ МБ) — облегчённый одиночный файл (`--onefile`, без UPX для снижения ложных срабатываний антивирусов). Удобно носить как один файл.
+          ### Три варианта запуска (выберите удобный)
+          - **`ConverterUnified-native.exe`** (~__NAT_MB__ МБ, **самый лёгкий и быстрый, старт ~0.1 с**) — нативное Windows-приложение на C# (`.NET Framework 4.8` WinForms + CLI) со встроенным Google Chrome `pdfium.dll`, нативными галочками и drag-and-drop.
+          - **`ConverterUnified.exe`** (~__EXE_MB__ МБ) — облегчённая одиночная Python-сборка (`--onefile`, без `opencv`/`onnxruntime`/`magika`/`numpy`, **−75%** по сравнению с `v3.5.0`).
+          - **`ConverterUnified-portable-windows-x64.zip`** (~__ZIP_MB__ МБ) — быстрая `--onedir` Python-сборка (`ConverterUnified\ConverterUnified.exe` + `_internal\`) + `setup-ocr.ps1` + скрипты меню «Отправить».
           - **`setup-ocr.ps1`** — опциональная установка Tesseract OCR и языковых моделей `rus` + `eng` в `%LOCALAPPDATA%\ConverterUnified\tessdata`.
           - **`ocr-benchmark-windows.json`** — полный машиночитаемый отчёт замера OCR (CER/WER/время) на Windows CI.
           - **`SHA256SUMS.txt`** — контрольные суммы SHA-256.
 
-          ### Что нового
-          - **Уменьшен размер и ускорен старт `.exe`:** из PyInstaller-сборки исключены неиспользуемые `pymupdf/layout` (~51 МБ ONNX-моделей), `pymupdf/mupdf-devel` (C-заголовки), `networkx`, `pypdfium2`, `onnxruntime/{transformers,quantization,tools,datasets}` и `.pyi`/`.lib`/`.pdb` без потери функций. Добавлена быстрая `--onedir` portable-сборка.
-          - **Бенчмарк качества OCR и обезличенный корпус (`benchmarks/`):** 6 воспроизводимых сценариев (чистый двуязычный, наклон `+4°`, шум/низкий контраст, сложные коды `0/O` и `1/I/l`, табличный счёт, смешанный 4-стр. PDF), точные метрики CER/WER и мс/стр., сравнение «до/после» (`--compare`) и контроль регрессий в CI (`--fail-on-regression`).
-          - **Поддержка пользовательского корпуса:** `python benchmarks/ocr_benchmark.py --corpus <папка>` для пар `<имя>.pdf` + `<имя>.txt`.
+          ### Что нового в v4.0.0
+          - **Нативная C#-версия (`native/`):** ~__NAT_MB__ МБ один `.exe`, старт ~0.1 с, собирается встроенным в Windows `csc.exe` без Visual Studio и Python.
+          - **Лёгкое ядро Python:** `opencv-python-headless`, `onnxruntime`, `magika`, `numpy`, `markitdown`, `lxml`, `cryptography` и `python-docx` перенесены в `requirements-extra.txt` и заменены быстрыми встроенными конвертерами на `stdlib` + `PyMuPDF` + чистый `Pillow`.
+          - **Удобный выбор файлов:** режим по умолчанию `Word → PDF с эффектом скана`, список файлов с галочками, drag-and-drop (в native), переключение режима в 1 клик.
 
           ### Метрики OCR на этом релизе (`windows-latest`, Tesseract `rus+eng`, 300 DPI)
           __BENCH_TABLE__
@@ -173,11 +186,12 @@ jobs:
           ### Примечания
           - Для распознавания сканов (OCR) выполните `.\setup-ocr.ps1`.
           - Для экспорта Word/RTF → PDF (`--mode word`) требуется установленный настольный Microsoft Word.
-          '@.Replace('__TAG__', $tag).Replace('__EXE_MB__', "$exeMb").Replace('__ZIP_MB__', "$zipMb").Replace('__BENCH_TABLE__', $benchTable)
+          '@.Replace('__TAG__', $tag).Replace('__NAT_MB__', "$natMb").Replace('__EXE_MB__', "$exeMb").Replace('__ZIP_MB__', "$zipMb").Replace('__BENCH_TABLE__', $benchTable)
           $notesFile = Join-Path $env:RUNNER_TEMP 'release_notes.md'
           $notes | Set-Content -LiteralPath $notesFile -Encoding utf8
 
           $assets = @(
+            'release_assets\ConverterUnified-native.exe',
             'release_assets\ConverterUnified.exe',
             'release_assets\ConverterUnified-portable-windows-x64.zip',
             'release_assets\setup-ocr.ps1',

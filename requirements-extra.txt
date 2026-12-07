@@ -1,0 +1,9 @@
+# Опциональные тяжёлые зависимости (~95 МБ колёс win_amd64).
+# БЕЗ них работают все 4 режима: word, pdf (включая эффекты сканера), compress и md
+# (.docx, .rtf, .doc через Word, .pdf, .html, .epub, .csv, .json, .xml, .txt + OCR Tesseract).
+# Устанавливайте только если нужны OpenCV-препроцессинг (--preprocess-tesseract с deskew)
+# или внешний MarkItDown / python-docx.
+numpy
+opencv-python-headless
+python-docx
+markitdown[docx,pdf]

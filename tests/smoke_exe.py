@@ -8,7 +8,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from pathlib import Path
+from xml.sax.saxutils import escape as _xml_escape
 
 for _stream in (sys.stdout, sys.stderr):
     if _stream is not None and hasattr(_stream, "reconfigure"):
@@ -17,9 +19,40 @@ for _stream in (sys.stdout, sys.stderr):
         except Exception:
             pass
 
-from docx import Document
 from PIL import Image, ImageDraw, ImageFont
 import pymupdf
+
+
+def _make_minimal_docx(path, paragraph_text):
+    """Создаёт минимальный валидный .docx через stdlib zipfile (без python-docx)."""
+    escaped = _xml_escape(paragraph_text)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "[Content_Types].xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/word/document.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            '</Types>',
+        )
+        zf.writestr(
+            "_rels/.rels",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+            'Target="word/document.xml"/>'
+            '</Relationships>',
+        )
+        zf.writestr(
+            "word/document.xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            f'<w:body><w:p><w:r><w:t>{escaped}</w:t></w:r></w:p></w:body>'
+            '</w:document>',
+        )
 
 
 def run_exe(exe, cwd, *args, expect_code=0, timeout=120):
@@ -84,7 +117,7 @@ def main():
         print("  [OK] --help")
 
         chk = run_exe(exe, root, "--check")
-        assert "PyMuPDF" in chk.stdout, chk.stdout
+        assert ("PyMuPDF" in chk.stdout) or ("PDFium" in chk.stdout), chk.stdout
         print("  [OK] --check")
 
         # 2. GUI smoke test (verifies tkinter + ttk + widget creation inside .exe)
@@ -98,9 +131,7 @@ def main():
         html = root / "Страница & Тест.html"
         html.write_text("<h1>Заголовок</h1><p>HTML body</p>", encoding="utf-8")
         docx_path = root / "Документ [2].docx"
-        d = Document()
-        d.add_paragraph("Проверка DOCX через MarkItDown")
-        d.save(docx_path)
+        _make_minimal_docx(docx_path, "Проверка DOCX встроенным конвертером")
 
         run_exe(exe, root, "--auto", "--mode", "md", txt, html, docx_path)
         assert "Проверка TXT 00017" in txt.with_suffix(".md").read_text(encoding="utf-8")

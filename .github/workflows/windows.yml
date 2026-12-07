@@ -82,6 +82,14 @@ jobs:
         env:
           CONVERTER_TEST_OCR: "1"
           PYTHONUTF8: "1"
+      - name: Build native C# (.NET Framework 4.8) standalone exe
+        shell: pwsh
+        run: .\native\build-native.ps1 -OutDir dist_native -ExeName ConverterUnified-native.exe
+      - name: Smoke test native ConverterUnified-native.exe
+        run: python tests/smoke_exe.py --ci-notice dist_native/ConverterUnified-native.exe
+        env:
+          CONVERTER_TEST_OCR: "1"
+          PYTHONUTF8: "1"
       - name: Package portable ZIP and report sizes / SHA256
         shell: pwsh
         run: |
@@ -92,6 +100,7 @@ jobs:
           foreach ($f in 'setup-ocr.ps1','sendto.ps1','install-sendto.cmd','remove-sendto.cmd','README.md','LICENSE') {
             Copy-Item -LiteralPath $f -Destination $portableDir
           }
+          Copy-Item -LiteralPath 'dist_native\ConverterUnified-native.exe' -Destination $out
           Copy-Item -LiteralPath 'dist_onefile\ConverterUnified.exe' -Destination $out
           Copy-Item -LiteralPath 'setup-ocr.ps1' -Destination $out
           Compress-Archive -Path $portableDir -DestinationPath "$out\ConverterUnified-portable-windows-x64.zip" -Force
@@ -99,8 +108,9 @@ jobs:
             $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLower()
             "$h  $($_.Name)"
           } | Set-Content -LiteralPath "$out\SHA256SUMS.txt" -Encoding ascii
+          $natMb = [math]::Round((Get-Item -LiteralPath "$out\ConverterUnified-native.exe").Length / 1MB, 2)
           $oneMb = [math]::Round((Get-Item -LiteralPath "$out\ConverterUnified.exe").Length / 1MB, 1)
           $zipMb = [math]::Round((Get-Item -LiteralPath "$out\ConverterUnified-portable-windows-x64.zip").Length / 1MB, 1)
-          Write-Host "::notice title=Bundle Sizes::onefile=${oneMb}MB | portable_onedir_zip=${zipMb}MB"
+          Write-Host "::notice title=Bundle Sizes::native=${natMb}MB | onefile=${oneMb}MB | portable_onedir_zip=${zipMb}MB"
           Get-ChildItem -LiteralPath $out -File | Format-Table Name, Length -AutoSize
           Get-Content -LiteralPath "$out\SHA256SUMS.txt"

@@ -6,17 +6,28 @@
 #   "pywin32; sys_platform == 'win32'",
 #   "PyMuPDF>=1.24",
 #   "Pillow",
-#   "numpy",
-#   "opencv-python-headless",
-#   "python-docx",
-#   "markitdown[docx,pdf]",
 #   "pytesseract",
 # ]
 # ///
 """
-converter_unified.py  —  v3.6.0
+converter_unified.py  —  v4.0.0
 
 Единый конвертер документов в PDF и Markdown.
+
+Новое в 4.0.0:
+  * Лёгкое ядро без тяжёлых зависимостей (−75..78% размера Python .exe: ~180 МБ → ~36–45 МБ):
+    opencv-python-headless (46 МБ), onnxruntime (16 МБ), magika (13 МБ), numpy (12 МБ),
+    lxml/cryptography (8 МБ), markitdown и python-docx перенесены в опциональные
+    (requirements-extra.txt)
+  * Встроенные быстрые конвертеры в Markdown на stdlib + PyMuPDF:
+    .docx (ZIP+XML: заголовки, списки, жирный/курсив, таблицы), .html/.htm, .epub,
+    .csv, .json, .xml, .rtf (CP1251 + \\uN), .txt и текстовые .pdf
+  * Чистый Pillow-движок эффектов сканера (apply_scanner_artifacts через C-функцию
+    Image.effect_noise без NumPy/OpenBLAS) и Pillow-fallback для препроцессинга сканов
+    (при установленных OpenCV+NumPy сохраняется прежний точный путь OpenCV)
+  * Нативная Windows-версия на C# (.NET Framework 4.8 WinForms + CLI) в папке native/:
+    ~0.15–0.25 МБ сам .exe (~4.0–4.5 МБ единый .exe со встроенным pdfium.dll),
+    старт ~0.1 с, нативные галочки, drag-and-drop прямо в окно, сборка через встроенный csc.exe
 
 Новое в 3.6.0:
   * GUI (converter_gui.py): режим по умолчанию — Word / RTF → PDF с эффектами сканера (scan);
@@ -78,6 +89,12 @@ if sys.stderr is not None and hasattr(sys.stderr, 'reconfigure'):
     except Exception:
         pass
 
+import csv
+import html as html_lib
+from html.parser import HTMLParser
+import io
+import json
+import math
 import os
 import random
 import shutil
@@ -92,6 +109,8 @@ import logging
 import subprocess
 import difflib
 import unicodedata
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -489,13 +508,18 @@ def print_environment_report(info=None, log_callback=print):
     log_callback("")
     log_callback("Основные модули:")
     for key, label in [
-        ("pymupdf", "PyMuPDF (PDF / сжатие / рендер)"),
-        ("Pillow", "Pillow (изображения)"),
-        ("numpy", "NumPy"),
-        ("opencv", "OpenCV (эффекты и препроцессинг)"),
-        ("markitdown", "MarkItDown (DOCX/HTML/PDF → MD)"),
-        ("pymupdf4llm", "PyMuPDF4LLM (PDF → MD fallback)"),
-        ("python-docx", "python-docx (автообучение из DOCX)"),
+        ("pymupdf", "PyMuPDF (PDF / сжатие / рендер / текст)"),
+        ("Pillow", "Pillow (изображения и эффекты сканера)"),
+    ]:
+        log_callback(f"  [{'OK' if mods[key] else '--'}] {label}")
+    log_callback("")
+    log_callback("Опциональные модули (есть встроенная замена на stdlib + Pillow):")
+    for key, label in [
+        ("numpy", "NumPy (опционально)"),
+        ("opencv", "OpenCV (опциональный препроцессинг --preprocess-tesseract)"),
+        ("markitdown", "MarkItDown (опционально — встроенный конвертер активен)"),
+        ("pymupdf4llm", "PyMuPDF4LLM (опционально)"),
+        ("python-docx", "python-docx (опционально — встроенный DOCX-парсер активен)"),
     ]:
         log_callback(f"  [{'OK' if mods[key] else '--'}] {label}")
     log_callback("")
@@ -607,7 +631,7 @@ def reserve_markdown_path(source):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "3.6.0"
+VERSION = "4.0.0"
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
 CACHE_SCHEMA_VERSION = 2
@@ -897,7 +921,40 @@ def extract_text_from_source(source_path, log_callback=print):
                 continue
         return None
 
-    # Для .docx — нативный python-docx (если есть)
+    # Для .docx — встроенный быстрый ZIP+XML парсер (без python-docx / lxml)
+    if ext == '.docx':
+        try:
+            text = _docx_to_markdown_builtin(source_path)
+            if text is not None:
+                log_callback(f"   [ИНФО] Прочитан {source_path.name} "
+                             f"(встроенный DOCX, {len(text)} символов)")
+                return text
+        except Exception as e:
+            log_callback(f"   ⚠️  Встроенный DOCX-парсер: {e}")
+
+    # Для .rtf — встроенный парсер RTF
+    if ext == '.rtf':
+        try:
+            text = _rtf_to_text_builtin(source_path)
+            if text is not None:
+                log_callback(f"   [ИНФО] Прочитан {source_path.name} "
+                             f"(встроенный RTF, {len(text)} символов)")
+                return text
+        except Exception as e:
+            log_callback(f"   ⚠️  Встроенный RTF-парсер: {e}")
+
+    # Для .html/.htm — встроенный HTML-парсер
+    if ext in HTML_EXTS:
+        try:
+            text = _html_to_markdown_builtin(source_path)
+            if text is not None:
+                log_callback(f"   [ИНФО] Прочитан {source_path.name} "
+                             f"(встроенный HTML, {len(text)} символов)")
+                return text
+        except Exception as e:
+            log_callback(f"   ⚠️  Встроенный HTML-парсер: {e}")
+
+    # Для .docx — нативный python-docx (если установлен)
     if ext == '.docx':
         try:
             from docx import Document
@@ -1238,13 +1295,82 @@ def interactive_edit_and_learn(file_path, engine=None, conn=None,
 # ============================================================
 # ПРЕПРОЦЕССИНГ (ИСПРАВЛЕНО В 3.4.0)
 # ============================================================
+def _try_numpy():
+    try:
+        return _ensure_numpy()
+    except RuntimeError:
+        return None
+
+
+def _try_cv2():
+    try:
+        return _ensure_cv2()
+    except RuntimeError:
+        return None
+
+
+def _poisson_sample(lam):
+    """Выборка из распределения Пуассона без NumPy (алгоритм Кнута)."""
+    if lam <= 0:
+        return 0
+    limit = math.exp(-lam)
+    k = 0
+    p = 1.0
+    while p > limit:
+        k += 1
+        p *= random.random()
+    return k - 1
+
+
+def _analyze_scan_quality_pillow(img, log_callback=print):
+    """Облегчённая оценка качества скана на чистом Pillow (когда OpenCV/NumPy не установлены)."""
+    _ensure_pil()
+    from PIL import ImageChops, ImageStat
+
+    gray = img.convert('L')
+    stat = ImageStat.Stat(gray)
+    contrast = float(stat.stddev[0])
+    mean_brightness = float(stat.mean[0])
+    hist = gray.histogram()
+    total_px = max(1, gray.width * gray.height)
+    dark_ratio = float(sum(hist[:128]) / total_px)
+
+    blurred = gray.filter(ImageFilter.GaussianBlur(radius=1.2))
+    diff = ImageChops.difference(gray, blurred)
+    noise = float(ImageStat.Stat(diff).stddev[0]) * 1.414
+    skew_angle = 0.0  # Точный deskew доступен с opencv-python-headless
+
+    needs_deskew = False
+    needs_denoise = noise > 25.0
+    needs_contrast = contrast < 35.0
+    needs_remove_bg = (dark_ratio > 0.5 or mean_brightness < 80)
+    needs_preprocessing = (needs_denoise or needs_contrast or needs_remove_bg)
+
+    result = {
+        'contrast': contrast, 'mean_brightness': mean_brightness,
+        'dark_ratio': dark_ratio, 'noise': noise, 'skew_angle': skew_angle,
+        'needs_deskew': needs_deskew, 'needs_denoise': needs_denoise,
+        'needs_contrast': needs_contrast,
+        'needs_remove_bg': needs_remove_bg,
+        'needs_preprocessing': needs_preprocessing,
+    }
+    if needs_preprocessing:
+        log_callback(f"   [ИНФО] Скан требует предобработки (Pillow): "
+                     f"контраст={contrast:.0f}, шум={noise:.1f}, "
+                     f"тёмных={dark_ratio:.2f}")
+    else:
+        log_callback(f"   [ИНФО] Скан чистый (Pillow: контраст={contrast:.0f}, "
+                     f"шум={noise:.1f}) — предобработка не требуется")
+    return result
+
+
 def analyze_scan_quality(img, log_callback=print):
     """
     Анализирует качество скана.
     ПОРОГИ ПОВЫШЕНЫ в v3.4.0, чтобы реже срабатывала предобработка.
     """
-    _ensure_numpy()
-    _ensure_cv2()
+    if _try_numpy() is None or _try_cv2() is None:
+        return _analyze_scan_quality_pillow(img, log_callback=log_callback)
     img_np = np.array(img.convert('L'))
     h, w = img_np.shape
 
@@ -1312,8 +1438,22 @@ def smart_preprocess(img, quality_info, engine='tesseract',
         return img
 
     _ensure_pil()
-    _ensure_numpy()
-    _ensure_cv2()
+    if _try_numpy() is None or _try_cv2() is None:
+        gray = img.convert('L')
+        if quality_info.get('needs_remove_bg'):
+            bg = gray.filter(ImageFilter.BoxBlur(12))
+            from PIL import ImageChops
+            shifted = ImageChops.subtract(bg, gray)
+            gray = shifted.point(lambda v: 0 if v > 15 else 255)
+            log_callback("   [ИНФО] Удаление фона выполнено (Pillow)")
+        if quality_info.get('needs_contrast'):
+            gray = ImageOps.equalize(gray)
+            log_callback("   [ИНФО] Контраст повышен (Pillow)")
+        if quality_info.get('needs_denoise'):
+            gray = gray.filter(ImageFilter.MedianFilter(size=3))
+            log_callback("   [ИНФО] Шум удалён (Pillow)")
+        return gray.convert('RGB')
+
     img_np = np.array(img)
     if len(img_np.shape) == 2:
         img_np = cv2.cvtColor(img_np, cv2.COLOR_GRAY2BGR)
@@ -2188,6 +2328,519 @@ def _read_plain_text_fast(input_file):
     return None
 
 
+_MAX_ZIP_ENTRY_BYTES = 50 * 1024 * 1024
+_W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def _read_text_best_encoding(input_file):
+    raw = Path(input_file).read_bytes()
+    for enc in ('utf-8-sig', 'utf-8', 'cp1251', 'windows-1251', 'latin-1'):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode('utf-8', errors='replace')
+
+
+def _read_zip_member_limited(zf, member_name, limit=_MAX_ZIP_ENTRY_BYTES):
+    info = zf.getinfo(member_name)
+    if info.file_size > limit:
+        raise ValueError(f"Слишком большой XML внутри архива: {member_name}")
+    with zf.open(info, 'r') as fh:
+        data = fh.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"Превышен лимит распаковки для {member_name}")
+    return data
+
+
+def _md_escape_cell(text):
+    cleaned = re.sub(r'\s+', ' ', str(text or '')).strip()
+    return cleaned.replace('|', '\\|')
+
+
+def _format_md_table(rows):
+    if not rows:
+        return ""
+    width = max(len(r) for r in rows)
+    norm = [list(r) + [''] * (width - len(r)) for r in rows]
+    header = "| " + " | ".join(_md_escape_cell(c) for c in norm[0]) + " |"
+    sep = "| " + " | ".join("---" for _ in range(width)) + " |"
+    body = [
+        "| " + " | ".join(_md_escape_cell(c) for c in row) + " |"
+        for row in norm[1:]
+    ]
+    return "\n".join([header, sep, *body])
+
+
+def _docx_paragraph_to_md(p_elem):
+    style_val = ""
+    is_list = False
+    ppr = p_elem.find(_W_NS + "pPr")
+    if ppr is not None:
+        pstyle = ppr.find(_W_NS + "pStyle")
+        if pstyle is not None:
+            style_val = (pstyle.attrib.get(_W_NS + "val") or "").strip()
+        if ppr.find(_W_NS + "numPr") is not None:
+            is_list = True
+
+    parts = []
+    for child in p_elem.iter():
+        tag = child.tag
+        if tag == _W_NS + "r":
+            rpr = child.find(_W_NS + "rPr")
+            bold = italic = False
+            if rpr is not None:
+                b_el = rpr.find(_W_NS + "b")
+                if b_el is not None:
+                    val = (b_el.attrib.get(_W_NS + "val") or "1").lower()
+                    bold = val not in ("0", "false", "none")
+                i_el = rpr.find(_W_NS + "i")
+                if i_el is not None:
+                    val = (i_el.attrib.get(_W_NS + "val") or "1").lower()
+                    italic = val not in ("0", "false", "none")
+            run_chunks = []
+            for sub in child:
+                if sub.tag == _W_NS + "t" and sub.text:
+                    run_chunks.append(sub.text)
+                elif sub.tag == _W_NS + "tab":
+                    run_chunks.append("\t")
+                elif sub.tag in (_W_NS + "br", _W_NS + "cr"):
+                    run_chunks.append("\n")
+            chunk = "".join(run_chunks)
+            if not chunk:
+                continue
+            if chunk.strip() and (bold or italic):
+                lead = chunk[:len(chunk) - len(chunk.lstrip())]
+                trail = chunk[len(chunk.rstrip()):]
+                core = chunk.strip()
+                if bold and italic:
+                    chunk = f"{lead}***{core}***{trail}"
+                elif bold:
+                    chunk = f"{lead}**{core}**{trail}"
+                else:
+                    chunk = f"{lead}*{core}*{trail}"
+            parts.append(chunk)
+
+    text = "".join(parts).strip()
+    if not text:
+        return ""
+
+    heading_match = re.match(
+        r'^(?:heading|заголовок|title)[\s_-]*([1-6])?$', style_val, re.I
+    )
+    if heading_match:
+        level = int(heading_match.group(1) or 1)
+        clean_head = text.replace("**", "").strip()
+        return f"{'#' * max(1, min(6, level))} {clean_head}"
+    if is_list:
+        return f"- {text}"
+    return text
+
+
+def _docx_to_markdown_builtin(input_file):
+    """Быстрый встроенный DOCX → Markdown на stdlib (zipfile + ElementTree, без ONNX/lxml)."""
+    with zipfile.ZipFile(str(input_file), 'r') as zf:
+        if 'word/document.xml' not in zf.namelist():
+            raise ValueError("Некорректный DOCX: отсутствует word/document.xml")
+        xml_bytes = _read_zip_member_limited(zf, 'word/document.xml')
+    root = ET.fromstring(xml_bytes)
+    body = root.find(_W_NS + "body")
+    if body is None:
+        return ""
+    blocks = []
+    for child in body:
+        if child.tag == _W_NS + "p":
+            line = _docx_paragraph_to_md(child)
+            if line:
+                blocks.append(line)
+        elif child.tag == _W_NS + "tbl":
+            rows = []
+            for tr in child.findall(_W_NS + "tr"):
+                cells = []
+                for tc in tr.findall(_W_NS + "tc"):
+                    cell_lines = [
+                        _docx_paragraph_to_md(p)
+                        for p in tc.findall(_W_NS + "p")
+                    ]
+                    cells.append(" ".join(x for x in cell_lines if x))
+                if cells:
+                    rows.append(cells)
+            table_md = _format_md_table(rows)
+            if table_md:
+                blocks.append(table_md)
+    return "\n\n".join(blocks).strip() + ("\n" if blocks else "")
+
+
+class _SimpleHtmlToMarkdown(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self._skip_depth = 0
+        self._in_pre = False
+        self._link_href = None
+        self._link_buf = None
+        self._in_table = False
+        self._table_rows = []
+        self._cur_row = None
+        self._cur_cell = None
+
+    def _emit(self, text):
+        if self._skip_depth > 0:
+            return
+        if self._cur_cell is not None:
+            self._cur_cell.append(text)
+        elif self._link_buf is not None:
+            self._link_buf.append(text)
+        else:
+            self.parts.append(text)
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        attr_map = dict(attrs)
+        if tag in ('script', 'style', 'noscript', 'head', 'svg'):
+            self._skip_depth += 1
+            return
+        if self._skip_depth > 0:
+            return
+        if tag in ('h1', 'h2', 'h3', 'h4', 'h5', 'h6'):
+            level = int(tag[1])
+            self._emit(f"\n\n{'#' * level} ")
+        elif tag in ('p', 'div', 'section', 'article', 'blockquote'):
+            self._emit("\n\n")
+            if tag == 'blockquote':
+                self._emit("> ")
+        elif tag == 'br':
+            self._emit("\n")
+        elif tag == 'hr':
+            self._emit("\n\n---\n\n")
+        elif tag == 'li':
+            self._emit("\n- ")
+        elif tag in ('strong', 'b'):
+            self._emit("**")
+        elif tag in ('em', 'i'):
+            self._emit("*")
+        elif tag == 'pre':
+            self._in_pre = True
+            self._emit("\n\n```\n")
+        elif tag == 'code' and not self._in_pre:
+            self._emit("`")
+        elif tag == 'a':
+            href = (attr_map.get('href') or '').strip()
+            if href and not href.lower().startswith('javascript:'):
+                self._link_href = href
+                self._link_buf = []
+        elif tag == 'table':
+            self._in_table = True
+            self._table_rows = []
+        elif tag == 'tr' and self._in_table:
+            self._cur_row = []
+        elif tag in ('td', 'th') and self._cur_row is not None:
+            self._cur_cell = []
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        if tag in ('script', 'style', 'noscript', 'head', 'svg'):
+            if self._skip_depth > 0:
+                self._skip_depth -= 1
+            return
+        if self._skip_depth > 0:
+            return
+        if tag in ('h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'ul', 'ol'):
+            self._emit("\n\n")
+        elif tag in ('strong', 'b'):
+            self._emit("**")
+        elif tag in ('em', 'i'):
+            self._emit("*")
+        elif tag == 'pre':
+            self._in_pre = False
+            self._emit("\n```\n\n")
+        elif tag == 'code' and not self._in_pre:
+            self._emit("`")
+        elif tag == 'a' and self._link_buf is not None:
+            label = "".join(self._link_buf).strip()
+            href = self._link_href
+            self._link_buf = None
+            self._link_href = None
+            if label and href and label != href:
+                self._emit(f"[{label}]({href})")
+            elif label or href:
+                self._emit(label or href)
+        elif tag in ('td', 'th') and self._cur_cell is not None:
+            self._cur_row.append("".join(self._cur_cell).strip())
+            self._cur_cell = None
+        elif tag == 'tr' and self._cur_row is not None:
+            if any(c.strip() for c in self._cur_row):
+                self._table_rows.append(self._cur_row)
+            self._cur_row = None
+        elif tag == 'table' and self._in_table:
+            self._in_table = False
+            md_tbl = _format_md_table(self._table_rows)
+            self._table_rows = []
+            if md_tbl:
+                self.parts.append(f"\n\n{md_tbl}\n\n")
+
+    def handle_data(self, data):
+        if self._skip_depth > 0 or not data:
+            return
+        if self._in_pre:
+            self._emit(data)
+        else:
+            collapsed = re.sub(r'[ \t\r\n]+', ' ', data)
+            if collapsed:
+                self._emit(collapsed)
+
+    def get_markdown(self):
+        raw = "".join(self.parts)
+        lines = [line.rstrip() for line in raw.splitlines()]
+        text = "\n".join(lines)
+        text = re.sub(r'\n{3,}', '\n\n', text).strip()
+        return text + ("\n" if text else "")
+
+
+def _html_text_to_markdown(html_str):
+    parser = _SimpleHtmlToMarkdown()
+    parser.feed(html_str)
+    parser.close()
+    return parser.get_markdown()
+
+
+def _html_to_markdown_builtin(input_file):
+    return _html_text_to_markdown(_read_text_best_encoding(input_file))
+
+
+def _epub_to_markdown_builtin(input_file):
+    """Встроенный EPUB → Markdown (ZIP + OPF spine + HTMLParser)."""
+    with zipfile.ZipFile(str(input_file), 'r') as zf:
+        names = set(zf.namelist())
+        spine_files = []
+        if 'META-INF/container.xml' in names:
+            c_root = ET.fromstring(_read_zip_member_limited(zf, 'META-INF/container.xml'))
+            rf = None
+            for el in c_root.iter():
+                if el.tag.endswith('rootfile') and 'full-path' in el.attrib:
+                    rf = el.attrib['full-path']
+                    break
+            if rf and rf in names:
+                opf_dir = os.path.dirname(rf)
+                opf_root = ET.fromstring(_read_zip_member_limited(zf, rf))
+                manifest = {}
+                for el in opf_root.iter():
+                    if el.tag.endswith('item'):
+                        iid = el.attrib.get('id')
+                        href = el.attrib.get('href')
+                        if iid and href:
+                            full = f"{opf_dir}/{href}" if opf_dir else href
+                            manifest[iid] = full.lstrip('./')
+                for el in opf_root.iter():
+                    if el.tag.endswith('itemref'):
+                        ref = manifest.get(el.attrib.get('idref', ''))
+                        if ref and ref in names:
+                            spine_files.append(ref)
+        if not spine_files:
+            spine_files = sorted(
+                n for n in names if n.lower().endswith(('.xhtml', '.html', '.htm'))
+            )
+        sections = []
+        for member in spine_files:
+            raw = _read_zip_member_limited(zf, member)
+            md_part = _html_text_to_markdown(raw.decode('utf-8', errors='replace')).strip()
+            if md_part:
+                sections.append(md_part)
+    return "\n\n".join(sections) + ("\n" if sections else "")
+
+
+def _csv_to_markdown_builtin(input_file):
+    text = _read_text_best_encoding(input_file)
+    sample = text[:4096]
+    delimiter = ','
+    try:
+        dialect = csv.Sniffer().sniff(sample, delimiters=',;\t|')
+        delimiter = dialect.delimiter
+    except csv.Error:
+        if sample.count(';') > sample.count(','):
+            delimiter = ';'
+    rows = [r for r in csv.reader(io.StringIO(text), delimiter=delimiter) if any(c.strip() for c in r)]
+    if not rows:
+        return ""
+    return _format_md_table(rows) + "\n"
+
+
+def _json_to_markdown_builtin(input_file):
+    text = _read_text_best_encoding(input_file)
+    try:
+        parsed = json.loads(text)
+        pretty = json.dumps(parsed, ensure_ascii=False, indent=2)
+    except Exception:
+        pretty = text.strip()
+    return f"```json\n{pretty}\n```\n"
+
+
+def _xml_to_markdown_builtin(input_file):
+    text = _read_text_best_encoding(input_file).strip()
+    return f"```xml\n{text}\n```\n"
+
+
+def _rtf_to_text_builtin(input_file):
+    """Лёгкий разбор RTF в текст с поддержкой CP1251 (\\'hh) и Unicode (\\uN)."""
+    raw = Path(input_file).read_bytes().decode('latin-1', errors='ignore')
+    skip_groups = {
+        'fonttbl', 'colortbl', 'stylesheet', 'info', 'pict', 'object',
+        'header', 'footer', 'headerl', 'headerr', 'headerf',
+        'footerl', 'footerr', 'footerf', 'listtable', 'listoverridetable',
+        'rsidtbl', 'generator', 'themedata', 'colorschememapping',
+    }
+    stack = []
+    ignorable = False
+    ucskip = 1
+    curskip = 0
+    out = []
+    hex_buf = bytearray()
+    token_re = re.compile(
+        r"\\([a-zA-Z]{1,32})(-?\d{1,10})?[ ]?|\\'([0-9a-fA-F]{2})|\\([^a-zA-Z])|([{}])|[\r\n]+|(.)",
+        re.S,
+    )
+
+    def flush_hex():
+        if hex_buf:
+            out.append(hex_buf.decode('cp1251', errors='replace'))
+            hex_buf.clear()
+
+    for m in token_re.finditer(raw):
+        word, arg, hexch, special, brace, char = m.groups()
+        if hexch:
+            if not ignorable:
+                if curskip > 0:
+                    curskip -= 1
+                else:
+                    hex_buf.append(int(hexch, 16))
+            continue
+        flush_hex()
+        if brace == '{':
+            stack.append((ucskip, ignorable))
+        elif brace == '}':
+            if stack:
+                ucskip, ignorable = stack.pop()
+            curskip = 0
+        elif special:
+            if special == '*':
+                ignorable = True
+            elif not ignorable:
+                if special == '~':
+                    out.append(' ')
+                elif special in ('\\', '{', '}'):
+                    out.append(special)
+                elif special == '_':
+                    out.append('-')
+                elif special in ('\r', '\n'):
+                    out.append('\n')
+        elif word:
+            if word in skip_groups:
+                ignorable = True
+            elif word == 'uc' and arg is not None:
+                ucskip = max(0, int(arg))
+            elif ignorable:
+                continue
+            elif word in ('par', 'line'):
+                out.append('\n')
+            elif word == 'tab':
+                out.append('\t')
+            elif word == 'u' and arg is not None:
+                code = int(arg)
+                if code < 0:
+                    code += 65536
+                if 0 <= code <= 0x10FFFF:
+                    out.append(chr(code))
+                curskip = ucskip
+            elif word in ('emdash', 'endash'):
+                out.append('—' if word == 'emdash' else '–')
+            elif word in ('lquote', 'rquote'):
+                out.append("'")
+            elif word in ('ldblquote', 'rdblquote'):
+                out.append('"')
+        elif char:
+            if not ignorable:
+                if curskip > 0:
+                    curskip -= 1
+                else:
+                    out.append(char)
+    flush_hex()
+    text = html_lib.unescape("".join(out))
+    text = re.sub(r'\n{3,}', '\n\n', text).strip()
+    return text + ("\n" if text else "")
+
+
+def _pdf_to_markdown_fitz_builtin(input_pdf, output_md, log_callback=print):
+    """Быстрое прямое извлечение текстового PDF в Markdown через PyMuPDF (без ONNX/markitdown)."""
+    try:
+        fz = _ensure_fitz()
+        parts = []
+        with fz.open(str(input_pdf)) as doc:
+            multi = len(doc) > 1
+            for idx, page in enumerate(doc, 1):
+                page_text = page.get_text(sort=True).strip()
+                if not page_text:
+                    continue
+                if multi:
+                    parts.append(f"## Страница {idx}\n\n{page_text}")
+                else:
+                    parts.append(page_text)
+        if not parts:
+            return False
+        atomic_write_text(output_md, "\n\n".join(parts) + "\n", encoding='utf-8')
+        log_callback(f"   ✅ Markdown сохранён: {Path(output_md).name}")
+        return True
+    except Exception as e:
+        log_callback(f"   ❌ Ошибка извлечения текста PDF: {e}")
+        return False
+
+
+def convert_to_markdown_builtin(input_file, output_md, log_callback=print):
+    """Встроенная конвертация документов в Markdown на stdlib + PyMuPDF."""
+    input_path = Path(input_file)
+    ext = input_path.suffix.lower()
+    try:
+        if ext in TEXT_EXTS:
+            text = _read_plain_text_fast(input_path)
+            if text is None:
+                text = _read_text_best_encoding(input_path)
+        elif ext == '.docx':
+            log_callback(f"   [ИНФО] DOCX → MD (встроенный): {input_path.name}")
+            text = _docx_to_markdown_builtin(input_path)
+        elif ext in HTML_EXTS:
+            log_callback(f"   [ИНФО] HTML → MD (встроенный): {input_path.name}")
+            text = _html_to_markdown_builtin(input_path)
+        elif ext in EPUB_EXTS:
+            log_callback(f"   [ИНФО] EPUB → MD (встроенный): {input_path.name}")
+            text = _epub_to_markdown_builtin(input_path)
+        elif ext == '.csv':
+            text = _csv_to_markdown_builtin(input_path)
+        elif ext == '.json':
+            text = _json_to_markdown_builtin(input_path)
+        elif ext == '.xml':
+            text = _xml_to_markdown_builtin(input_path)
+        elif ext == '.rtf':
+            log_callback(f"   [ИНФО] RTF → MD (встроенный): {input_path.name}")
+            text = _rtf_to_text_builtin(input_path)
+        elif ext == '.pdf':
+            return _pdf_to_markdown_fitz_builtin(input_path, output_md, log_callback)
+        elif ext == '.doc':
+            text = extract_text_from_source(input_path, log_callback=log_callback)
+            if text is None:
+                log_callback(
+                    f"   ❌ Для старого формата .doc нужен Microsoft Word (Windows): {input_path.name}"
+                )
+                return False
+        else:
+            log_callback(f"   ❌ Неподдерживаемый формат для Markdown: {input_path.name}")
+            return False
+        atomic_write_text(output_md, text, encoding='utf-8')
+        log_callback(f"   ✅ Markdown сохранён: {Path(output_md).name}")
+        return True
+    except Exception as e:
+        log_callback(f"   ❌ Ошибка встроенной конвертации ({ext}): {e}")
+        return False
+
+
 def convert_to_markdown_markitdown(input_file, output_md, log_callback=print):
     input_path = Path(input_file)
     if input_path.suffix.lower() in TEXT_EXTS:
@@ -2200,18 +2853,16 @@ def convert_to_markdown_markitdown(input_file, output_md, log_callback=print):
         except Exception:
             pass
     md = _get_markitdown_instance()
-    if md is None:
-        log_callback("   ❌ markitdown не установлен.")
-        return False
-    try:
-        log_callback(f"   [ИНФО] MarkItDown: {input_path.name}")
-        result = md.convert(str(input_path))
-        atomic_write_text(output_md, result.text_content, encoding='utf-8')
-        log_callback(f"   ✅ Markdown сохранён: {Path(output_md).name}")
-        return True
-    except Exception as e:
-        log_callback(f"   ❌ Ошибка MarkItDown: {e}")
-        return False
+    if md is not None:
+        try:
+            log_callback(f"   [ИНФО] MarkItDown: {input_path.name}")
+            result = md.convert(str(input_path))
+            atomic_write_text(output_md, result.text_content, encoding='utf-8')
+            log_callback(f"   ✅ Markdown сохранён: {Path(output_md).name}")
+            return True
+        except Exception as e:
+            log_callback(f"   ⚠️  MarkItDown ({e}) → встроенный конвертер")
+    return convert_to_markdown_builtin(input_path, output_md, log_callback=log_callback)
 
 
 def detect_pdf_type(pdf_path, sample_pages=3, min_chars=50):
@@ -2387,6 +3038,8 @@ def process_pdf_to_md(input_pdf, output_md, force_ocr=False,
         if _ensure_pymupdf4llm() is not None:
             if pdf_to_markdown_pymupdf(input_pdf, output_md, log_callback):
                 return True
+        if _pdf_to_markdown_fitz_builtin(input_pdf, output_md, log_callback):
+            return True
         log_callback("   [ИНФО] Прямое извлечение конвертером не удалось → OCR")
     else:
         log_callback("   [ИНФО] PDF сканированный → OCR")
@@ -2413,21 +3066,17 @@ def process_file_to_md(input_file, output_md, force_ocr=False,
             corrections_conn=corrections_conn,
             preprocess_tesseract=preprocess_tesseract,
             log_callback=log_callback, cancel_event=cancel_event)
-    if input_file.suffix.lower() in TEXT_EXTS or _ensure_markitdown() is not None:
-        ok = convert_to_markdown_markitdown(input_file, output_md,
-                                            log_callback)
-        if ok and corrections_conn is not None:
-            try:
-                text = Path(output_md).read_text(encoding='utf-8')
-                text, _ = apply_corrections(text, engine='markitdown',
-                                            conn=corrections_conn,
-                                            log_callback=log_callback)
-                atomic_write_text(output_md, text, encoding='utf-8')
-            except Exception:
-                pass
-        return ok
-    log_callback(f"   ❌ markitdown не установлен: {input_file.name}")
-    return False
+    ok = convert_to_markdown_markitdown(input_file, output_md, log_callback)
+    if ok and corrections_conn is not None:
+        try:
+            text = Path(output_md).read_text(encoding='utf-8')
+            text, _ = apply_corrections(text, engine='markitdown',
+                                        conn=corrections_conn,
+                                        log_callback=log_callback)
+            atomic_write_text(output_md, text, encoding='utf-8')
+        except Exception:
+            pass
+    return ok
 
 
 # ============================================================
@@ -2548,48 +3197,59 @@ def apply_scanner_artifacts(image_path, output_path, intensity, quality=50):
         shutil.copy2(image_path, output_path)
         return
     _ensure_pil()
-    _ensure_numpy()
     with Image.open(image_path) as raw_img:
         img = raw_img.convert("L")
-    img_np = np.array(img, dtype=np.uint8)
-    h, w = img_np.shape
+    w, h = img.size
     if intensity > 0.1:
         img = img.filter(ImageFilter.GaussianBlur(radius=intensity * 1.2))
-        img_np = np.array(img, dtype=np.float32)
-    else:
-        img_np = img_np.astype(np.float32)
+    np_mod = _try_numpy()
     if intensity > 0.05:
-        noise = np.random.normal(0, intensity * 25, img_np.shape)
-        img_np = np.clip(img_np + noise, 0, 255).astype(np.uint8)
-    else:
-        img_np = np.clip(img_np, 0, 255).astype(np.uint8)
-    img = Image.fromarray(img_np)
+        if np_mod is not None:
+            img_np = np_mod.array(img, dtype=np_mod.float32)
+            noise = np_mod.random.normal(0, intensity * 25, img_np.shape)
+            img = Image.fromarray(np_mod.clip(img_np + noise, 0, 255).astype(np_mod.uint8))
+        else:
+            # Быстрая C-функция Pillow без NumPy/OpenBLAS (~73 МБ экономии)
+            from PIL import ImageChops
+            sigma = min(100.0, max(1.0, intensity * 25.0))
+            noise_img = Image.effect_noise((w, h), sigma)
+            pos = ImageChops.subtract(noise_img, Image.new("L", (w, h), 128))
+            neg = ImageChops.subtract(Image.new("L", (w, h), 128), noise_img)
+            img = ImageChops.subtract(ImageChops.add(img, pos), neg)
     draw = ImageDraw.Draw(img)
-    num_spots = int(np.random.poisson(intensity * 6))
+    num_spots = (
+        int(np_mod.random.poisson(intensity * 6))
+        if np_mod is not None
+        else _poisson_sample(intensity * 6)
+    )
     for _ in range(num_spots):
-        radius = int(np.random.uniform(3, 15 * intensity + 5))
+        radius = int(random.uniform(3, 15 * intensity + 5))
         if radius < 2:
             continue
-        x = np.random.randint(radius, max(radius + 1, w - radius))
-        y = np.random.randint(radius, max(radius + 1, h - radius))
-        color = 255 if np.random.rand() > 0.6 else 0
+        x = random.randint(radius, max(radius, w - radius - 1))
+        y = random.randint(radius, max(radius, h - radius - 1))
+        color = 255 if random.random() > 0.6 else 0
         draw.ellipse((x - radius, y - radius, x + radius, y + radius),
                      fill=color, outline=None)
-    num_hairs = int(np.random.poisson(intensity * 8))
+    num_hairs = (
+        int(np_mod.random.poisson(intensity * 8))
+        if np_mod is not None
+        else _poisson_sample(intensity * 8)
+    )
     for _ in range(num_hairs):
-        length = int(np.random.uniform(30, 80 + intensity * 150))
-        thickness = max(1, int(np.random.uniform(1, intensity * 2.5 + 1)))
+        length = int(random.uniform(30, 80 + intensity * 150))
+        thickness = max(1, int(random.uniform(1, intensity * 2.5 + 1)))
         color = random.randint(10, 70)
-        x0 = np.random.randint(20, max(21, w - 20))
-        y0 = np.random.randint(20, max(21, h - 20))
-        angle = np.random.uniform(0, 2 * np.pi)
+        x0 = random.randint(min(20, w - 1), max(min(20, w - 1), w - 21))
+        y0 = random.randint(min(20, h - 1), max(min(20, h - 1), h - 21))
+        angle = random.uniform(0, 2 * math.pi)
         points = [(x0, y0)]
         step_length = max(4, length // 12)
         num_steps = max(4, length // step_length)
         for _ in range(num_steps):
-            angle += np.random.normal(0, 0.4)
-            dx = step_length * np.cos(angle)
-            dy = step_length * np.sin(angle)
+            angle += random.gauss(0, 0.4)
+            dx = step_length * math.cos(angle)
+            dy = step_length * math.sin(angle)
             new_x = points[-1][0] + dx
             new_y = points[-1][1] + dy
             if new_x < 5 or new_x >= w - 5 or new_y < 5 or new_y >= h - 5:

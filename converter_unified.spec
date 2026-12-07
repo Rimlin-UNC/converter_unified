@@ -23,6 +23,9 @@ ICON_PATH = ROOT / "ConverterUnified.ico"
 BUILD_MODE = os.environ.get("CONVERTER_BUILD_MODE", "onefile").strip().lower()
 if BUILD_MODE not in ("onefile", "onedir"):
     raise ValueError(f"Unsupported CONVERTER_BUILD_MODE={BUILD_MODE!r}")
+INCLUDE_EXTRAS = os.environ.get("CONVERTER_INCLUDE_EXTRAS", "0").strip().lower() in (
+    "1", "true", "yes", "on",
+)
 
 datas = []
 binaries = []
@@ -37,23 +40,26 @@ hiddenimports = [
     "pytesseract",
     "PIL",
     "PIL._tkinter_finder",
-    "cv2",
-    "numpy",
-    "docx",
-    "bs4",
-    "lxml",
-    "lxml.etree",
-    "lxml._elementpath",
-    "mammoth",
-    "markdownify",
-    "defusedxml",
-    "charset_normalizer",
     "win32com",
     "win32com.client",
     "win32com.client.dynamic",
     "pythoncom",
     "pywintypes",
 ]
+if INCLUDE_EXTRAS:
+    hiddenimports.extend([
+        "cv2",
+        "numpy",
+        "docx",
+        "bs4",
+        "lxml",
+        "lxml.etree",
+        "lxml._elementpath",
+        "mammoth",
+        "markdownify",
+        "defusedxml",
+        "charset_normalizer",
+    ])
 
 
 def _has(pkg):
@@ -148,21 +154,25 @@ def _add_metadata(dist_name):
         pass
 
 
-# Ключевые пакеты с данными, ONNX-моделями (magika) и нативными DLL
-_add_collect_all("magika")
+# Основной пакет — PyMuPDF (без ONNX layout-моделей, отфильтрованных выше)
 _add_collect_all("pymupdf")
-_add_collect_all("pymupdf4llm")
-_add_binaries("onnxruntime")
-_add_submodules("onnxruntime.capi")
-_add_data("markitdown")
-_add_submodules("markitdown")
-_add_metadata("markitdown")
-_add_metadata("magika")
-_add_data("docx")
-_add_data("pdfminer")
-_add_submodules("pdfminer")
-_add_submodules("pdfplumber")
-_add_submodules("charset_normalizer")
+
+# Тяжёлые опциональные пакеты (~95 МБ колёс) включаются только при CONVERTER_INCLUDE_EXTRAS=1.
+# По умолчанию используются встроенные stdlib/Pillow-конвертеры и эффекты сканера (v4.0.0).
+if INCLUDE_EXTRAS:
+    _add_collect_all("magika")
+    _add_collect_all("pymupdf4llm")
+    _add_binaries("onnxruntime")
+    _add_submodules("onnxruntime.capi")
+    _add_data("markitdown")
+    _add_submodules("markitdown")
+    _add_metadata("markitdown")
+    _add_metadata("magika")
+    _add_data("docx")
+    _add_data("pdfminer")
+    _add_submodules("pdfminer")
+    _add_submodules("pdfplumber")
+    _add_submodules("charset_normalizer")
 
 if ICON_PATH.is_file():
     datas.append((str(ICON_PATH), "."))
@@ -179,6 +189,27 @@ excludes = [
     "onnxruntime.tools",
     "onnxruntime.datasets",
     "onnxruntime.training",
+    "google.protobuf",
+    "protobuf",
+    "flatbuffers",
+    "tabulate",
+    "yaml",
+    # Неиспользуемые модули pywin32 (нужен только win32com + pythoncom + pywintypes)
+    "win32ui",
+    "win32uiole",
+    "pywin",
+    "pythonwin",
+    "isapi",
+    "adodbapi",
+    "win32service",
+    "win32serviceutil",
+    "win32evtlog",
+    "win32net",
+    "win32pdh",
+    "win32print",
+    "win32ras",
+    "win32security",
+    "win32wnet",
     # Неиспользуемые GUI / ML / научные / dev-пакеты
     "PySide6",
     "PyQt5",
@@ -198,13 +229,34 @@ excludes = [
     "pytest",
     "sphinx",
     # Неиспользуемые крупные модули stdlib
+]
+if not INCLUDE_EXTRAS:
+    excludes.extend([
+        "cv2",
+        "numpy",
+        "onnxruntime",
+        "magika",
+        "markitdown",
+        "pymupdf4llm",
+        "pdfminer",
+        "pdfplumber",
+        "cryptography",
+        "lxml",
+        "bs4",
+        "mammoth",
+        "markdownify",
+        "docx",
+        "defusedxml",
+        "charset_normalizer",
+    ])
+excludes.extend([
     "idlelib",
     "turtledemo",
     "tkinter.test",
     "ensurepip",
     "venv",
     "lib2to3",
-]
+])
 
 a = Analysis(
     [str(ROOT / "run.py")],

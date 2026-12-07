@@ -38,7 +38,7 @@
 
 ## 3. КОНТЕКСТ ПРОЕКТА И КАРТА РЕПОЗИТОРИЯ
 
-**Текущая версия ядра:** `3.6.0` (`converter_unified.py`).
+**Текущая версия ядра:** `4.0.0` (`converter_unified.py` + нативный Windows-клиент `native/`).
 
 ### Поддерживаемые форматы и режимы
 - **Входные форматы:** Word/RTF (`.doc`, `.docx`, `.rtf`), PDF (`.pdf`), HTML (`.html`, `.htm`), текст (`.txt`), данные (`.csv`, `.json`, `.xml`), книги (`.epub`). Временные файлы Word (`~$*`) игнорируются.
@@ -128,7 +128,11 @@
 
 ### Этап 4 (P3 — Архитектура и сопровождение)
 - [ ] По мере роста кода оценить аккуратное разделение `converter_unified.py` на логические модули (CLI, scan, word COM, PDF render/compress, OCR, cache/corrections) — **только** если это не ломает требования к простоте развёртывания (`setup.cmd`, `SendTo`, standalone-скрипт).
-- [x] **Оптимизация и воспроизводимая сборка `.exe`:** `converter_unified.spec` поддерживает `onefile` и быстрый `onedir` ZIP (исключено ~85.6 МБ `datas+binaries` + ~28 МБ `networkx`/`onnxruntime` extras), добавлен локальный `scripts/build-windows.ps1`, CI `windows.yml` и автопубликация `release.yml`.
+- [x] **Оптимизация и воспроизводимая сборка `.exe` (`v4.0.0`, гибридная архитектура):**
+  - **Облегчённое Python-ядро:** `requirements-windows.txt` сокращён до 4 пакетов (`pywin32`, `PyMuPDF>=1.24`, `Pillow`, `pytesseract`); тяжёлые `numpy`, `opencv-python-headless`, `python-docx`, `markitdown[docx,pdf]` вынесены в `requirements-extra.txt`. Добавлены встроенные stdlib/`fitz` Markdown-конвертеры и чистый Pillow-fallback в `apply_scanner_artifacts()` / `analyze_scan_quality()` / `smart_preprocess()` (точный путь OpenCV при наличии `cv2`+`numpy` сохранён без изменений). Прогноз `--onefile`: `~36–45 МБ` (вместо `180.6 МБ`).
+  - **Нативный Windows-клиент (`native/`):** C# (строгий **C# 5.0** под встроенный `csc.exe` `.NET Framework 4.8`, без VS и Python), WinForms GUI (режим по умолчанию `word`/`scan`, `ListView` с галочками, нативный Drag-and-Drop) + CLI (`--gui-smoke`), Word COM (`Type.InvokeMember`, `AutomationSecurity=3`, `ExportFormat`), Google Chrome `pdfium.dll` (`FPDF_LoadMemDocument` для кириллицы, сжатие с пропуском ЭЦП и шифрованных PDF), чистый `PurePdfWriter` PDF 1.4, `ScanEffects` GDI+, встроенные Markdown-конвертеры + внешний Tesseract OCR. Прогноз размера: `~4.0–4.3 МБ` один `.exe` (`~120 КБ` без `pdfium.dll`), старт `~0.1 с`.
+  - Обновлены `scripts/build-windows.ps1` (`-Mode all|native|onefile|onedir`), `native/build-native.ps1` (UTF-8 BOM), `.github/workflows/{windows,release}.yml`, добавлены `tests/test_slim_v4.py` и `tests/test_native_csharp.py`.
+- [ ] **Проверить сборку и запуск `ConverterUnified-native.exe` и slim `ConverterUnified.exe` на реальной Windows** (`csc.exe`, Word COM, `smoke_exe.py`, Drag-and-Drop).
 
 ---
 
