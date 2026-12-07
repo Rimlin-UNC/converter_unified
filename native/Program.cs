@@ -1,0 +1,525 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Forms;
+
+namespace ConverterUnified
+{
+    internal static class Program
+    {
+        private const int AttachParentProcess = -1;
+        private const int StdOutputHandle = -11;
+        private const int StdErrorHandle = -12;
+        private const uint FileTypeDisk = 0x0001;
+        private const uint FileTypePipe = 0x0003;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool AttachConsole(int dwProcessId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr GetStdHandle(int nStdHandle);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint GetFileType(IntPtr hFile);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        private static readonly HashSet<string> CliFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "-h", "--help", "-v", "--version", "--check", "--gui-smoke", "--auto",
+            "--mode", "-m", "--word-mode", "--preset", "--dpi", "--quality", "--intensity",
+            "--color", "--grayscale", "--rotate", "--pages", "--stamp", "--split-every",
+            "--ocr-dpi", "--ocr-lang", "--force-ocr", "--output", "-o", "--keep-tree",
+            "--no-overwrite", "--no-cache", "--recursive", "-r", "--merge-name",
+            "--threads", "-j", "--report", "--estimate",
+            "--install-sendto", "--remove-sendto"
+        };
+
+        [STAThread]
+        public static int Main(string[] args)
+        {
+            TryEnableDpiAwareness();
+
+            bool forceGui = false;
+            bool isCli = DecideIsCli(args, out forceGui);
+
+            if (!RuntimeProfile.EnsureVerified())
+            {
+                const string errMsg = "Ошибка целостности сборки (код E-SIG). " +
+                    "Метаданные разработчика повреждены или изменены. Работа программы остановлена.";
+                if (isCli && !forceGui)
+                {
+                    PrepareConsoleOutput();
+                    Console.Error.WriteLine(errMsg);
+                }
+                else
+                {
+                    Application.EnableVisualStyles();
+                    MessageBox.Show(errMsg, AppConstants.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+                return RuntimeProfile.IntegrityExitCode;
+            }
+
+            if (!isCli || forceGui)
+            {
+                List<string> paths = new List<string>();
+                for (int i = 0; i < args.Length; i++)
+                {
+                    if (string.Equals(args[i], "--gui", StringComparison.OrdinalIgnoreCase)) continue;
+                    paths.Add(args[i]);
+                }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                using (MainForm form = new MainForm(paths))
+                {
+                    Application.Run(form);
+                }
+                return 0;
+            }
+
+            PrepareConsoleOutput();
+            return RunCli(args);
+        }
+
+        private static bool DecideIsCli(string[] args, out bool forceGui)
+        {
+            forceGui = false;
+            if (args == null || args.Length == 0) return false;
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i];
+                if (string.Equals(a, "--gui", StringComparison.OrdinalIgnoreCase))
+                {
+                    forceGui = true;
+                    return false;
+                }
+                if (string.Equals(a, "--gui-smoke", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+                if (a.StartsWith("-", StringComparison.Ordinal))
+                {
+                    if (File.Exists(a) || Directory.Exists(a)) continue;
+                    string key = a;
+                    int eq = key.IndexOf('=');
+                    if (eq > 0) key = key.Substring(0, eq);
+                    if (CliFlags.Contains(key) || a.StartsWith("--", StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static void PrepareConsoleOutput()
+        {
+            try
+            {
+                IntPtr hOut = GetStdHandle(StdOutputHandle);
+                uint outType = hOut != IntPtr.Zero && hOut != new IntPtr(-1) ? GetFileType(hOut) : 0;
+                bool redirected = (outType == FileTypePipe || outType == FileTypeDisk);
+                if (!redirected)
+                {
+                    AttachConsole(AttachParentProcess);
+                    try
+                    {
+                        Console.OutputEncoding = new UTF8Encoding(false);
+                    }
+                    catch
+                    {
+                    }
+                }
+                else
+                {
+                    Stream stdoutStream = Console.OpenStandardOutput();
+                    if (stdoutStream != Stream.Null)
+                    {
+                        StreamWriter sw = new StreamWriter(stdoutStream, new UTF8Encoding(false));
+                        sw.AutoFlush = true;
+                        Console.SetOut(sw);
+                    }
+                    IntPtr hErr = GetStdHandle(StdErrorHandle);
+                    uint errType = hErr != IntPtr.Zero && hErr != new IntPtr(-1) ? GetFileType(hErr) : 0;
+                    if (errType == FileTypePipe || errType == FileTypeDisk)
+                    {
+                        Stream stderrStream = Console.OpenStandardError();
+                        if (stderrStream != Stream.Null)
+                        {
+                            StreamWriter ew = new StreamWriter(stderrStream, new UTF8Encoding(false));
+                            ew.AutoFlush = true;
+                            Console.SetError(ew);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static int RunCli(string[] rawArgs)
+        {
+            List<string> expanded = new List<string>();
+            for (int k = 0; k < rawArgs.Length; k++)
+            {
+                string r = rawArgs[k];
+                if (r.StartsWith("--", StringComparison.Ordinal) && r.IndexOf('=') > 2)
+                {
+                    int eq = r.IndexOf('=');
+                    expanded.Add(r.Substring(0, eq));
+                    expanded.Add(r.Substring(eq + 1));
+                }
+                else
+                {
+                    expanded.Add(r);
+                }
+            }
+            string[] args = expanded.ToArray();
+
+            BatchOptions opts = new BatchOptions();
+            List<string> inputs = new List<string>();
+            bool estimateOnly = false;
+
+            try
+            {
+                for (int i = 0; i < args.Length; i++)
+                {
+                    string a = args[i];
+                    if (a == "-v" || a == "--version")
+                    {
+                        Console.WriteLine(string.Format("{0} {1} (native) — {2} ({3}, {4})",
+                            AppConstants.AppName, AppConstants.Version,
+                            RuntimeProfile.OwnerName, RuntimeProfile.SiteUrl, RuntimeProfile.ReleaseYear));
+                        return 0;
+                    }
+                    if (a == "-h" || a == "--help")
+                    {
+                        PrintHelp();
+                        return 0;
+                    }
+                    if (a == "--check")
+                    {
+                        Console.Write(BatchProcessor.BuildEnvironmentReport());
+                        return 0;
+                    }
+                    if (a == "--gui-smoke")
+                    {
+                        return RunGuiSmoke();
+                    }
+                    if (a == "--install-sendto")
+                    {
+                        string linkPath = SendToHelper.Install(Application.ExecutablePath);
+                        Console.WriteLine("SENDTO_INSTALLED " + linkPath);
+                        return 0;
+                    }
+                    if (a == "--remove-sendto")
+                    {
+                        string linkPath;
+                        bool removed = SendToHelper.Remove(out linkPath);
+                        Console.WriteLine((removed ? "SENDTO_REMOVED " : "SENDTO_ABSENT ") + linkPath);
+                        return 0;
+                    }
+                    if (a == "--auto")
+                    {
+                        opts.AutoMode = true;
+                        continue;
+                    }
+                    if (a == "--mode" || a == "-m")
+                    {
+                        opts.Mode = RequireValue(args, ref i, a).ToLowerInvariant();
+                        continue;
+                    }
+                    if (a == "--word-mode")
+                    {
+                        opts.WordMode = RequireValue(args, ref i, a).ToLowerInvariant();
+                        continue;
+                    }
+                    if (a == "--preset")
+                    {
+                        string pid = RequireValue(args, ref i, a);
+                        ScanPreset preset = RuntimeProfile.FindPreset(pid);
+                        if (preset == null)
+                        {
+                            throw new ArgumentException("Неизвестный пресет: " + pid + " (доступны: economy, standard, high, color, ocr)");
+                        }
+                        opts.ApplyPreset(preset);
+                        continue;
+                    }
+                    if (a == "--dpi")
+                    {
+                        opts.Dpi = ParseInt(RequireValue(args, ref i, a), opts.Dpi);
+                        continue;
+                    }
+                    if (a == "--quality")
+                    {
+                        opts.Quality = ParseInt(RequireValue(args, ref i, a), opts.Quality);
+                        continue;
+                    }
+                    if (a == "--intensity")
+                    {
+                        opts.Intensity = ParseDouble(RequireValue(args, ref i, a), opts.Intensity);
+                        continue;
+                    }
+                    if (a == "--color")
+                    {
+                        opts.Grayscale = false;
+                        continue;
+                    }
+                    if (a == "--grayscale")
+                    {
+                        opts.Grayscale = true;
+                        continue;
+                    }
+                    if (a == "--rotate")
+                    {
+                        opts.MaxRotateDeg = ParseDouble(RequireValue(args, ref i, a), opts.MaxRotateDeg);
+                        continue;
+                    }
+                    if (a == "--pages")
+                    {
+                        opts.PageRange = RequireValue(args, ref i, a).Trim();
+                        continue;
+                    }
+                    if (a == "--stamp")
+                    {
+                        opts.StampText = RequireValue(args, ref i, a).Trim();
+                        continue;
+                    }
+                    if (a == "--split-every")
+                    {
+                        opts.SplitEvery = Math.Max(1, ParseInt(RequireValue(args, ref i, a), 1));
+                        continue;
+                    }
+                    if (a == "--ocr-dpi")
+                    {
+                        opts.OcrDpi = ParseInt(RequireValue(args, ref i, a), opts.OcrDpi);
+                        continue;
+                    }
+                    if (a == "--ocr-lang")
+                    {
+                        opts.OcrLang = RequireValue(args, ref i, a);
+                        continue;
+                    }
+                    if (a == "--force-ocr")
+                    {
+                        opts.ForceOcr = true;
+                        continue;
+                    }
+                    if (a == "--output" || a == "-o")
+                    {
+                        opts.OutputDir = RequireValue(args, ref i, a);
+                        continue;
+                    }
+                    if (a == "--keep-tree")
+                    {
+                        opts.KeepTree = true;
+                        continue;
+                    }
+                    if (a == "--no-overwrite")
+                    {
+                        opts.NoOverwrite = true;
+                        continue;
+                    }
+                    if (a == "--no-cache")
+                    {
+                        opts.UseCache = false;
+                        continue;
+                    }
+                    if (a == "--recursive" || a == "-r")
+                    {
+                        opts.Recursive = true;
+                        continue;
+                    }
+                    if (a == "--merge-name")
+                    {
+                        opts.MergeName = RequireValue(args, ref i, a);
+                        continue;
+                    }
+                    if (a == "--threads" || a == "-j")
+                    {
+                        opts.Threads = Math.Max(1, Math.Min(8, ParseInt(RequireValue(args, ref i, a), opts.Threads)));
+                        continue;
+                    }
+                    if (a == "--report")
+                    {
+                        opts.ReportPath = RequireValue(args, ref i, a);
+                        continue;
+                    }
+                    if (a == "--estimate")
+                    {
+                        estimateOnly = true;
+                        continue;
+                    }
+                    inputs.Add(a);
+                }
+            }
+            catch (ArgumentException ex)
+            {
+                Console.Error.WriteLine("Ошибка параметров: " + ex.Message);
+                return 2;
+            }
+
+            if (estimateOnly)
+            {
+                List<FileItem> estItems = new List<FileItem>();
+                if (inputs.Count > 0)
+                {
+                    int su, sg;
+                    estItems = FileScanner.ScanPaths(inputs, opts.Recursive, true, out su, out sg);
+                }
+                SizeEstimate est = SizeEstimator.EstimateBatch(estItems, opts);
+                Console.WriteLine(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "ESTIMATE expected_bytes={0} min_bytes={1} max_bytes={2} pages={3} files={4} exact={5} | {6} ({7})",
+                    est.ExpectedBytes, est.MinBytes, est.MaxBytes, est.TotalPages, est.FileCount,
+                    est.ExactPages ? 1 : 0, est.Headline, est.Detail));
+                return 0;
+            }
+
+            if (inputs.Count == 0)
+            {
+                Console.Error.WriteLine("Не указаны входные файлы или папки. Используйте --help для справки.");
+                return 2;
+            }
+
+            int skippedUnsup;
+            int skippedGen;
+            List<FileItem> items = FileScanner.ScanPaths(
+                inputs, opts.Recursive, true, out skippedUnsup, out skippedGen);
+            if (items.Count == 0)
+            {
+                Console.Error.WriteLine("Поддерживаемые файлы не найдены.");
+                return 1;
+            }
+
+            try
+            {
+                BatchStats stats = BatchProcessor.RunBatch(
+                    items, opts, null, null,
+                    delegate(string line) { Console.WriteLine(line); },
+                    null, null);
+                return stats.Failed > 0 ? 1 : 0;
+            }
+            catch (ProfileIntegrityException ex)
+            {
+                Console.Error.WriteLine(ex.Message);
+                return RuntimeProfile.IntegrityExitCode;
+            }
+        }
+
+        private static int RunGuiSmoke()
+        {
+            try
+            {
+                RuntimeProfile.RequireValid();
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                using (MainForm form = new MainForm(null))
+                {
+                    form.ShowInTaskbar = false;
+                    form.WindowState = FormWindowState.Minimized;
+                    form.CreateControl();
+                    form.PerformLayout();
+                    if (!form.VerifyBrandPresence())
+                    {
+                        Console.Error.WriteLine("GUI_SMOKE_FAIL: brand verification failed");
+                        return RuntimeProfile.IntegrityExitCode;
+                    }
+                }
+                Console.WriteLine("GUI_SMOKE_OK");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("GUI_SMOKE_FAIL: " + ex);
+                return 1;
+            }
+        }
+
+        private static string RequireValue(string[] args, ref int index, string flag)
+        {
+            if (index + 1 >= args.Length)
+            {
+                throw new ArgumentException("Отсутствует значение для параметра " + flag);
+            }
+            index++;
+            return args[index];
+        }
+
+        private static int ParseInt(string raw, int fallback)
+        {
+            int v;
+            return int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out v) ? v : fallback;
+        }
+
+        private static double ParseDouble(string raw, double fallback)
+        {
+            double v;
+            string norm = (raw ?? string.Empty).Replace(',', '.');
+            return double.TryParse(norm, NumberStyles.Float, CultureInfo.InvariantCulture, out v) ? v : fallback;
+        }
+
+        private static void TryEnableDpiAwareness()
+        {
+            try
+            {
+                SetProcessDPIAware();
+            }
+            catch
+            {
+            }
+        }
+
+        private static void PrintHelp()
+        {
+            Console.WriteLine(string.Format("{0} v{1} (Native .NET Framework 4.8)", AppConstants.AppName, AppConstants.Version));
+            Console.WriteLine(string.Format("Разработчик: {0} | {1} | {2}",
+                RuntimeProfile.OwnerName, RuntimeProfile.SiteUrl, RuntimeProfile.ReleaseYear));
+            Console.WriteLine();
+            Console.WriteLine("Использование:");
+            Console.WriteLine("  ConverterUnified-native.exe [файлы/папки]              — открыть графическое окно");
+            Console.WriteLine("  ConverterUnified-native.exe --auto --mode <режим> ...  — пакетный запуск без GUI");
+            Console.WriteLine();
+            Console.WriteLine("Режимы (--mode):");
+            Console.WriteLine("  word       Word -> PDF (.doc/.docx/.rtf), по умолчанию с эффектом скана");
+            Console.WriteLine("  pdf        PDF -> PDF (потоковый эффект скана, ~O(1) ОЗУ)");
+            Console.WriteLine("  compress   Сжатие PDF без потерь (пропускает ЭЦП и шифрование)");
+            Console.WriteLine("  merge      Объединить несколько PDF в один (без потерь)");
+            Console.WriteLine("  split      Разделить PDF на части по N страниц (без потерь)");
+            Console.WriteLine("  md         Документы -> Markdown (+ выборочный Tesseract OCR)");
+            Console.WriteLine();
+            Console.WriteLine("Основные параметры:");
+            Console.WriteLine("  --word-mode scan|simple|merge|merge_scan  Подрежим Word (по умолч.: scan)");
+            Console.WriteLine("  --preset economy|standard|high|color|ocr  Готовый пресет качества скана");
+            Console.WriteLine("  --dpi <число>                             DPI растра (по умолч.: 150)");
+            Console.WriteLine("  --quality <15..95>                        Качество JPEG (по умолч.: 55)");
+            Console.WriteLine("  --intensity <0..1>                        Сила эффекта скана (по умолч.: 0.25)");
+            Console.WriteLine("  --color / --grayscale                     Цветной или ч/б скан");
+            Console.WriteLine("  --rotate <градусы>                        Случайный поворот ±° (по умолч.: 0)");
+            Console.WriteLine("  --pages <диапазон>                        Страницы, напр. \"1-5,8,12-\"");
+            Console.WriteLine("  --stamp <текст>                           Штамп (\"КОПИЯ ВЕРНА\" или \"/ЧЕРНОВИК\" по диагонали)");
+            Console.WriteLine("  --split-every <N>                         Страниц на файл в режиме split (по умолч.: 1)");
+            Console.WriteLine("  --ocr-lang <языки>                        Языки Tesseract (по умолч.: rus+eng)");
+            Console.WriteLine("  --ocr-dpi <число>                         DPI для OCR (по умолч.: 300)");
+            Console.WriteLine("  --force-ocr                               OCR даже для текстовых PDF");
+            Console.WriteLine("  -o, --output <папка>                      Папка сохранения результатов");
+            Console.WriteLine("  --keep-tree                               Сохранять структуру подпапок при -o");
+            Console.WriteLine("  --no-overwrite                            Добавлять _1, _2 при совпадении имён");
+            Console.WriteLine("  -j, --threads <1..8>                      Число потоков для PDF/MD/OCR");
+            Console.WriteLine("  -r, --recursive                           Рекурсивный обход подпапок");
+            Console.WriteLine("  --no-cache                                Не использовать кэш");
+            Console.WriteLine("  --merge-name <имя>                        Имя объединённого PDF");
+            Console.WriteLine("  --report <файл.csv>                       Сохранить Excel CSV-отчёт (UTF-8 BOM)");
+            Console.WriteLine("  --estimate                                Рассчитать прогноз итогового размера без конвертации");
+            Console.WriteLine("  --install-sendto / --remove-sendto        Добавить или убрать ярлык в меню Windows «Отправить»");
+            Console.WriteLine("  --check                                   Диагностика среды");
+            Console.WriteLine("  --gui / --gui-smoke                       Запуск GUI / smoke-проверка окна");
+            Console.WriteLine("  -v, --version / -h, --help                Версия / справка");
+        }
+    }
+}

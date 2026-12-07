@@ -1,5 +1,9 @@
 name: Windows converter
-on: [push, pull_request]
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
 jobs:
   test:
     runs-on: windows-latest
@@ -8,6 +12,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: 'requirements-windows.txt'
       - run: python -m pip install -r requirements-windows.txt
       - run: python -m pip check
       - name: Install OCR engine and language models
@@ -15,6 +21,16 @@ jobs:
       - run: python -m unittest discover -s tests -v
         env:
           CONVERTER_TEST_OCR: "1"
+      - name: Run OCR benchmark (CER / WER / ms per page)
+        run: |
+          if (Test-Path -LiteralPath 'benchmarks/baseline-windows.json') {
+            python benchmarks/ocr_benchmark.py --ci-notice --compare benchmarks/baseline-windows.json --fail-on-regression 1.5
+          } else {
+            python benchmarks/ocr_benchmark.py --ci-notice
+          }
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
       - name: Convert two files from a different working directory
         shell: powershell
         run: |
@@ -29,3 +45,72 @@ jobs:
       - name: Verify current-user SendTo shortcut and mixed selection
         shell: powershell
         run: ./tests/test_sendto.ps1
+
+  build-exe:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: 'requirements-windows.txt'
+      - name: Install runtime and PyInstaller
+        run: |
+          python -m pip install -r requirements-windows.txt
+          python -m pip install "pyinstaller>=6.10"
+      - name: Install OCR engine and language models for exe smoke test
+        run: ./setup-ocr.ps1
+      - name: Generate icon
+        run: python scripts/make_icon.py ConverterUnified.ico
+      - name: Build slim onefile ConverterUnified.exe
+        env:
+          CONVERTER_BUILD_MODE: onefile
+        run: python -m PyInstaller --clean --noconfirm --distpath dist_onefile --workpath build_onefile converter_unified.spec
+      - name: Smoke test onefile ConverterUnified.exe
+        run: python tests/smoke_exe.py --ci-notice dist_onefile/ConverterUnified.exe
+        env:
+          CONVERTER_TEST_OCR: "1"
+          PYTHONUTF8: "1"
+      - name: Build fast-start onedir portable bundle
+        env:
+          CONVERTER_BUILD_MODE: onedir
+        run: python -m PyInstaller --clean --noconfirm --distpath dist_onedir --workpath build_onedir converter_unified.spec
+      - name: Smoke test onedir ConverterUnified.exe
+        run: python tests/smoke_exe.py --ci-notice dist_onedir/ConverterUnified/ConverterUnified.exe
+        env:
+          CONVERTER_TEST_OCR: "1"
+          PYTHONUTF8: "1"
+      - name: Build native C# (.NET Framework 4.8) standalone exe
+        shell: pwsh
+        run: .\native\build-native.ps1 -OutDir dist_native -ExeName ConverterUnified-native.exe
+      - name: Smoke test native ConverterUnified-native.exe
+        run: python tests/smoke_exe.py --ci-notice dist_native/ConverterUnified-native.exe
+        env:
+          CONVERTER_TEST_OCR: "1"
+          PYTHONUTF8: "1"
+      - name: Package portable ZIP and report sizes / SHA256
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $portableDir = 'dist_onedir\ConverterUnified'
+          $out = 'release_artifacts'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          foreach ($f in 'setup-ocr.ps1','sendto.ps1','install-sendto.cmd','remove-sendto.cmd','README.md','LICENSE') {
+            Copy-Item -LiteralPath $f -Destination $portableDir
+          }
+          Copy-Item -LiteralPath 'dist_native\ConverterUnified-native.exe' -Destination $out
+          Copy-Item -LiteralPath 'dist_onefile\ConverterUnified.exe' -Destination $out
+          Copy-Item -LiteralPath 'setup-ocr.ps1' -Destination $out
+          Compress-Archive -Path $portableDir -DestinationPath "$out\ConverterUnified-portable-windows-x64.zip" -Force
+          Get-ChildItem -LiteralPath $out -File | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLower()
+            "$h  $($_.Name)"
+          } | Set-Content -LiteralPath "$out\SHA256SUMS.txt" -Encoding ascii
+          $natMb = [math]::Round((Get-Item -LiteralPath "$out\ConverterUnified-native.exe").Length / 1MB, 2)
+          $oneMb = [math]::Round((Get-Item -LiteralPath "$out\ConverterUnified.exe").Length / 1MB, 1)
+          $zipMb = [math]::Round((Get-Item -LiteralPath "$out\ConverterUnified-portable-windows-x64.zip").Length / 1MB, 1)
+          Write-Host "::notice title=Bundle Sizes::native=${natMb}MB | onefile=${oneMb}MB | portable_onedir_zip=${zipMb}MB"
+          Get-ChildItem -LiteralPath $out -File | Format-Table Name, Length -AutoSize
+          Get-Content -LiteralPath "$out\SHA256SUMS.txt"
