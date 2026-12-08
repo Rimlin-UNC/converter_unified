@@ -25,6 +25,7 @@ import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -47,7 +48,7 @@ object PdfBoxRuntime {
 }
 
 /** Owns an Android PdfRenderer and returns one rendered page bitmap at a time. */
-internal class PdfPageRenderer(file: File) : AutoCloseable {
+internal class PdfPageRenderer(file: File) : Closeable {
     private val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     private val renderer = PdfRenderer(descriptor)
     val pageCount: Int get() = renderer.pageCount
@@ -240,7 +241,8 @@ object PdfRasterizer {
                 total = renderer.pageCount
                 if (total <= 0) throw IOException("PDF не содержит страниц")
                 val rules = ScanRuleParser.parse(rulesSource)
-                PdfDocument().use { pdf ->
+                val pdf = PdfDocument()
+                try {
                     for (index in 0 until total) {
                         if (isCancelled()) throw InterruptedException("Обработка отменена")
                         val page = renderer.render(index, dpi, isCancelled)
@@ -276,6 +278,8 @@ object PdfRasterizer {
                         pdf.writeTo(stream)
                         stream.fd.sync()
                     }
+                } finally {
+                    pdf.close()
                 }
             }
             if (temp.length() <= 0) throw IOException("Создан пустой PDF")
@@ -358,7 +362,7 @@ object PdfRasterizer {
 }
 
 /** Writes a simple, searchable text PDF for DOCX/RTF without invoking desktop Word. */
-object WordPdfRenderer {
+internal object WordPdfRenderer {
     fun write(document: OfficeDocument, output: File, isCancelled: () -> Boolean = { false }) {
         val temp = File(output.parentFile ?: output.absoluteFile.parentFile, ".${output.name}.${System.nanoTime()}.tmp")
         temp.parentFile?.mkdirs()
@@ -382,7 +386,8 @@ object WordPdfRenderer {
                 .setIncludePad(true)
                 .setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY)
                 .build()
-            PdfDocument().use { pdf ->
+            val pdf = PdfDocument()
+            try {
                 var firstLine = 0
                 var pageNumber = 1
                 do {
@@ -405,6 +410,8 @@ object WordPdfRenderer {
                     pdf.writeTo(stream)
                     stream.fd.sync()
                 }
+            } finally {
+                pdf.close()
             }
             if (output.exists()) throw IOException("Целевой файл уже существует: ${output.name}")
             if (!temp.renameTo(output)) throw IOException("Не удалось сохранить PDF")

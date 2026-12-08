@@ -24,6 +24,7 @@ import android.view.WindowInsets
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -180,7 +181,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(18), dp(18), dp(28))
         }
-        scroll.addView(pageRoot, ScrollView.LayoutParams(-1, -2))
+        scroll.addView(pageRoot, FrameLayout.LayoutParams(-1, -2))
         setContentView(scroll)
 
         buildHeader()
@@ -399,7 +400,7 @@ class MainActivity : Activity() {
             setPadding(dp(12), dp(10), dp(12), dp(10))
             setBackground(roundRect(Color.parseColor("#F8F6F2"), dp(12), colorLine, dp(1)))
         }
-        logScroll.addView(logText, ScrollView.LayoutParams(-1, -2))
+        logScroll.addView(logText, FrameLayout.LayoutParams(-1, -2))
         card.addView(logScroll, LinearLayout.LayoutParams(-1, dp(150)))
         val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         controls.addView(actionButton("OCR-исправления", false).apply {

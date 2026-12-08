@@ -79,7 +79,7 @@ internal data class OfficeDocument(val blocks: List<OfficeBlock>) {
             if (block.listMarker.isNotEmpty()) text.append(block.listMarker)
             for (run in block.runs) {
                 val runStart = text.length
-                text.append(run.text.replace('\u001f', " | "))
+                text.append(run.text.replace("\u001f", " | "))
                 val runEnd = text.length
                 if (run.bold || run.italic) {
                     val style = when {
@@ -278,8 +278,8 @@ internal object OfficeDocumentReader {
             try { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) } catch (_: Exception) { }
             try { setFeature("http://xml.org/sax/features/external-general-entities", false) } catch (_: Exception) { }
             try { setFeature("http://xml.org/sax/features/external-parameter-entities", false) } catch (_: Exception) { }
-            try { setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "") } catch (_: Exception) { }
-            try { setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "") } catch (_: Exception) { }
+            try { setAttribute("http://javax.xml.XMLConstants/property/accessExternalDTD", "") } catch (_: Exception) { }
+            try { setAttribute("http://javax.xml.XMLConstants/property/accessExternalSchema", "") } catch (_: Exception) { }
         }
         return factory.newDocumentBuilder().parse(ByteArrayInputStream(bytes))
     }

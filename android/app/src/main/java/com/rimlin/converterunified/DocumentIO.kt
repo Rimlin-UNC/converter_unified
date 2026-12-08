@@ -153,11 +153,9 @@ object DocumentIO {
         name.matches(Regex("(?i).*_скан_\\d+KB(?:_\\d+)?\\.pdf")) ||
             name.substringBeforeLast('.', "").lowercase(Locale.ROOT).endsWith("_сжатый")
 
-    companion object {
-        private const val MAX_INPUT_BYTES = 1024L * 1024L * 1024L
-        private const val MAX_TREE_DEPTH = 16
-        private const val MAX_TREE_ENTRIES = 10_000
-    }
+    private const val MAX_INPUT_BYTES = 1024L * 1024L * 1024L
+    private const val MAX_TREE_DEPTH = 16
+    private const val MAX_TREE_ENTRIES = 10_000
 }
 
 class OutputRepository(private val context: Context) {
