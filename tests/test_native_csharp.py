@@ -190,8 +190,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("Из кэша:", batch_cs)
         self.assertIn("RuntimeProfile.RequireValid()", batch_cs)
 
-        # Версия 4.3.0 + SendToHelper/_btnSendTo + ускоренный Gaussian LUT + потоковая проверка PDF + атомарная замена
-        self.assertIn('Version = "4.3.0"', models_cs)
+        # Версия 4.5.0 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
+        self.assertIn('Version = "4.5.0"', models_cs)
         self.assertIn("WordComSession", word_cs)
         self.assertIn("PdfiumLock", pdf_cs)
         self.assertIn("SplitPdfLossless", pdf_cs)

@@ -751,16 +751,21 @@ def _format_scan_summary(scan_result):
 
 
 class ConverterApp:
-    BG = "#f1f5f9"
+    # Тихая тёплая палитра: оранжевый — для главного действия и фокуса, не для декора.
+    BG = "#f5f5f7"
     CARD = "#ffffff"
-    BORDER = "#cbd5e1"
-    TEXT = "#0f172a"
-    MUTED = "#475569"
-    ACCENT = "#1d4ed8"
-    ACCENT_HOVER = "#1e40af"
-    DANGER = "#b91c1c"
-    OK = "#15803d"
-    WARN = "#b45309"
+    CARD_ALT = "#fafafc"
+    BORDER = "#e2e2e7"
+    TEXT = "#1d1d1f"
+    MUTED = "#6e6e73"
+    ACCENT = "#b6530b"
+    ACCENT_HOVER = "#9e4208"
+    ACCENT_TINT = "#fff2e8"
+    ACCENT_BORDER = "#e6b995"
+    DANGER = "#b42318"
+    OK = "#277547"
+    WARN = "#92560f"
+    DISABLED = "#a1a1a6"
 
     def __init__(self, root, initial_paths=None):
         import tkinter as tk
@@ -771,8 +776,20 @@ class ConverterApp:
         self.ttk = ttk
         self.root = root
         self.root.title(f"Converter Unified v{cu.VERSION} — {_rtp.owner_name()}")
-        self.root.geometry("980x740")
-        self.root.minsize(820, 620)
+        try:
+            screen_w = max(800, int(self.root.winfo_screenwidth()))
+            screen_h = max(600, int(self.root.winfo_screenheight()))
+            min_w = min(940, max(760, screen_w - 28))
+            min_h = min(620, max(520, screen_h - 32))
+            width = min(1280, max(min_w, screen_w - 64))
+            height = min(860, max(min_h, screen_h - 88))
+            left = max(0, (screen_w - width) // 2)
+            top = max(0, (screen_h - height) // 2)
+            self.root.geometry(f"{width}x{height}+{left}+{top}")
+            self.root.minsize(min_w, min_h)
+        except Exception:
+            self.root.geometry("1120x780")
+            self.root.minsize(900, 620)
         self.root.configure(bg=self.BG)
 
         icon_path = _find_icon_path()
@@ -798,6 +815,7 @@ class ConverterApp:
         self._iid_to_key = {}
         self._key_to_iid = {}
         self._next_iid = 0
+        self.btn_guide = None
 
         self.font_family = "Segoe UI" if sys.platform == "win32" else "TkDefaultFont"
         self.mono_family = "Consolas" if sys.platform == "win32" else "TkFixedFont"
@@ -858,6 +876,16 @@ class ConverterApp:
         self._update_size_estimate()
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        if hasattr(self.root, "bind_all"):
+            self.root.bind_all("<F1>", self._open_user_guide)
+            shortcut_binder = self.root.bind_all
+        else:
+            self.root.bind("<F1>", self._open_user_guide)
+            shortcut_binder = self.root.bind
+        shortcut_binder("<Control-o>", self._hotkey_add_files)
+        shortcut_binder("<Control-Shift-O>", self._hotkey_add_folder)
+        shortcut_binder("<F5>", self._hotkey_start)
+        shortcut_binder("<Escape>", self._hotkey_stop)
         self.root.after(60, self._poll_queue)
 
         if initial_paths:
@@ -867,7 +895,8 @@ class ConverterApp:
 
     def _setup_styles(self):
         style = self.ttk.Style(self.root)
-        for theme in ("vista", "winnative", "clam", "default"):
+        # The clam theme lets us keep one calm, predictable visual language on Windows.
+        for theme in ("clam", "vista", "winnative", "default"):
             if theme in style.theme_names():
                 try:
                     style.theme_use(theme)
@@ -876,75 +905,80 @@ class ConverterApp:
                     continue
         style.configure("App.TFrame", background=self.BG)
         style.configure("Card.TFrame", background=self.CARD)
-        style.configure(
-            "Header.TLabel",
-            background=self.BG,
-            foreground=self.TEXT,
-            font=(self.font_family, 15, "bold"),
-        )
-        style.configure(
-            "Sub.TLabel",
-            background=self.BG,
-            foreground=self.MUTED,
-            font=(self.font_family, 9),
-        )
-        style.configure(
-            "CardTitle.TLabel",
-            background=self.CARD,
-            foreground=self.TEXT,
-            font=(self.font_family, 10, "bold"),
-        )
-        style.configure(
-            "Card.TLabel",
-            background=self.CARD,
-            foreground=self.TEXT,
-            font=(self.font_family, 9),
-        )
-        style.configure(
-            "CardMuted.TLabel",
-            background=self.CARD,
-            foreground=self.MUTED,
-            font=(self.font_family, 8),
-        )
-        style.configure(
-            "CardOk.TLabel",
-            background=self.CARD,
-            foreground=self.OK,
-            font=(self.font_family, 8, "bold"),
-        )
-        style.configure(
-            "CardWarn.TLabel",
-            background=self.CARD,
-            foreground=self.WARN,
-            font=(self.font_family, 8, "bold"),
-        )
-        style.configure(
-            "Card.TRadiobutton",
-            background=self.CARD,
-            foreground=self.TEXT,
-            font=(self.font_family, 9, "bold"),
-        )
-        style.configure(
-            "Card.TCheckbutton",
-            background=self.CARD,
-            foreground=self.TEXT,
-            font=(self.font_family, 9),
-        )
-        style.configure("TButton", font=(self.font_family, 9), padding=(10, 4))
-        style.configure("Small.TButton", font=(self.font_family, 8), padding=(7, 2))
-        style.configure(
-            "Files.Treeview",
-            font=(self.font_family, 9),
-            rowheight=24,
-            background="#ffffff",
-            fieldbackground="#ffffff",
-            foreground=self.TEXT,
-        )
-        style.configure(
-            "Files.Treeview.Heading",
-            font=(self.font_family, 8, "bold"),
-        )
-        style.configure("TProgressbar", thickness=14)
+        style.configure("Header.TLabel", background=self.BG, foreground=self.TEXT,
+                        font=(self.font_family, 17, "bold"))
+        style.configure("Sub.TLabel", background=self.BG, foreground=self.MUTED,
+                        font=(self.font_family, 9))
+        style.configure("CardTitle.TLabel", background=self.CARD, foreground=self.TEXT,
+                        font=(self.font_family, 11, "bold"))
+        style.configure("Card.TLabel", background=self.CARD, foreground=self.TEXT,
+                        font=(self.font_family, 9))
+        style.configure("CardMuted.TLabel", background=self.CARD, foreground=self.MUTED,
+                        font=(self.font_family, 8))
+        style.configure("CardOk.TLabel", background=self.CARD, foreground=self.OK,
+                        font=(self.font_family, 8, "bold"))
+        style.configure("CardWarn.TLabel", background=self.CARD, foreground=self.WARN,
+                        font=(self.font_family, 8, "bold"))
+        style.configure("Status.TLabel", background=self.ACCENT_TINT,
+                        foreground=self.ACCENT_HOVER, font=(self.font_family, 8, "bold"),
+                        padding=(8, 5))
+        style.configure("StatusOk.TLabel", background="#edf7f0", foreground=self.OK,
+                        font=(self.font_family, 8, "bold"), padding=(8, 5))
+        style.configure("StatusWarn.TLabel", background="#fff4e8", foreground=self.WARN,
+                        font=(self.font_family, 8, "bold"), padding=(8, 5))
+        style.configure("Card.TRadiobutton", background=self.CARD, foreground=self.TEXT,
+                        font=(self.font_family, 9), padding=(2, 4))
+        style.map("Card.TRadiobutton", foreground=[("selected", self.ACCENT_HOVER),
+                                                     ("active", self.ACCENT_HOVER)])
+        style.configure("Card.TCheckbutton", background=self.CARD, foreground=self.TEXT,
+                        font=(self.font_family, 9), padding=(2, 3))
+        style.map("Card.TCheckbutton", foreground=[("active", self.ACCENT_HOVER)])
+
+        style.configure("TButton", font=(self.font_family, 9), padding=(11, 6),
+                        background=self.CARD, foreground=self.TEXT, bordercolor=self.BORDER,
+                        relief="flat", focusthickness=2, focuscolor=self.ACCENT)
+        style.map("TButton", background=[("disabled", self.CARD_ALT),
+                                          ("pressed", self.ACCENT_TINT),
+                                          ("active", self.ACCENT_TINT)],
+                  foreground=[("disabled", self.DISABLED), ("active", self.ACCENT_HOVER)])
+        style.configure("Small.TButton", font=(self.font_family, 8), padding=(8, 4))
+        style.configure("Primary.TButton", font=(self.font_family, 9, "bold"),
+                        padding=(14, 7), background=self.ACCENT, foreground="#ffffff",
+                        bordercolor=self.ACCENT, relief="flat", focusthickness=2,
+                        focuscolor=self.ACCENT_HOVER)
+        style.map("Primary.TButton", background=[("disabled", self.DISABLED),
+                                                   ("pressed", self.ACCENT_HOVER),
+                                                   ("active", self.ACCENT_HOVER)],
+                  foreground=[("disabled", "#ffffff"), ("active", "#ffffff")])
+        style.configure("Danger.TButton", foreground=self.DANGER)
+        style.map("Danger.TButton", foreground=[("disabled", self.DISABLED),
+                                                  ("active", self.DANGER)])
+
+        style.configure("TEntry", fieldbackground=self.CARD_ALT, foreground=self.TEXT,
+                        bordercolor=self.BORDER, padding=(8, 5))
+        style.map("TEntry", bordercolor=[("focus", self.ACCENT)])
+        style.configure("TCombobox", fieldbackground=self.CARD_ALT, foreground=self.TEXT,
+                        bordercolor=self.BORDER, padding=(7, 4), arrowsize=13)
+        style.map("TCombobox", fieldbackground=[("readonly", self.CARD_ALT),
+                                                 ("focus", self.ACCENT_TINT)],
+                  bordercolor=[("focus", self.ACCENT)])
+        style.configure("TSpinbox", fieldbackground=self.CARD_ALT, foreground=self.TEXT,
+                        bordercolor=self.BORDER, padding=(7, 4), arrowsize=12)
+
+        style.configure("Files.Treeview", font=(self.font_family, 9), rowheight=30,
+                        background=self.CARD, fieldbackground=self.CARD,
+                        foreground=self.TEXT, borderwidth=0, relief="flat")
+        style.map("Files.Treeview", background=[("selected", self.ACCENT_TINT)],
+                  foreground=[("selected", self.TEXT)])
+        style.configure("Files.Treeview.Heading", font=(self.font_family, 8, "bold"),
+                        background=self.CARD_ALT, foreground=self.MUTED,
+                        borderwidth=0, relief="flat", padding=(8, 7))
+        style.map("Files.Treeview.Heading", background=[("active", self.ACCENT_TINT)],
+                  foreground=[("active", self.ACCENT_HOVER)])
+        style.configure("Accent.Horizontal.TProgressbar", thickness=9,
+                        background=self.ACCENT, troughcolor="#e8e8ed",
+                        bordercolor="#e8e8ed", lightcolor=self.ACCENT,
+                        darkcolor=self.ACCENT)
 
     def _make_card(self, parent):
         return self.tk.Frame(
@@ -953,21 +987,21 @@ class ConverterApp:
             highlightbackground=self.BORDER,
             highlightthickness=1,
             bd=0,
-            padx=14,
-            pady=10,
+            padx=16,
+            pady=12,
         )
 
     def _build_layout(self):
         tk, ttk = self.tk, self.ttk
-        container = ttk.Frame(self.root, style="App.TFrame", padding=12)
+        container = ttk.Frame(self.root, style="App.TFrame", padding=(18, 14))
         container.pack(fill="both", expand=True)
         container.columnconfigure(0, weight=1)
-        container.rowconfigure(1, weight=4)
+        container.rowconfigure(1, weight=5)
         container.rowconfigure(4, weight=2)
 
         # ---- 0. Шапка с кликабельным логотипом разработчика ----
         header = ttk.Frame(container, style="App.TFrame")
-        header.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 12))
         header.columnconfigure(0, weight=1)
 
         brand_row = ttk.Frame(header, style="App.TFrame")
@@ -977,8 +1011,8 @@ class ConverterApp:
         if self._logo_photo is not None:
             logo_card = tk.Frame(
                 brand_row,
-                bg="#ffffff",
-                highlightbackground="#cbd5e1",
+                bg=self.CARD,
+                highlightbackground=self.BORDER,
                 highlightthickness=1,
                 padx=3,
                 pady=2,
@@ -994,10 +1028,10 @@ class ConverterApp:
             self.logo_widget.pack()
             logo_card.bind("<Button-1>", lambda _e: self._open_vendor_site())
             self.logo_widget.bind("<Button-1>", lambda _e: self._open_vendor_site())
-            logo_card.bind("<Enter>", lambda _e: logo_card.configure(highlightbackground="#f59e0b"))
-            logo_card.bind("<Leave>", lambda _e: logo_card.configure(highlightbackground="#cbd5e1"))
-            self.logo_widget.bind("<Enter>", lambda _e: logo_card.configure(highlightbackground="#f59e0b"))
-            self.logo_widget.bind("<Leave>", lambda _e: logo_card.configure(highlightbackground="#cbd5e1"))
+            logo_card.bind("<Enter>", lambda _e: logo_card.configure(highlightbackground=self.ACCENT))
+            logo_card.bind("<Leave>", lambda _e: logo_card.configure(highlightbackground=self.BORDER))
+            self.logo_widget.bind("<Enter>", lambda _e: logo_card.configure(highlightbackground=self.ACCENT))
+            self.logo_widget.bind("<Leave>", lambda _e: logo_card.configure(highlightbackground=self.BORDER))
 
         title_box = ttk.Frame(brand_row, style="App.TFrame")
         title_box.pack(side="left")
@@ -1018,38 +1052,46 @@ class ConverterApp:
         self.brand_header_label.bind("<Button-1>", lambda _e: self._open_vendor_site())
         ttk.Label(
             title_box,
-            text="Word → PDF с эффектом скана, обработка PDF и OCR-распознавание документов",
+            text="Пакетная обработка Word и PDF  ·  распознавание OCR  ·  оригиналы сохраняются",
             style="Sub.TLabel",
         ).pack(anchor="w")
 
         env_box = ttk.Frame(header, style="App.TFrame")
         env_box.grid(row=0, column=1, sticky="e")
         self.env_label = ttk.Label(
-            env_box, textvariable=self.env_badge_var, style="Sub.TLabel"
+            env_box, textvariable=self.env_badge_var, style="Status.TLabel"
         )
         self.env_label.pack(side="left", padx=(0, 10))
         self.btn_sendto = None
         if sys.platform == "win32":
             self.btn_sendto = ttk.Button(
-                env_box, text="Добавить в SendTo", command=self._toggle_sendto
+                env_box, text="Добавить в SendTo", command=self._toggle_sendto,
+                style="Small.TButton",
             )
             self.btn_sendto.pack(side="left", padx=(0, 6))
             self._refresh_sendto_button()
         ttk.Button(
-            env_box, text="Диагностика", command=self._show_diagnostics
+            env_box, text="Диагностика", command=self._show_diagnostics,
+            style="Small.TButton",
         ).pack(side="left", padx=(0, 6))
+        self.btn_guide = ttk.Button(
+            env_box, text="Инструкция", command=self._open_user_guide,
+            style="Small.TButton",
+        )
+        self.btn_guide.pack(side="left", padx=(0, 6))
         ttk.Button(
-            env_box, text="О программе", command=self._show_about
+            env_box, text="О программе", command=self._show_about,
+            style="Small.TButton",
         ).pack(side="left")
 
         # ---- 1. Файлы и папки (таблица с галочками) ----
         files_card = self._make_card(container)
-        files_card.grid(row=1, column=0, sticky="nsew", pady=(0, 8))
+        files_card.grid(row=1, column=0, sticky="nsew", pady=(0, 10))
         files_card.columnconfigure(0, weight=1)
         files_card.rowconfigure(2, weight=1)
 
         top_bar = ttk.Frame(files_card, style="Card.TFrame")
-        top_bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        top_bar.grid(row=0, column=0, sticky="ew", pady=(0, 9))
         ttk.Label(
             top_bar, text="Документы для обработки", style="CardTitle.TLabel"
         ).pack(side="left")
@@ -1061,19 +1103,23 @@ class ConverterApp:
         btn_bar = ttk.Frame(top_bar, style="Card.TFrame")
         btn_bar.pack(side="right")
         self.btn_add_files = ttk.Button(
-            btn_bar, text="+ Файлы", command=self._pick_files
+            btn_bar, text="+ Файлы", command=self._pick_files,
+            style="Small.TButton",
         )
         self.btn_add_files.pack(side="left", padx=(0, 6))
         self.btn_add_dir = ttk.Button(
-            btn_bar, text="+ Папка", command=self._pick_folder
+            btn_bar, text="+ Папка", command=self._pick_folder,
+            style="Small.TButton",
         )
         self.btn_add_dir.pack(side="left", padx=(0, 6))
         self.btn_remove = ttk.Button(
-            btn_bar, text="Убрать", command=self._remove_selected
+            btn_bar, text="Убрать", command=self._remove_selected,
+            style="Small.TButton",
         )
         self.btn_remove.pack(side="left", padx=(0, 6))
         self.btn_clear = ttk.Button(
-            btn_bar, text="Очистить", command=self._clear_paths
+            btn_bar, text="Очистить", command=self._clear_paths,
+            style="Small.TButton",
         )
         self.btn_clear.pack(side="left")
 
@@ -1115,8 +1161,8 @@ class ConverterApp:
 
         tree_wrap = tk.Frame(
             files_card,
-            bg="#ffffff",
-            highlightbackground="#cbd5e1",
+            bg=self.CARD,
+            highlightbackground=self.BORDER,
             highlightthickness=1,
         )
         tree_wrap.grid(row=2, column=0, sticky="nsew")
@@ -1146,9 +1192,9 @@ class ConverterApp:
         self.file_tree.column("size", width=78, minwidth=60, stretch=False, anchor="e")
         self.file_tree.column("location", width=220, minwidth=120, stretch=True, anchor="w")
 
-        self.file_tree.tag_configure("compat_checked", foreground=self.TEXT, background="#ffffff")
-        self.file_tree.tag_configure("compat_unchecked", foreground="#64748b", background="#f8fafc")
-        self.file_tree.tag_configure("incompat", foreground=self.WARN, background="#fffbeb")
+        self.file_tree.tag_configure("compat_checked", foreground=self.TEXT, background=self.CARD)
+        self.file_tree.tag_configure("compat_unchecked", foreground=self.MUTED, background=self.CARD_ALT)
+        self.file_tree.tag_configure("incompat", foreground=self.WARN, background="#fff7ed")
 
         self.file_tree.grid(row=0, column=0, sticky="nsew")
         self.file_tree.bind("<Button-1>", self._on_tree_click)
@@ -1185,16 +1231,15 @@ class ConverterApp:
         ttk.Label(
             files_card,
             text=(
-                f"Клик по {CHECK_ON} (или двойной клик / Пробел) — отметить или снять файл  •  "
-                "Shift/Ctrl — выделить несколько  •  ПКМ — открыть папку  •  "
-                "Обрабатываются только отмеченные файлы, оригиналы не изменяются."
+                f"Нажмите {CHECK_ON} или Пробел, чтобы отметить файл  ·  Shift/Ctrl — выбрать несколько  ·  "
+                "Обрабатываются только отмеченные файлы; оригиналы остаются без изменений."
             ),
             style="CardMuted.TLabel",
         ).grid(row=3, column=0, sticky="w", pady=(5, 0))
 
         # ---- 2. Режим и параметры ----
         opts_card = self._make_card(container)
-        opts_card.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+        opts_card.grid(row=2, column=0, sticky="ew", pady=(0, 10))
         opts_card.columnconfigure(0, weight=0, minsize=305)
         opts_card.columnconfigure(1, weight=1)
 
@@ -1220,7 +1265,7 @@ class ConverterApp:
                 modes_col, text=desc, style="CardMuted.TLabel"
             ).pack(anchor="w", padx=(22, 0), pady=(0, 3))
 
-        sep = tk.Frame(opts_card, bg="#e2e8f0", width=1)
+        sep = tk.Frame(opts_card, bg=self.BORDER, width=1)
         sep.grid(row=0, column=0, sticky="nse", padx=(0, 8))
 
         self.params_col = ttk.Frame(opts_card, style="Card.TFrame")
@@ -1231,33 +1276,33 @@ class ConverterApp:
         # ---- 2b. Живой прогноз итогового размера ----
         est_bar = tk.Frame(
             opts_card,
-            bg="#eff6ff",
-            highlightbackground="#93c5fd",
+            bg=self.ACCENT_TINT,
+            highlightbackground=self.ACCENT_BORDER,
             highlightthickness=1,
-            padx=10,
-            pady=5,
+            padx=12,
+            pady=7,
         )
-        est_bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        est_bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         ttk.Label(
             est_bar,
-            text="Возможный размер:",
-            background="#eff6ff",
-            foreground="#1e40af",
+            text="Прогноз размера",
+            background=self.ACCENT_TINT,
+            foreground=self.ACCENT_HOVER,
             font=(self.font_family, 9, "bold"),
-        ).pack(side="left", padx=(0, 6))
+        ).pack(side="left", padx=(0, 8))
         self.estimate_headline_label = ttk.Label(
             est_bar,
             textvariable=self.estimate_headline_var,
-            background="#eff6ff",
-            foreground="#0f172a",
+            background=self.ACCENT_TINT,
+            foreground=self.TEXT,
             font=(self.font_family, 9, "bold"),
         )
-        self.estimate_headline_label.pack(side="left", padx=(0, 10))
+        self.estimate_headline_label.pack(side="left", padx=(0, 12))
         self.estimate_detail_label = ttk.Label(
             est_bar,
             textvariable=self.estimate_detail_var,
-            background="#eff6ff",
-            foreground="#475569",
+            background=self.ACCENT_TINT,
+            foreground=self.MUTED,
             font=(self.font_family, 8),
         )
         self.estimate_detail_label.pack(side="left")
@@ -1274,27 +1319,34 @@ class ConverterApp:
             fg="#ffffff",
             activebackground=self.ACCENT_HOVER,
             activeforeground="#ffffff",
-            disabledforeground="#e2e8f0",
+            disabledforeground="#ffffff",
             relief="flat",
             bd=0,
-            padx=18,
-            pady=7,
+            padx=20,
+            pady=9,
             cursor="hand2",
+            highlightthickness=2,
+            highlightbackground=self.ACCENT,
+            highlightcolor=self.ACCENT_HOVER,
+            takefocus=True,
             font=(self.font_family, 10, "bold"),
         )
         self.btn_start.pack(side="left", padx=(0, 8))
 
         self.btn_stop = ttk.Button(
-            actions, text="⏹ Остановить", command=self._stop, state="disabled"
+            actions, text="⏹ Остановить", command=self._stop,
+            style="Danger.TButton", state="disabled",
         )
         self.btn_stop.pack(side="left", padx=(0, 12))
 
         self.btn_clear_cache = ttk.Button(
-            actions, text="Очистить кэш", command=self._clear_cache_action
+            actions, text="Очистить кэш", command=self._clear_cache_action,
+            style="Small.TButton",
         )
         self.btn_clear_cache.pack(side="right", padx=(6, 0))
         self.btn_corrections = ttk.Button(
-            actions, text="База OCR", command=self._show_corrections
+            actions, text="База OCR", command=self._show_corrections,
+            style="Small.TButton",
         )
         self.btn_corrections.pack(side="right")
 
@@ -1310,10 +1362,12 @@ class ConverterApp:
             prog_top, textvariable=self.status_var, style="CardTitle.TLabel"
         ).pack(side="left")
         ttk.Button(
-            prog_top, text="Очистить лог", command=self._clear_log
+            prog_top, text="Очистить лог", command=self._clear_log,
+            style="Small.TButton",
         ).pack(side="right", padx=(6, 0))
         ttk.Button(
-            prog_top, text="Копировать", command=self._copy_log
+            prog_top, text="Копировать", command=self._copy_log,
+            style="Small.TButton",
         ).pack(side="right")
 
         self.progress = ttk.Progressbar(
@@ -1322,13 +1376,14 @@ class ConverterApp:
             mode="determinate",
             maximum=100.0,
             variable=self.progress_var,
+            style="Accent.Horizontal.TProgressbar",
         )
         self.progress.grid(row=1, column=0, sticky="ew", pady=(0, 6))
 
         log_wrap = tk.Frame(
             log_card,
-            bg="#0f172a",
-            highlightbackground="#334155",
+            bg=self.CARD_ALT,
+            highlightbackground=self.BORDER,
             highlightthickness=1,
         )
         log_wrap.grid(row=2, column=0, sticky="nsew")
@@ -1341,19 +1396,19 @@ class ConverterApp:
             wrap="word",
             borderwidth=0,
             highlightthickness=0,
-            bg="#0f172a",
-            fg="#e2e8f0",
+            bg=self.CARD_ALT,
+            fg=self.TEXT,
             font=(self.mono_family, 9),
             height=6,
-            padx=8,
-            pady=6,
+            padx=12,
+            pady=9,
         )
         self.log_text.grid(row=0, column=0, sticky="nsew")
-        self.log_text.tag_configure("ok", foreground="#4ade80")
-        self.log_text.tag_configure("err", foreground="#f87171")
-        self.log_text.tag_configure("warn", foreground="#fbbf24")
-        self.log_text.tag_configure("cache", foreground="#94a3b8")
-        self.log_text.tag_configure("info", foreground="#93c5fd")
+        self.log_text.tag_configure("ok", foreground=self.OK)
+        self.log_text.tag_configure("err", foreground=self.DANGER)
+        self.log_text.tag_configure("warn", foreground=self.WARN)
+        self.log_text.tag_configure("cache", foreground=self.MUTED)
+        self.log_text.tag_configure("info", foreground="#456b9a")
 
         sb_log = ttk.Scrollbar(
             log_wrap, orient="vertical", command=self.log_text.yview
@@ -1374,7 +1429,7 @@ class ConverterApp:
             footer,
             text=_rtp.site_url(),
             style="Sub.TLabel",
-            foreground="#2563eb",
+            foreground=self.ACCENT_HOVER,
             cursor="hand2",
             font=(self.font_family, 9, "underline"),
         )
@@ -1450,17 +1505,60 @@ class ConverterApp:
         except Exception:
             pass
 
+    def _hotkey_add_files(self, _event=None):
+        if not self._running:
+            self._pick_files()
+        return "break"
+
+    def _hotkey_add_folder(self, _event=None):
+        if not self._running:
+            self._pick_folder()
+        return "break"
+
+    def _hotkey_start(self, _event=None):
+        if not self._running:
+            self._start()
+        return "break"
+
+    def _hotkey_stop(self, _event=None):
+        if self._running:
+            self._stop()
+        return "break"
+
+    def _open_user_guide(self, event=None):
+        from user_guide import show_tk_guide
+
+        show_tk_guide(self.root, self.font_family, self.mono_family)
+        if event is not None:
+            return "break"
+        return None
+
     def _show_about(self):
         from tkinter import messagebox
+        from user_guide import load_guide_data
+
         _rtp.require_valid()
+        try:
+            guide = load_guide_data()
+        except Exception:
+            guide = {
+                "guide_version": "—",
+                "release_notes": "Сведения об обновлении временно недоступны.",
+                "next_steps": "Проверьте целостность файлов программы.",
+            }
+
+        release_notes = str(guide.get("release_notes", ""))[:360]
+        next_steps = str(guide.get("next_steps", ""))[:220]
+        guide_version = str(guide.get("guide_version", "—"))
         if not hasattr(self.tk, "Toplevel"):
             msg = (
-                f"Converter Unified v{cu.VERSION}\n\n"
+                f"Converter Unified v{cu.VERSION}  •  Инструкция v{guide_version}\n\n"
                 f"Разработчик: {_rtp.owner_name()}\n"
                 f"Официальный сайт: {_rtp.site_url()}\n"
-                f"Год создания: {_rtp.release_year()}\n"
-                f"Цифровой ключ целостности: OK [{_rtp.key_fingerprint()}]\n\n"
-                f"Открыть сайт {_rtp.site_url()}?"
+                f"Ключ целостности: OK [{_rtp.key_fingerprint()}]\n\n"
+                f"Обновление: {release_notes}\n\n"
+                f"Дальше: {next_steps}\n\n"
+                "Открыть официальный сайт?"
             )
             if messagebox.askyesno("О программе — Converter Unified", msg, parent=self.root):
                 self._open_vendor_site()
@@ -1469,70 +1567,81 @@ class ConverterApp:
         tk, ttk = self.tk, self.ttk
         win = tk.Toplevel(self.root)
         win.title("О программе — Converter Unified")
-        win.configure(bg="#ffffff")
+        win.configure(bg=self.BG)
+        win.geometry("620x560")
         win.resizable(False, False)
         win.transient(self.root)
         win.grab_set()
 
-        body = ttk.Frame(win, style="Card.TFrame", padding=18)
-        body.pack(fill="both", expand=True)
+        body = tk.Frame(win, bg=self.CARD, padx=24, pady=18,
+                        highlightthickness=1, highlightbackground=self.BORDER)
+        body.pack(fill="both", expand=True, padx=16, pady=16)
 
-        self._about_logo_photo = self._load_logo_photo(max_w=190, max_h=156)
+        self._about_logo_photo = self._load_logo_photo(max_w=150, max_h=112)
         if self._about_logo_photo is not None:
-            pic = ttk.Label(
-                body,
-                image=self._about_logo_photo,
-                style="Card.TLabel",
-                cursor="hand2",
-            )
-            pic.pack(pady=(0, 10))
+            pic = tk.Label(body, image=self._about_logo_photo, bg=self.CARD, cursor="hand2")
+            pic.pack(pady=(0, 8))
             pic.bind("<Button-1>", lambda _e: self._open_vendor_site())
 
-        ttk.Label(
+        tk.Label(
             body,
             text=f"Converter Unified  v{cu.VERSION}",
-            background="#ffffff",
-            foreground="#0f172a",
-            font=(self.font_family, 13, "bold"),
+            bg=self.CARD,
+            fg=self.TEXT,
+            font=(self.font_family, 16, "bold"),
         ).pack()
-        ttk.Label(
+        tk.Label(
             body,
-            text=(
-                f"Разработчик: {_rtp.owner_name()}  •  Год: {_rtp.release_year()}\n"
-                f"Цифровой ключ целостности: OK [{_rtp.key_fingerprint()}]"
-            ),
-            background="#ffffff",
-            foreground="#475569",
-            justify="center",
+            text=f"Инструкция v{guide_version}  ·  Разработчик: {_rtp.owner_name()}  ·  {_rtp.release_year()}",
+            bg=self.CARD,
+            fg=self.MUTED,
             font=(self.font_family, 9),
-        ).pack(pady=(4, 4))
-        lnk = ttk.Label(
+            wraplength=550,
+            justify="center",
+        ).pack(pady=(5, 2))
+        lnk = tk.Label(
             body,
             text=_rtp.site_url(),
-            background="#ffffff",
-            foreground="#2563eb",
+            bg=self.CARD,
+            fg=self.ACCENT_HOVER,
             cursor="hand2",
-            font=(self.font_family, 10, "underline"),
+            font=(self.font_family, 9, "underline"),
         )
-        lnk.pack(pady=(0, 10))
+        lnk.pack(pady=(2, 8))
         lnk.bind("<Button-1>", lambda _e: self._open_vendor_site())
 
-        ttk.Label(
+        tk.Label(
+            body, text="Обновление", bg=self.CARD, fg=self.TEXT,
+            font=(self.font_family, 10, "bold"), anchor="w",
+        ).pack(fill="x", pady=(4, 2))
+        tk.Label(
+            body, text=release_notes, bg=self.CARD, fg=self.TEXT,
+            font=(self.font_family, 9), justify="left", anchor="w",
+            wraplength=550,
+        ).pack(fill="x", pady=(0, 8))
+        tk.Label(
+            body, text="Дальше", bg=self.CARD, fg=self.TEXT,
+            font=(self.font_family, 10, "bold"), anchor="w",
+        ).pack(fill="x", pady=(2, 2))
+        tk.Label(
+            body, text=next_steps, bg=self.CARD, fg=self.TEXT,
+            font=(self.font_family, 9), justify="left", anchor="w",
+            wraplength=550,
+        ).pack(fill="x", pady=(0, 10))
+        tk.Label(
             body,
-            text=(
-                "Нажмите на логотип или ссылку, чтобы открыть официальный сайт.\n"
-                "Встроен калиброванный прогноз итогового размера документа."
-            ),
-            background="#ffffff",
-            foreground="#64748b",
-            justify="center",
+            text=f"Ключ целостности: OK [{_rtp.key_fingerprint()}]",
+            bg=self.CARD,
+            fg=self.MUTED,
             font=(self.font_family, 8),
-        ).pack(pady=(0, 12))
+        ).pack(pady=(0, 9))
 
-        btns = ttk.Frame(body, style="Card.TFrame")
-        btns.pack()
+        btns = tk.Frame(body, bg=self.CARD)
+        btns.pack(side="bottom", pady=(6, 0))
+        ttk.Button(btns, text="Инструкция", command=self._open_user_guide).pack(side="left", padx=(0, 8))
         ttk.Button(btns, text="Открыть сайт", command=self._open_vendor_site).pack(side="left", padx=(0, 8))
         ttk.Button(btns, text="Закрыть", command=win.destroy).pack(side="left")
+        win.bind("<Escape>", lambda _e: win.destroy())
 
     def verify_brand_presence(self) -> bool:
         if not _rtp.ensure_verified():
@@ -1548,6 +1657,8 @@ class ConverterApp:
             and _rtp.release_year() in copy_t
             and _rtp.site_url() in link_t
             and bool(est_t.strip())
+            and self.btn_guide is not None
+            and bool(str(self.btn_guide.cget("text")).strip())
             and logo_ok
         )
 
@@ -2144,11 +2255,17 @@ class ConverterApp:
             ocr_txt = f"OCR: OK ({','.join(langs[:4]) or 'нет языков'})"
         else:
             ocr_txt = "OCR: нет Tesseract"
+        word_ready = True
         if sys.platform == "win32":
-            word_txt = "Word COM: OK" if info["modules"]["pywin32"] else "Word COM: нет"
+            word_ready = bool(info["modules"]["pywin32"])
+            word_txt = "Word COM: OK" if word_ready else "Word COM: нет"
             self.env_badge_var.set(f"{word_txt}  |  {ocr_txt}")
         else:
             self.env_badge_var.set(ocr_txt)
+        ocr_ready = bool(texe and langs)
+        self.env_label.configure(
+            style="StatusOk.TLabel" if word_ready and ocr_ready else "StatusWarn.TLabel"
+        )
 
     def _clear_cache_action(self):
         from tkinter import messagebox
@@ -2353,7 +2470,7 @@ class ConverterApp:
         self._running = active
         state = "disabled" if active else "normal"
         self.btn_start.configure(
-            state=state, bg="#64748b" if active else self.ACCENT
+            state=state, bg=self.DISABLED if active else self.ACCENT
         )
         self.btn_stop.configure(state="normal" if active else "disabled")
         for widget in (

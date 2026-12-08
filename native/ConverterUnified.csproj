@@ -42,10 +42,24 @@
     <Compile Include="ScanEffects.cs" />
     <Compile Include="SizeEstimator.cs" />
     <Compile Include="WordInterop.cs" />
+    <Compile Include="UserGuide.cs" />
   </ItemGroup>
   <ItemGroup Condition="Exists('..\assets\brand_logo.png')">
     <EmbeddedResource Include="..\assets\brand_logo.png">
       <LogicalName>brand_logo.png</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+  <ItemGroup Condition="Exists('..\docs\user_guide.json')">
+    <EmbeddedResource Include="..\docs\user_guide.json">
+      <LogicalName>user_guide.json</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+  <ItemGroup Condition="Exists('..\assets\user_guide\guide_native_main.png')">
+    <EmbeddedResource Include="..\assets\user_guide\guide_native_main.png">
+      <LogicalName>guide_native_main.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\assets\user_guide\guide_python_main.png">
+      <LogicalName>guide_python_main.png</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
   <ItemGroup Condition="Exists('.build-cache\pdfium.dll.deflate')">

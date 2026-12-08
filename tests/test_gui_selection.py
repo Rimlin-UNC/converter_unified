@@ -358,6 +358,7 @@ class GuiSelectionModelTests(unittest.TestCase):
             def theme_names(self): return ('clam',)
             def theme_use(self, _name): pass
             def configure(self, *_a, **_kw): pass
+            def map(self, *_a, **_kw): pass
 
         class FakeRoot(FakeWidget):
             def __init__(self):
