@@ -189,6 +189,7 @@ $csFiles = @(
     "MarkdownConverters.cs",
     "BatchProcessor.cs",
     "MainForm.cs",
+    "UserGuide.cs",
     "Program.cs"
 ) | ForEach-Object { Join-Path $ScriptDir $_ }
 
@@ -220,6 +221,17 @@ if (-not [string]::IsNullOrWhiteSpace($deflateRes) -and (Test-Path $deflateRes))
 $logoRes = Join-Path $RepoRoot "assets\brand_logo.png"
 if (Test-Path $logoRes) {
     $cscArgs += "/resource:$logoRes,brand_logo.png"
+}
+$guideJsonRes = Join-Path $RepoRoot "docs\user_guide.json"
+if (Test-Path $guideJsonRes) {
+    $cscArgs += "/resource:$guideJsonRes,user_guide.json"
+}
+$guideImageDir = Join-Path $RepoRoot "assets\user_guide"
+foreach ($guideImageName in @("guide_native_main.png", "guide_python_main.png")) {
+    $guideImagePath = Join-Path $guideImageDir $guideImageName
+    if (Test-Path $guideImagePath) {
+        $cscArgs += "/resource:$guideImagePath,$guideImageName"
+    }
 }
 $cscArgs += $csFiles
 
