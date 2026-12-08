@@ -7,7 +7,7 @@ import org.junit.Test
 class ScanRulesTest {
     @Test
     fun rulesCanAddressOddEvenSingleAndRanges() {
-        val rules = ScanRuleParser.parse("range:3-5:rot=-2,art=0.4;even:rot=1.5;single:8:artifact=1")
+        val rules = ScanRuleParser.parse("single:8:artifact=1;range:3-5:rot=-2,art=0.4;even:rot=1.5")
         assertEquals(PageEffect(1.5f, 0f), ScanRuleParser.forPage(2, rules, PageEffect(0f, 0f)))
         assertEquals(PageEffect(-2f, 0.4f), ScanRuleParser.forPage(4, rules, PageEffect(0f, 0f)))
         assertEquals(PageEffect(0f, 1f), ScanRuleParser.forPage(8, rules, PageEffect(0f, 0f)))
