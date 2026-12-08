@@ -144,6 +144,12 @@
   - Обновлены `scripts/build-windows.ps1` (`-Mode all|native|onefile|onedir`), `native/build-native.ps1` (UTF-8 BOM), `.github/workflows/{windows,release}.yml`, добавлены `tests/test_slim_v4.py` и `tests/test_native_csharp.py`.
 - [ ] **Проверить сборку и запуск `ConverterUnified-native.exe` и slim `ConverterUnified.exe` на реальной Windows** (`csc.exe`, Word COM, `smoke_exe.py`, Drag-and-Drop).
 
+### Этап 5 (P1 — Android-клиент / APK)
+- [x] **Добавить отдельный Android Gradle-проект `android/`**: Kotlin, Android 8.0+, системный выбор файлов/папок (SAF), адаптивный интерфейс и локальные SQLite-кэш/исправления.
+- [x] **Перенести основные режимы**: DOCX/RTF → PDF, PDF scan/compress/merge/split, Markdown для документных и текстовых форматов, OCR Tesseract `rus+eng`, пакетный прогресс/отмена, уникальные результаты и защита исходников.
+- [x] **Добавить инструкции, unit-тесты, Gradle Wrapper и Android CI** для сборки debug APK и запуска JVM-тестов.
+- [ ] **Собрать и проверить APK на Android 8.0+ (эмулятор/устройство)** — в текущем окружении отсутствуют Java/JDK и Android SDK; Gradle-сборка и device smoke-test не выполнялись. Android-порт имеет описанные в `android/README.md` отличия: без Windows Word COM, бинарного `.doc`, точного Word-layout, EasyOCR/RapidOCR.
+
 ---
 
 ## 6. КОМАНДЫ ПРОВЕРКИ И CI
