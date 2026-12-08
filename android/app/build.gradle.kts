@@ -52,6 +52,8 @@ dependencies {
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
+    // PDFBox's JPX filter uses this optional JPEG 2000 codec.
+    implementation("io.github.michaldvorak-gemalto:jp2-android:1.1.0")
 
     testImplementation("junit:junit:4.13.2")
 }
