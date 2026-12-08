@@ -38,7 +38,18 @@ jobs:
 
       - name: Run unit tests and build debug and optimized release APKs
         working-directory: android
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+        shell: bash
+        run: |
+          set -o pipefail
+          log_file="$RUNNER_TEMP/android-gradle.log"
+          if ! ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease 2>&1 | tee "$log_file"; then
+            diagnostic="$(tail -n 35 "$log_file" | tr '\r\n' ' ' | cut -c 1-3500)"
+            diagnostic="${diagnostic//'%'/'%25'}"
+            diagnostic="${diagnostic//$'\r'/'%0D'}"
+            diagnostic="${diagnostic//$'\n'/'%0A'}"
+            echo "::error title=Gradle failure::$diagnostic"
+            exit 1
+          fi
 
       - name: Upload installable debug APK
         uses: actions/upload-artifact@v7
