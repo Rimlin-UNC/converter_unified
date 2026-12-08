@@ -43,7 +43,7 @@ jobs:
           set -o pipefail
           log_file="$RUNNER_TEMP/android-gradle.log"
           if ! ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease 2>&1 | tee "$log_file"; then
-            diagnostic="$(grep -E '(^e: |: error:|^FAILURE:|What went wrong:|Execution failed for task|FAILED|AssertionError|There were failing tests|No tests found)' "$log_file" | tail -n 25 || true)"
+            diagnostic="$(grep -iE '(^e: |: error:|^FAILURE:|what went wrong:|execution failed for task|FAILED|assertionerror|there were failing tests|no tests found|missing class|referenced class|can.t find|r8:|warning:|error:|caused by:)' "$log_file" | tail -n 60 || true)"
             if [ -z "$diagnostic" ]; then
               diagnostic="$(tail -n 35 "$log_file")"
             fi
