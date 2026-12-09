@@ -654,7 +654,7 @@ def reserve_markdown_path(source):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "4.7.1"
+VERSION = "4.7.2"
 WORD_SESSION_RECYCLE_EVERY = 50
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"

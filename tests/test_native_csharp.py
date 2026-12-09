@@ -181,7 +181,10 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         guide_cs = (NATIVE_DIR / "UserGuide.cs").read_text(encoding="utf-8")
         self.assertIn("Panel content = new Panel();", guide_cs)
         self.assertIn("content.Controls.Add(card);", guide_cs)
-        self.assertIn("scrollHost.AutoScrollMinSize = content.Size;", guide_cs)
+        self.assertIn("scrollHost.AutoScrollMinSize = new Size(content.Width, content.Bottom + 24);", guide_cs)
+        self.assertIn("dlg.Shown += delegate", guide_cs)
+        self.assertIn("label.GetPreferredSize", guide_cs)
+        self.assertIn("label.MaximumSize = new Size", guide_cs)
 
         updater_cs = (NATIVE_DIR / "Updater.cs").read_text(encoding="utf-8")
         self.assertIn("releases/latest/download/update.json", updater_cs)
@@ -201,8 +204,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("Из кэша:", batch_cs)
         self.assertIn("RuntimeProfile.RequireValid()", batch_cs)
 
-        # Версия 4.7.1 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
-        self.assertIn('Version = "4.7.1"', models_cs)
+        # Версия 4.7.2 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
+        self.assertIn('Version = "4.7.2"', models_cs)
         self.assertIn("WordComSession", word_cs)
         self.assertIn("PdfiumLock", pdf_cs)
         self.assertIn("SplitPdfLossless", pdf_cs)

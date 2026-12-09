@@ -81,6 +81,7 @@ namespace ConverterUnified
                     serializer.MaxJsonLength = 4 * 1024 * 1024;
                     GuideDocument guide = serializer.Deserialize<GuideDocument>(reader.ReadToEnd());
                     if (guide == null || string.IsNullOrWhiteSpace(guide.guide_version)
+                        || !string.Equals(guide.guide_version, AppConstants.Version, StringComparison.Ordinal)
                         || !string.Equals(guide.app_version, AppConstants.Version, StringComparison.Ordinal)
                         || guide.variants == null || !guide.variants.ContainsKey("native"))
                     {
@@ -282,8 +283,16 @@ namespace ConverterUnified
                     content.Controls.Add(card);
                     y += card.Height + 12;
                 }
-                content.Size = new Size(cardWidth + 32, y + 12);
-                scrollHost.AutoScrollMinSize = content.Size;
+                content.Size = new Size(cardWidth + 32, y + 24);
+                scrollHost.AutoScrollMinSize = new Size(content.Width, content.Height + 24);
+                dlg.Shown += delegate
+                {
+                    content.PerformLayout();
+                    scrollHost.PerformLayout();
+                    scrollHost.AutoScrollMinSize = new Size(content.Width, content.Bottom + 24);
+                    scrollHost.PerformLayout();
+                    scrollHost.AutoScrollPosition = Point.Empty;
+                };
                 dlg.KeyDown += delegate(object sender, KeyEventArgs e)
                 {
                     if (e.KeyCode == Keys.Escape)
@@ -408,9 +417,6 @@ namespace ConverterUnified
             int width, int left, int top, int bottomGap, Color? backColor = null)
         {
             if (text == null) text = string.Empty;
-            TextFormatFlags flags = TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl;
-            Size measured = TextRenderer.MeasureText(text, font, new Size(Math.Max(50, width), 10000), flags);
-            int height = Math.Max(font.Height + 2, measured.Height + 2);
             Label label = new Label();
             label.Text = text;
             label.Font = font;
@@ -419,6 +425,11 @@ namespace ConverterUnified
             label.TextAlign = ContentAlignment.TopLeft;
             label.UseMnemonic = false;
             label.AutoEllipsis = false;
+            label.AutoSize = true;
+            label.MaximumSize = new Size(Math.Max(50, width), 0);
+            Size measured = label.GetPreferredSize(new Size(Math.Max(50, width), 0));
+            int height = Math.Max(font.Height + 2, measured.Height + 4);
+            label.AutoSize = false;
             label.SetBounds(left, top, width, height);
             panel.Controls.Add(label);
             return top + height + bottomGap;

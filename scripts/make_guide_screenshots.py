@@ -185,10 +185,11 @@ def draw_python(app_version: str):
 
 def draw_native(app_version: str):
     image, d = app_window("Converter Unified · Native", app_version)
-    button(d, (601, 37, 754, 72), "Добавить в SendTo", small=True)
-    button(d, (761, 37, 867, 72), "Диагностика", small=True)
+    button(d, (458, 37, 584, 72), "Обновиться", small=True)
+    button(d, (592, 37, 752, 72), "Добавить в SendTo", small=True)
+    button(d, (760, 37, 866, 72), "Диагностика", small=True)
     button(d, (874, 37, 1004, 72), "Инструкция  F1", small=True)
-    button(d, (1012, 37, 1140, 72), "О программе", small=True)
+    button(d, (1012, 37, 1142, 72), "О программе", small=True)
 
     # Six processing modes
     mode_boxes = [

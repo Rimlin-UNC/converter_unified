@@ -117,7 +117,7 @@ jobs:
       - name: Upload Windows release build
         uses: actions/upload-artifact@v4
         with:
-          name: converter-unified-windows-4.7.1
+          name: converter-unified-windows-4.7.2
           path: release_artifacts/*
           if-no-files-found: error
           retention-days: 90

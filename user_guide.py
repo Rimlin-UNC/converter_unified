@@ -54,6 +54,8 @@ def load_guide_data() -> dict:
             "Инструкция относится к версии " + str(data.get("app_version"))
             + ", а установлена версия " + cu.VERSION + ". Обновите файл инструкции."
         )
+    if str(data.get("guide_version")) != cu.VERSION:
+        raise ValueError("Номер версии инструкции должен совпадать с версией программы.")
     return data
 
 
