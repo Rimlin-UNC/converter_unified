@@ -204,8 +204,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("Из кэша:", batch_cs)
         self.assertIn("RuntimeProfile.RequireValid()", batch_cs)
 
-        # Версия 4.7.2 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
-        self.assertIn('Version = "4.7.2"', models_cs)
+        # Версия 4.7.3 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
+        self.assertIn('Version = "4.7.3"', models_cs)
         self.assertIn("WordComSession", word_cs)
         self.assertIn("PdfiumLock", pdf_cs)
         self.assertIn("SplitPdfLossless", pdf_cs)
@@ -292,7 +292,9 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertEqual(url, "https://ymaster.ru/")
         self.assertEqual(year, "2026")
         self.assertEqual(
-            hashlib.sha256(f"{owner}|{url}|{year}|Converter Unified".encode("utf-8")).digest(),
+            hashlib.sha256(
+                f"{owner}|{url}|{year}|Converter Unified|{hashlib.sha256((ROOT / 'assets' / 'brand_logo.png').read_bytes()).hexdigest()}".encode("utf-8")
+            ).digest(),
             expected_hash,
         )
 
