@@ -2188,7 +2188,7 @@ namespace ConverterUnified
                         {
                             try
                             {
-                                Updater.DownloadAndInstall(update.DownloadUrl, Application.ExecutablePath);
+                                Updater.DownloadAndInstall(update, Application.ExecutablePath);
                                 BeginInvoke((MethodInvoker)delegate { Close(); });
                             }
                             catch (Exception ex)

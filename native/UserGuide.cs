@@ -250,11 +250,17 @@ namespace ConverterUnified
                 dlg.Controls.SetChildIndex(scrollHost, 2);
 
                 int cardWidth = Math.Max(620, width - 64 - SystemInformation.VerticalScrollBarWidth);
+                Panel content = new Panel();
+                content.Location = Point.Empty;
+                content.Size = new Size(cardWidth + 32, 1);
+                content.BackColor = BackgroundColor;
+                scrollHost.Controls.Add(content);
+
                 int y = 16;
                 Panel overview = BuildOverviewCard(variant, cardWidth, headingFont, subheadFont,
                     bodyFont, smallFont, images);
                 overview.Location = new Point(16, y);
-                scrollHost.Controls.Add(overview);
+                content.Controls.Add(overview);
                 y += overview.Height + 12;
 
                 GuideSection[] variantSections = variant.sections ?? new GuideSection[0];
@@ -263,7 +269,7 @@ namespace ConverterUnified
                     Panel card = BuildSectionCard(variantSections[i], cardWidth, sectionFont,
                         subheadFont, bodyFont, smallFont, commandFont);
                     card.Location = new Point(16, y);
-                    scrollHost.Controls.Add(card);
+                    content.Controls.Add(card);
                     y += card.Height + 12;
                 }
 
@@ -273,10 +279,11 @@ namespace ConverterUnified
                     Panel card = BuildSectionCard(commonSections[i], cardWidth, sectionFont,
                         subheadFont, bodyFont, smallFont, commandFont);
                     card.Location = new Point(16, y);
-                    scrollHost.Controls.Add(card);
+                    content.Controls.Add(card);
                     y += card.Height + 12;
                 }
-                scrollHost.AutoScrollMinSize = new Size(cardWidth + 32, y + 12);
+                content.Size = new Size(cardWidth + 32, y + 12);
+                scrollHost.AutoScrollMinSize = content.Size;
                 dlg.KeyDown += delegate(object sender, KeyEventArgs e)
                 {
                     if (e.KeyCode == Keys.Escape)

@@ -178,6 +178,17 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         ):
             self.assertIn(token, word_cs, f"Missing Word COM safeguard: {token}")
 
+        guide_cs = (NATIVE_DIR / "UserGuide.cs").read_text(encoding="utf-8")
+        self.assertIn("Panel content = new Panel();", guide_cs)
+        self.assertIn("content.Controls.Add(card);", guide_cs)
+        self.assertIn("scrollHost.AutoScrollMinSize = content.Size;", guide_cs)
+
+        updater_cs = (NATIVE_DIR / "Updater.cs").read_text(encoding="utf-8")
+        self.assertIn("releases/latest/download/update.json", updater_cs)
+        self.assertNotIn("api.github.com", updater_cs)
+        self.assertIn("SHA256", updater_cs)
+        self.assertIn("[IO.File]::Replace($staged,$target,$backup,$true)", updater_cs)
+
         models_cs = (NATIVE_DIR / "Models.cs").read_text(encoding="utf-8")
         self.assertIn('DefaultMode = "word"', models_cs)
         self.assertIn('DefaultWordMode = "scan"', models_cs)
@@ -190,8 +201,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("Из кэша:", batch_cs)
         self.assertIn("RuntimeProfile.RequireValid()", batch_cs)
 
-        # Версия 4.6.0 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
-        self.assertIn('Version = "4.6.0"', models_cs)
+        # Версия 4.7.1 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
+        self.assertIn('Version = "4.7.1"', models_cs)
         self.assertIn("WordComSession", word_cs)
         self.assertIn("PdfiumLock", pdf_cs)
         self.assertIn("SplitPdfLossless", pdf_cs)
