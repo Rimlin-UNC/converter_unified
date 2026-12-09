@@ -190,6 +190,7 @@ $csFiles = @(
     "BatchProcessor.cs",
     "MainForm.cs",
     "UserGuide.cs",
+    "Updater.cs",
     "Program.cs"
 ) | ForEach-Object { Join-Path $ScriptDir $_ }
 

@@ -136,6 +136,7 @@ namespace ConverterUnified
         private Button _btnCheckEnv;
         private Button _btnGuide;
         private Button _btnAbout;
+        private Button _btnUpdate;
         private ProgressBar _progress;
         private Label _lblProgress;
         private TextBox _logBox;
@@ -467,6 +468,12 @@ namespace ConverterUnified
             _btnAbout.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             _btnAbout.Click += delegate { ShowAboutDialog(); };
             header.Controls.Add(_btnAbout);
+
+            _btnUpdate = MakeSmallButton("Обновиться", 104);
+            _btnUpdate.Location = new Point(header.Width - 620, 24);
+            _btnUpdate.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnUpdate.Click += delegate { CheckForUpdates(); };
+            header.Controls.Add(_btnUpdate);
 
             _btnGuide = MakeSmallButton("Инструкция", 104);
             _btnGuide.Location = new Point(header.Width - 232, 24);
@@ -2139,6 +2146,81 @@ namespace ConverterUnified
                 MessageBox.Show(this, "Ошибка SendTo: " + ex.Message, AppConstants.AppName,
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
+        }
+
+        private void CheckForUpdates()
+        {
+            if (_btnUpdate == null || !_btnUpdate.Enabled) return;
+            _btnUpdate.Enabled = false;
+            _btnUpdate.Text = "Проверка…";
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    UpdateInfo update = Updater.FindLatest();
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (IsDisposed) return;
+                        _btnUpdate.Enabled = true;
+                        _btnUpdate.Text = "Обновиться";
+                        if (update == null)
+                        {
+                            MessageBox.Show(this, "В GitHub Releases не найден опубликованный релиз Windows.", AppConstants.AppName,
+                                MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            return;
+                        }
+                        Version current;
+                        if (!Version.TryParse(AppConstants.Version, out current)) current = new Version(0, 0);
+                        if (update.Version <= current)
+                        {
+                            MessageBox.Show(this, "Установлена последняя версия: " + AppConstants.Version + ".", AppConstants.AppName,
+                                MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            return;
+                        }
+                        DialogResult answer = MessageBox.Show(this,
+                            "Доступна новая версия " + update.Version + " (установлена " + AppConstants.Version + ").\n\n" +
+                            "Скачать и установить обновление сейчас? Программа перезапустится.",
+                            AppConstants.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                        if (answer != DialogResult.Yes) return;
+                        _btnUpdate.Enabled = false;
+                        _btnUpdate.Text = "Загрузка…";
+                        ThreadPool.QueueUserWorkItem(delegate
+                        {
+                            try
+                            {
+                                Updater.DownloadAndInstall(update.DownloadUrl, Application.ExecutablePath);
+                                BeginInvoke((MethodInvoker)delegate { Close(); });
+                            }
+                            catch (Exception ex)
+                            {
+                                BeginInvoke((MethodInvoker)delegate
+                                {
+                                    if (IsDisposed) return;
+                                    _btnUpdate.Enabled = true;
+                                    _btnUpdate.Text = "Обновиться";
+                                    MessageBox.Show(this, "Не удалось установить обновление: " + ex.Message, AppConstants.AppName,
+                                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                                });
+                            }
+                        });
+                    });
+                }
+                catch (Exception ex)
+                {
+                    try
+                    {
+                        BeginInvoke((MethodInvoker)delegate
+                        {
+                            if (IsDisposed) return;
+                            _btnUpdate.Enabled = true;
+                            _btnUpdate.Text = "Обновиться";
+                            MessageBox.Show(this, "Не удалось проверить обновления. Проверьте подключение к интернету.\n\n" + ex.Message,
+                                AppConstants.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        });
+                    }
+                    catch { }
+                }
+            });
         }
 
         private void ShowDiagnostics()

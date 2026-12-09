@@ -43,6 +43,7 @@
     <Compile Include="SizeEstimator.cs" />
     <Compile Include="WordInterop.cs" />
     <Compile Include="UserGuide.cs" />
+    <Compile Include="Updater.cs" />
   </ItemGroup>
   <ItemGroup Condition="Exists('..\assets\brand_logo.png')">
     <EmbeddedResource Include="..\assets\brand_logo.png">
