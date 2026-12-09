@@ -3,7 +3,8 @@ package com.rimlin.converterunified
 import android.net.Uri
 import java.io.File
 
-const val ANDROID_APP_VERSION = "1.0.0"
+val ANDROID_APP_VERSION: String
+    get() = BuildConfig.VERSION_NAME
 
 /** Android-native modes corresponding to the supported document workflows. */
 enum class ConversionMode(val title: String, val description: String) {

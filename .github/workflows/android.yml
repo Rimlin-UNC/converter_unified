@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Optional Android version to publish as a GitHub Release (for example 1.0.0)"
+        description: "Optional release version; must match Android and desktop version, for example 4.5.0"
         required: false
         type: string
 
@@ -22,9 +22,27 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      app_version: ${{ steps.read-version.outputs.version }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Read Android version and verify the manual
+        id: read-version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' android/app/build.gradle.kts | head -n 1)"
+          if [[ -z "$version" ]]; then
+            echo "Could not read Android versionName from app/build.gradle.kts." >&2
+            exit 1
+          fi
+          if ! grep -Fq "Android $version" android/README.md; then
+            echo "android/README.md must identify itself as Android $version." >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -88,10 +106,15 @@ jobs:
       - name: Validate release version
         env:
           ANDROID_RELEASE_VERSION: ${{ inputs.release_version }}
+          ANDROID_APP_VERSION: ${{ needs.build.outputs.app_version }}
         shell: bash
         run: |
           if [[ ! "$ANDROID_RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
             echo "Invalid Android release version: $ANDROID_RELEASE_VERSION" >&2
+            exit 1
+          fi
+          if [[ "$ANDROID_RELEASE_VERSION" != "$ANDROID_APP_VERSION" ]]; then
+            echo "Release version $ANDROID_RELEASE_VERSION must match the app and manual version $ANDROID_APP_VERSION." >&2
             exit 1
           fi
 

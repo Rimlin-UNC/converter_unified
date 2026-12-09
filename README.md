@@ -1,6 +1,6 @@
 # Конвертер документов для Windows (`Converter Unified v4.5.0`)
 
-> **Android:** отдельный нативный проект доступен в [`android/`](android/). Он сохраняет основные сценарии (PDF, Markdown, OCR, пакетная обработка); инструкция сборки APK и ограничения платформы — в [`android/README.md`](android/README.md). Android-клиент не заменяет Windows-версию полностью: в частности, он не использует Microsoft Word COM и не читает бинарный `.doc`.
+> **Android 4.5.0:** отдельный нативный проект доступен в [`android/`](android/). Android-приложение и [`руководство Android 4.5.0`](android/README.md) синхронизированы с основной версией Converter Unified; клиент сохраняет основные сценарии (PDF, Markdown, OCR, пакетная обработка), но не заменяет Windows-версию полностью: в частности, он не использует Microsoft Word COM и не читает бинарный `.doc`.
 
 **Готовый `.exe` (Python не нужен):** доступны три варианта сборки:
 - **`ConverterUnified-native.exe`** *(**~4.0–4.3 МБ** один файл, старт **~0.1 с**, рекомендуется)* — нативное Windows-приложение на C# (`.NET Framework 4.8` WinForms + CLI, исходники в `native/`) со встроенным Google Chrome `pdfium.dll`, нативными галочками и **перетаскиванием (Drag-and-Drop)** файлов/папок прямо в окно. Собирается за 3 секунды встроенным в Windows `csc.exe` (без Visual Studio и Python): `.\native\build-native.ps1`. Вариант `-SkipPdfium` весит **~120 КБ**.
