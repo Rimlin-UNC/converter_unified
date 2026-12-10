@@ -180,6 +180,7 @@ $outExe = Join-Path $targetDir $ExeName
 $csFiles = @(
     "AssemblyInfo.cs",
     "RuntimeProfile.cs",
+    "RoundedControls.cs",
     "Models.cs",
     "PdfWriter.cs",
     "ScanEffects.cs",
@@ -190,6 +191,7 @@ $csFiles = @(
     "BatchProcessor.cs",
     "MainForm.cs",
     "UserGuide.cs",
+    "Updater.cs",
     "Program.cs"
 ) | ForEach-Object { Join-Path $ScriptDir $_ }
 

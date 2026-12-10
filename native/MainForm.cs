@@ -136,6 +136,7 @@ namespace ConverterUnified
         private Button _btnCheckEnv;
         private Button _btnGuide;
         private Button _btnAbout;
+        private Button _btnUpdate;
         private ProgressBar _progress;
         private Label _lblProgress;
         private TextBox _logBox;
@@ -270,7 +271,11 @@ namespace ConverterUnified
         {
             _uiFlushTimer = new System.Windows.Forms.Timer();
             _uiFlushTimer.Interval = 60;
-            _uiFlushTimer.Tick += delegate { FlushUiQueues(); };
+            _uiFlushTimer.Tick += delegate
+            {
+                FlushUiQueues();
+                RoundedControls.ApplyOpenForms();
+            };
             _uiFlushTimer.Start();
         }
 
@@ -468,6 +473,12 @@ namespace ConverterUnified
             _btnAbout.Click += delegate { ShowAboutDialog(); };
             header.Controls.Add(_btnAbout);
 
+            _btnUpdate = MakeSmallButton("Обновиться", 104);
+            _btnUpdate.Location = new Point(header.Width - 620, 24);
+            _btnUpdate.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            _btnUpdate.Click += delegate { CheckForUpdates(); };
+            header.Controls.Add(_btnUpdate);
+
             _btnGuide = MakeSmallButton("Инструкция", 104);
             _btnGuide.Location = new Point(header.Width - 232, 24);
             _btnGuide.Anchor = AnchorStyles.Top | AnchorStyles.Right;
@@ -577,6 +588,7 @@ namespace ConverterUnified
             _btnRun.FlatAppearance.MouseDownBackColor = _accentDark;
             _btnRun.Font = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold);
             _btnRun.Cursor = Cursors.Hand;
+            RoundedControls.Apply(_btnRun, 9);
             _btnRun.Click += delegate { StartBatch(); };
             actionRow.Controls.Add(_btnRun);
 
@@ -650,12 +662,10 @@ namespace ConverterUnified
             logWrap.Dock = DockStyle.Fill;
             logWrap.Padding = new Padding(1, 5, 1, 1);
             logWrap.BackColor = _surface;
+            RoundedControls.Apply(logWrap, 10);
             logWrap.Paint += delegate(object s, PaintEventArgs e)
             {
-                using (Pen p = new Pen(_border))
-                {
-                    e.Graphics.DrawRectangle(p, 0, 0, logWrap.Width - 1, logWrap.Height - 1);
-                }
+                RoundedControls.DrawBorder(e.Graphics, logWrap.ClientRectangle, _border, 10);
             };
             logWrap.Controls.Add(_logBox);
 
@@ -691,12 +701,10 @@ namespace ConverterUnified
             filesCard.Dock = DockStyle.Fill;
             filesCard.BackColor = _surface;
             filesCard.Padding = new Padding(14);
+            RoundedControls.Apply(filesCard, 12);
             filesCard.Paint += delegate(object s, PaintEventArgs e)
             {
-                using (Pen p = new Pen(_border))
-                {
-                    e.Graphics.DrawRectangle(p, 0, 0, filesCard.Width - 1, filesCard.Height - 1);
-                }
+                RoundedControls.DrawBorder(e.Graphics, filesCard.ClientRectangle, _border, 12);
             };
 
             Panel toolbar = new Panel();
@@ -814,6 +822,7 @@ namespace ConverterUnified
             _listView.CheckBoxes = true;
             _listView.HideSelection = false;
             _listView.BorderStyle = BorderStyle.None;
+            RoundedControls.Apply(_listView, 8);
             _listView.HeaderStyle = ColumnHeaderStyle.Nonclickable;
             _listView.BackColor = _surface;
             _listView.ForeColor = _textPrimary;
@@ -855,6 +864,7 @@ namespace ConverterUnified
                     textBox.BackColor = _surfaceAlt;
                     textBox.ForeColor = _textPrimary;
                     textBox.Font = new Font("Segoe UI", 9.0f);
+                    RoundedControls.Apply(textBox, 6);
                 }
                 ComboBox combo = control as ComboBox;
                 if (combo != null)
@@ -863,6 +873,7 @@ namespace ConverterUnified
                     combo.BackColor = _surfaceAlt;
                     combo.ForeColor = _textPrimary;
                     combo.Font = new Font("Segoe UI", 9.0f);
+                    RoundedControls.Apply(combo, 6);
                 }
                 NumericUpDown numeric = control as NumericUpDown;
                 if (numeric != null)
@@ -871,6 +882,7 @@ namespace ConverterUnified
                     numeric.BackColor = _surfaceAlt;
                     numeric.ForeColor = _textPrimary;
                     numeric.Font = new Font("Segoe UI", 9.0f);
+                    RoundedControls.Apply(numeric, 6);
                 }
                 CheckBox check = control as CheckBox;
                 if (check != null)
@@ -1213,6 +1225,7 @@ namespace ConverterUnified
             g.Font = new Font("Segoe UI Semibold", 9.0f, FontStyle.Bold);
             g.Padding = new Padding(12, 7, 12, 8);
             g.Margin = new Padding(0, 0, 0, 10);
+            RoundedControls.Apply(g, 10);
             return g;
         }
 
@@ -1231,6 +1244,7 @@ namespace ConverterUnified
             b.Font = new Font("Segoe UI", 8.8f);
             b.Cursor = Cursors.Hand;
             b.Margin = new Padding(0, 2, 6, 2);
+            RoundedControls.Apply(b, 8);
             return b;
         }
 
@@ -1249,6 +1263,7 @@ namespace ConverterUnified
             b.Cursor = Cursors.Hand;
             b.Font = new Font("Segoe UI Semibold", 9.0f, FontStyle.Bold);
             b.Margin = new Padding(0, 0, 8, 0);
+            RoundedControls.Apply(b, 9);
             b.Click += delegate { SetMode(modeKey, true); };
             _modeButtons[modeKey] = b;
             flow.Controls.Add(b);
@@ -2139,6 +2154,81 @@ namespace ConverterUnified
                 MessageBox.Show(this, "Ошибка SendTo: " + ex.Message, AppConstants.AppName,
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
+        }
+
+        private void CheckForUpdates()
+        {
+            if (_btnUpdate == null || !_btnUpdate.Enabled) return;
+            _btnUpdate.Enabled = false;
+            _btnUpdate.Text = "Проверка…";
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    UpdateInfo update = Updater.FindLatest();
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (IsDisposed) return;
+                        _btnUpdate.Enabled = true;
+                        _btnUpdate.Text = "Обновиться";
+                        if (update == null)
+                        {
+                            MessageBox.Show(this, "В GitHub Releases не найден опубликованный релиз Windows.", AppConstants.AppName,
+                                MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            return;
+                        }
+                        Version current;
+                        if (!Version.TryParse(AppConstants.Version, out current)) current = new Version(0, 0);
+                        if (update.Version <= current)
+                        {
+                            MessageBox.Show(this, "Установлена последняя версия: " + AppConstants.Version + ".", AppConstants.AppName,
+                                MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            return;
+                        }
+                        DialogResult answer = MessageBox.Show(this,
+                            "Доступна новая версия " + update.Version + " (установлена " + AppConstants.Version + ").\n\n" +
+                            "Скачать и установить обновление сейчас? Программа перезапустится.",
+                            AppConstants.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                        if (answer != DialogResult.Yes) return;
+                        _btnUpdate.Enabled = false;
+                        _btnUpdate.Text = "Загрузка…";
+                        ThreadPool.QueueUserWorkItem(delegate
+                        {
+                            try
+                            {
+                                Updater.DownloadAndInstall(update, Application.ExecutablePath);
+                                BeginInvoke((MethodInvoker)delegate { Close(); });
+                            }
+                            catch (Exception ex)
+                            {
+                                BeginInvoke((MethodInvoker)delegate
+                                {
+                                    if (IsDisposed) return;
+                                    _btnUpdate.Enabled = true;
+                                    _btnUpdate.Text = "Обновиться";
+                                    MessageBox.Show(this, "Не удалось установить обновление: " + ex.Message, AppConstants.AppName,
+                                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                                });
+                            }
+                        });
+                    });
+                }
+                catch (Exception ex)
+                {
+                    try
+                    {
+                        BeginInvoke((MethodInvoker)delegate
+                        {
+                            if (IsDisposed) return;
+                            _btnUpdate.Enabled = true;
+                            _btnUpdate.Text = "Обновиться";
+                            MessageBox.Show(this, "Не удалось проверить обновления. Проверьте подключение к интернету.\n\n" + ex.Message,
+                                AppConstants.AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        });
+                    }
+                    catch { }
+                }
+            });
         }
 
         private void ShowDiagnostics()

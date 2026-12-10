@@ -64,8 +64,8 @@ def _write_epub(path: Path):
 
 
 class TestSlimCoreV4(unittest.TestCase):
-    def test_version_is_4_5_0(self):
-        self.assertEqual(cu.VERSION, "4.5.0")
+    def test_version_is_4_6_0(self):
+        self.assertEqual(cu.VERSION, "4.7.4")
 
     def test_brand_logo_asset_valid_and_compact(self):
         logo_p = cu.find_brand_logo_path()
@@ -184,6 +184,20 @@ class TestSlimCoreV4(unittest.TestCase):
         self.assertEqual(len(rtp.key_fingerprint()), 16)
         self.assertIn('ООО "Ямастер"', rtp.format_pdf_producer(cu.VERSION))
         self.assertIn("https://ymaster.ru/", rtp.format_pdf_producer(cu.VERSION))
+
+        # Изменённый или повреждённый logo-файл должен провалить profile verification.
+        with tempfile.TemporaryDirectory() as td:
+            counterfeit = Path(td) / "brand_logo.png"
+            counterfeit.write_bytes(b"tampered official logo")
+            try:
+                with patch.object(rtp, "find_brand_logo_path", return_value=counterfeit):
+                    rtp._reset_cache_for_test()
+                    self.assertFalse(rtp.ensure_verified())
+                    with self.assertRaises(rtp.ProfileIntegrityError):
+                        rtp.require_valid()
+            finally:
+                rtp._reset_cache_for_test()
+        self.assertTrue(rtp.ensure_verified())
 
         # В исходниках Python не должно быть открытых литералов бренда
         for py_name in ("_rt_profile.py", "converter_unified.py", "converter_gui.py", "run.py"):

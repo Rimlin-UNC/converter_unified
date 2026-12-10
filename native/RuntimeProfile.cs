@@ -162,14 +162,14 @@ namespace ConverterUnified
 
         private static readonly byte[] RefHi = new byte[]
         {
-            0x69, 0x3F, 0xC5, 0x2C, 0x24, 0xB4, 0xF4, 0xA7,
-            0x76, 0xFB, 0x27, 0x4B, 0xD1, 0x42, 0x77, 0xDE
+            0x1B, 0x6B, 0x49, 0xC1, 0x22, 0xD4, 0x44, 0x07,
+            0x59, 0x53, 0x20, 0x2F, 0x82, 0x2D, 0x56, 0xF9
         };
 
         private static readonly byte[] RefLo = new byte[]
         {
-            0x26, 0x65, 0x2F, 0x24, 0xA5, 0xC5, 0x24, 0x2F,
-            0xEA, 0xB0, 0x0E, 0xEA, 0x12, 0xE9, 0x6C, 0xEF
+            0x8E, 0x57, 0xE2, 0x64, 0x8E, 0xC4, 0xF4, 0xBD,
+            0x39, 0xB4, 0x42, 0x5A, 0x89, 0x96, 0x0F, 0x49
         };
 
         private static readonly object Sync = new object();
@@ -256,6 +256,30 @@ namespace ConverterUnified
             return diff == 0;
         }
 
+        private static string GetEmbeddedLogoDigest()
+        {
+            try
+            {
+                Assembly asm = Assembly.GetExecutingAssembly();
+                using (Stream logo = asm.GetManifestResourceStream("brand_logo.png"))
+                {
+                    if (logo == null) return null;
+                    using (SHA256 sha = SHA256.Create())
+                    {
+                        byte[] digest = sha.ComputeHash(logo);
+                        StringBuilder hex = new StringBuilder(digest.Length * 2);
+                        for (int i = 0; i < digest.Length; i++)
+                            hex.Append(digest[i].ToString("x2", CultureInfo.InvariantCulture));
+                        return hex.ToString();
+                    }
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         private static bool VerifyAssemblyMetadata(string owner, string site, string year)
         {
             try
@@ -305,7 +329,13 @@ namespace ConverterUnified
                     string site = Encoding.UTF8.GetString(rawSite);
                     string year = Encoding.UTF8.GetString(rawYear);
 
-                    string canonical = owner + "|" + site + "|" + year + "|" + AppConstants.AppName;
+                    string logoDigest = GetEmbeddedLogoDigest();
+                    if (string.IsNullOrEmpty(logoDigest))
+                    {
+                        _valid = false;
+                        return false;
+                    }
+                    string canonical = owner + "|" + site + "|" + year + "|" + AppConstants.AppName + "|" + logoDigest;
                     byte[] actualDigest;
                     using (SHA256 sha = SHA256.Create())
                     {
