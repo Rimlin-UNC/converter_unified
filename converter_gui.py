@@ -1050,12 +1050,12 @@ class ConverterApp:
             # A platform theme that cannot host custom elements retains the standard ttk fallback.
             self._rounded_button_images = []
 
-    def _make_card(self, parent):
+    def _make_card(self, parent, padx=16, pady=12):
         canvas_type = getattr(self.tk, "Canvas", None)
         if canvas_type is None:
             return self.tk.Frame(parent, bg=self.CARD, highlightbackground=self.BORDER,
-                                 highlightthickness=1, bd=0, padx=16, pady=12)
-        card = self.tk.Frame(parent, bg=self.CARD, bd=0, padx=16, pady=12)
+                                 highlightthickness=1, bd=0, padx=padx, pady=pady)
+        card = self.tk.Frame(parent, bg=self.CARD, bd=0, padx=padx, pady=pady)
         try:
             canvas = canvas_type(card, bg=self.BG, highlightthickness=0, bd=0)
             canvas.place(x=0, y=0, relwidth=1, relheight=1)
@@ -1083,7 +1083,7 @@ class ConverterApp:
             except Exception:
                 pass
             return self.tk.Frame(parent, bg=self.CARD, highlightbackground=self.BORDER,
-                                 highlightthickness=1, bd=0, padx=16, pady=12)
+                                 highlightthickness=1, bd=0, padx=padx, pady=pady)
 
     def _build_layout(self):
         tk, ttk = self.tk, self.ttk
@@ -1662,14 +1662,19 @@ class ConverterApp:
         win = tk.Toplevel(self.root)
         win.title("О программе — Converter Unified")
         win.configure(bg=self.BG)
-        win.geometry("620x560")
-        win.resizable(False, False)
+        win.geometry("640x600")
+        win.minsize(520, 460)
+        win.resizable(True, True)
         win.transient(self.root)
         win.grab_set()
 
-        body = tk.Frame(win, bg=self.CARD, padx=24, pady=18,
-                        highlightthickness=1, highlightbackground=self.BORDER)
+        body = self._make_card(win, padx=24, pady=18)
         body.pack(fill="both", expand=True, padx=16, pady=16)
+        body.bind("<Configure>", lambda event: [
+            child.configure(wraplength=max(260, event.width - 56))
+            for child in body.winfo_children()
+            if isinstance(child, tk.Label) and child.cget("wraplength")
+        ], add="+")
 
         self._about_logo_photo = self._load_logo_photo(max_w=150, max_h=112)
         if self._about_logo_photo is not None:

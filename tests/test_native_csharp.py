@@ -104,6 +104,19 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
             self.assertIn(f'"{name}"', ps1_text, f"{name} missing in native/build-native.ps1")
             self.assertIn(f'Include="{name}"', csproj_text, f"{name} missing in native/ConverterUnified.csproj")
 
+    def test_rounded_controls_and_about_dialog_layout(self):
+        main = (NATIVE_DIR / "MainForm.cs").read_text(encoding="utf-8")
+        rounded = (NATIVE_DIR / "RoundedControls.cs").read_text(encoding="utf-8")
+        self.assertIn("new RoundedButton()", main)
+        self.assertIn("new RoundedProgressBar()", main)
+        self.assertIn("new RoundedPanel()", main)
+        self.assertIn("new RoundedGroupBox()", main)
+        self.assertIn("dlg.MinimumSize", main)
+        self.assertIn("body.AutoScroll = true", main)
+        self.assertIn("TableLayoutPanel", main)
+        self.assertIn("GraphicsPath", rounded)
+        self.assertNotIn("Apply(form", rounded, "Do not clip native title bars using client-area coordinates")
+
     def test_strict_csharp5_syntax_and_balanced_delimiters(self):
         # Конструкции C# 6+, которые НЕ компилируются встроенным Windows csc.exe (.NET 4.8)
         forbidden_patterns = [
@@ -204,8 +217,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("Из кэша:", batch_cs)
         self.assertIn("RuntimeProfile.RequireValid()", batch_cs)
 
-        # Версия 4.7.5 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
-        self.assertIn('Version = "4.7.5"', models_cs)
+        # Версия 4.7.6 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
+        self.assertIn('Version = "4.7.6"', models_cs)
         self.assertIn("WordComSession", word_cs)
         self.assertIn("PdfiumLock", pdf_cs)
         self.assertIn("SplitPdfLossless", pdf_cs)

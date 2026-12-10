@@ -1,6 +1,6 @@
 # Converter Unified Native (Windows C# / .NET Framework 4.8)
 
-Сверхлёгкая нативная Windows-реализация **Converter Unified v4.7.5** без Python, PyInstaller, OpenCV, NumPy и ONNX.
+Сверхлёгкая нативная Windows-реализация **Converter Unified v4.7.6** без Python, PyInstaller, OpenCV, NumPy и ONNX.
 
 ## Почему она весит ~4 МБ (или ~120 КБ без PDFium)
 
