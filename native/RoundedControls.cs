@@ -1328,22 +1328,20 @@ namespace ConverterUnified
             }
 
             Rectangle textBounds = GetTextBounds(indicator);
+            Color textColor = Enabled ? palette.TextPrimary : palette.DisabledText;
             if (!string.IsNullOrEmpty(Text))
             {
-                TextFormatFlags flags = TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter;
+                TextFormatFlags flags = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;
                 if (!UseMnemonic) flags |= TextFormatFlags.NoPrefix;
                 else if (!ShowKeyboardCues) flags |= TextFormatFlags.HidePrefix;
-                if (AutoSize) flags |= TextFormatFlags.SingleLine;
-                else flags |= TextFormatFlags.WordBreak;
                 if (RightToLeft == RightToLeft.Yes) flags |= TextFormatFlags.RightToLeft;
                 flags |= RoundedButton.AlignmentFlags(TextAlign);
-                TextRenderer.DrawText(graphics, Text, Font, textBounds,
-                    Enabled ? ForeColor : palette.DisabledText, flags);
+                TextRenderer.DrawText(graphics, Text, Font, textBounds, textColor, flags);
             }
             if (Focused && ShowFocusCues)
             {
                 Rectangle focus = Rectangle.Inflate(ClientRectangle, -1, -1);
-                ControlPaint.DrawFocusRectangle(graphics, focus, ForeColor, BackColor);
+                ControlPaint.DrawFocusRectangle(graphics, focus, textColor, BackColor);
             }
         }
 

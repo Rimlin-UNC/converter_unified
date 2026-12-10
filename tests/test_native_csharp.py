@@ -168,7 +168,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
 
         self.assertIn("base.OnPaint(e);\n                return;", checkbox)
         self.assertEqual(checkbox.count("base.OnPaint(e);"), 1)
-        self.assertIn("TextRenderer.DrawText(graphics, Text, Font, textBounds", checkbox)
+        self.assertIn("Color textColor = Enabled ? palette.TextPrimary : palette.DisabledText;", checkbox)
+        self.assertIn("TextRenderer.DrawText(graphics, Text, Font, textBounds, textColor, flags);", checkbox)
         self.assertIn('Text = "Тёмная тема"', main)
         self.assertIn("CheckedChanged += OnDarkThemeCheckedChanged;", main)
         self.assertIn("RoundedUiTheme.SetMode(savedSettings.ThemeMode);", main)
@@ -179,6 +180,18 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn('if (_mode == "light") return CreateLightPalette();', rounded)
         self.assertIn("Color.White, Color.FromArgb(174, 176, 184)", rounded)
         self.assertIn("Color.Black, Color.FromArgb(110, 110, 115)", rounded)
+
+    def test_settings_checkbox_captions_use_full_group_width(self):
+        main = (NATIVE_DIR / "MainForm.cs").read_text(encoding="utf-8")
+        rounded = (NATIVE_DIR / "RoundedControls.cs").read_text(encoding="utf-8")
+        checkbox = rounded.split("internal sealed class RoundedCheckBox", 1)[1].split(
+            "internal sealed class RoundedInputPanel", 1
+        )[0]
+
+        self.assertEqual(main.count("AutoSize = false, Size = new Size(grpW - 24, 20)"), 6)
+        self.assertIn("TextFormatFlags flags = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;", checkbox)
+        self.assertNotIn("TextFormatFlags.EndEllipsis", checkbox)
+        self.assertNotIn("TextFormatFlags.WordBreak", checkbox)
 
     def test_custom_checkbox_clears_opaque_background_between_paints(self):
         rounded = (NATIVE_DIR / "RoundedControls.cs").read_text(encoding="utf-8")
@@ -339,8 +352,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("Из кэша:", batch_cs)
         self.assertIn("RuntimeProfile.RequireValid()", batch_cs)
 
-        # Версия 4.9.13 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
-        self.assertIn('Version = "4.9.13"', models_cs)
+        # Версия 4.9.14 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
+        self.assertIn('Version = "4.9.14"', models_cs)
         self.assertIn("WordComSession", word_cs)
         self.assertIn("PdfiumLock", pdf_cs)
         self.assertIn("SplitPdfLossless", pdf_cs)

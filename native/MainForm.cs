@@ -1057,7 +1057,7 @@ namespace ConverterUnified
             _grpScan.Controls.Add(new Label { Text = "Поворот ±°:", Location = new Point(12, 135), AutoSize = true });
             _numRotate = new NumericUpDown { Location = new Point(168, 132), Width = 102, Minimum = 0, Maximum = 5, DecimalPlaces = 1, Increment = 0.2m, Value = 0.0m };
 
-            _chkGrayscale = new RoundedCheckBox { Text = "Чёрно-белый (оттенки серого)", Location = new Point(12, 157), AutoSize = true, Checked = true };
+            _chkGrayscale = new RoundedCheckBox { Text = "Чёрно-белый (оттенки серого)", Location = new Point(12, 157), AutoSize = false, Size = new Size(grpW - 24, 20), Checked = true };
 
             _grpScan.Controls.Add(new Label { Text = "Штамп:", Location = new Point(12, 180), AutoSize = true });
             _txtStamp = new TextBox { Location = new Point(70, 177), Width = 200 };
@@ -1121,7 +1121,7 @@ namespace ConverterUnified
             _txtOcrLang = new TextBox { Location = new Point(128, 22), Width = 142, Text = "rus+eng" };
             _grpMd.Controls.Add(new Label { Text = "DPI для OCR:", Location = new Point(12, 53), AutoSize = true });
             _numOcrDpi = new NumericUpDown { Location = new Point(168, 50), Width = 102, Minimum = 120, Maximum = 450, Value = 300 };
-            _chkForceOcr = new RoundedCheckBox { Text = "Принудительный OCR для всех PDF", Location = new Point(12, 77), AutoSize = true };
+            _chkForceOcr = new RoundedCheckBox { Text = "Принудительный OCR для всех PDF", Location = new Point(12, 77), AutoSize = false, Size = new Size(grpW - 24, 20) };
 
             bool hasTess = MarkdownConverters.FindTesseractExe() != null;
             _lblTessHint = new Label
@@ -1151,10 +1151,10 @@ namespace ConverterUnified
             int defaultThreads = Math.Max(1, Math.Min(4, Environment.ProcessorCount));
             _numThreads = new NumericUpDown { Location = new Point(168, 67), Width = 102, Minimum = 1, Maximum = 8, Value = defaultThreads };
 
-            _chkKeepTree = new RoundedCheckBox { Text = "Сохранять структуру подпапок", Location = new Point(12, 92), AutoSize = true };
-            _chkNoOverwrite = new RoundedCheckBox { Text = "Не перезаписывать (_1, _2...)", Location = new Point(12, 113), AutoSize = true };
-            _chkUseCache = new RoundedCheckBox { Text = "Кэш (чекпоинт каждые 25 док.)", Location = new Point(12, 134), AutoSize = true, Checked = true };
-            _chkRecursive = new RoundedCheckBox { Text = "Обходить подпапки", Location = new Point(12, 155), AutoSize = true, Visible = false };
+            _chkKeepTree = new RoundedCheckBox { Text = "Сохранять структуру подпапок", Location = new Point(12, 92), AutoSize = false, Size = new Size(grpW - 24, 20) };
+            _chkNoOverwrite = new RoundedCheckBox { Text = "Не перезаписывать (_1, _2...)", Location = new Point(12, 113), AutoSize = false, Size = new Size(grpW - 24, 20) };
+            _chkUseCache = new RoundedCheckBox { Text = "Кэш (чекпоинт каждые 25 док.)", Location = new Point(12, 134), AutoSize = false, Size = new Size(grpW - 24, 20), Checked = true };
+            _chkRecursive = new RoundedCheckBox { Text = "Обходить подпапки", Location = new Point(12, 155), AutoSize = false, Size = new Size(grpW - 24, 20), Visible = false };
 
             _grpCommon.Controls.Add(_txtOutputDir);
             _grpCommon.Controls.Add(_btnBrowseOut);
