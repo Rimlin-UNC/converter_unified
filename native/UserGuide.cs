@@ -227,7 +227,7 @@ namespace ConverterUnified
                 footerHelp.AutoSize = true;
                 footerHelp.Location = new Point(20, 19);
                 footer.Controls.Add(footerHelp);
-                Button close = new Button();
+                Button close = new RoundedButton();
                 close.Text = "Закрыть";
                 close.DialogResult = DialogResult.OK;
                 close.FlatStyle = FlatStyle.Flat;
@@ -399,17 +399,13 @@ namespace ConverterUnified
 
         private static Panel MakeCard(int width)
         {
-            Panel card = new Panel();
+            RoundedPanel card = new RoundedPanel();
             card.Width = width;
             card.Height = 80;
             card.BackColor = CardColor;
-            card.Paint += delegate(object sender, PaintEventArgs e)
-            {
-                using (Pen p = new Pen(BorderColor))
-                {
-                    e.Graphics.DrawRectangle(p, 0, 0, card.Width - 1, card.Height - 1);
-                }
-            };
+            card.Padding = new Padding(1);
+            card.BorderColor = BorderColor;
+            card.CornerRadius = RoundedControls.Radius;
             return card;
         }
 

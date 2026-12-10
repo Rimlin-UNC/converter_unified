@@ -83,6 +83,7 @@ namespace ConverterUnified
             if (InputShells.TryGetValue(control, out existing))
             {
                 if (existing != null && !existing.IsDisposed && existing.Contains(control)) return existing;
+                InputShells.Remove(control);
             }
             Control owner = control.Parent;
             if (owner == null) return null;
@@ -101,17 +102,19 @@ namespace ConverterUnified
             shell.CornerRadius = Radius;
             shell.BorderThickness = 1;
 
-            TextBox textBox = control as TextBox;
+            TextBoxBase textBox = control as TextBoxBase;
             NumericUpDown numeric = control as NumericUpDown;
+            ComboBox combo = control as ComboBox;
             if (textBox != null) textBox.BorderStyle = BorderStyle.None;
             if (numeric != null) numeric.BorderStyle = BorderStyle.None;
+            if (combo != null) combo.FlatStyle = FlatStyle.Flat;
             control.BackColor = surfaceColor;
             control.Dock = DockStyle.Fill;
             owner.Controls.Remove(control);
             shell.Controls.Add(control);
             owner.Controls.Add(shell);
             owner.Controls.SetChildIndex(shell, Math.Min(zIndex, owner.Controls.Count - 1));
-            InputShells.AddOrUpdate(control, shell);
+            InputShells.Add(control, shell);
             return shell;
         }
     }
@@ -217,7 +220,7 @@ namespace ConverterUnified
             r.Inflate(-1, -2);
             if (r.Width < 2 || r.Height < 2) return;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            int radius = Math.Min(10, Math.Max(2, r.Height / 2));
+            int radius = Math.Min(RoundedControls.Radius, Math.Max(2, r.Height / 2));
             using (GraphicsPath track = RoundedControls.CreateRoundedPath(r, radius))
             using (SolidBrush brush = new SolidBrush(TrackColor)) e.Graphics.FillPath(brush, track);
             int range = Math.Max(1, Maximum - Minimum);

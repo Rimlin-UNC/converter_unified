@@ -121,11 +121,19 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         main = (NATIVE_DIR / "MainForm.cs").read_text(encoding="utf-8")
         rounded = (NATIVE_DIR / "RoundedControls.cs").read_text(encoding="utf-8")
         self.assertNotIn(".Region =", main + rounded)
-        self.assertNotIn("DrawMode = DrawMode.OwnerDraw", main)
-        self.assertIn("combo.FlatStyle = FlatStyle.Flat;", main)
-        self.assertIn("shell.CornerRadius = 10;", main)
-        self.assertIn("modeStrip.CornerRadius = 10;", main)
-        self.assertIn("actionRow).CornerRadius = 10;", main)
+        self.assertNotIn("DrawMode = DrawMode.OwnerDraw", main + rounded)
+        self.assertIn("public const int Radius = 10;", rounded)
+        self.assertIn("RoundedControls.WrapInput(control, _surfaceAlt, _border);", main)
+        self.assertNotIn("CornerRadius = 10;", main)
+        self.assertIn("CornerRadius = RoundedControls.Radius;", main)
+        self.assertIn("shell.CornerRadius = Radius;", rounded)
+        self.assertIn("TextBoxBase textBox = control as TextBoxBase;", rounded)
+        self.assertIn("combo.FlatStyle = FlatStyle.Flat;", rounded)
+        self.assertNotIn("AddOrUpdate", rounded)
+        guide = (NATIVE_DIR / "UserGuide.cs").read_text(encoding="utf-8")
+        self.assertIn("new RoundedButton()", guide)
+        self.assertIn("RoundedPanel card = new RoundedPanel();", guide)
+        self.assertIn("card.CornerRadius = RoundedControls.Radius;", guide)
         self.assertNotIn("RoundedControls.Apply(_listView", main)
 
     def test_strict_csharp5_syntax_and_balanced_delimiters(self):
@@ -228,8 +236,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("Из кэша:", batch_cs)
         self.assertIn("RuntimeProfile.RequireValid()", batch_cs)
 
-        # Версия 4.8.9 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
-        self.assertIn('Version = "4.8.9"', models_cs)
+        # Версия 4.8.10 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
+        self.assertIn('Version = "4.8.10"', models_cs)
         self.assertIn("WordComSession", word_cs)
         self.assertIn("PdfiumLock", pdf_cs)
         self.assertIn("SplitPdfLossless", pdf_cs)

@@ -27,12 +27,15 @@ class UserGuideTests(unittest.TestCase):
         models = (ROOT / "native" / "Models.cs").read_text(encoding="utf-8")
         assembly = (ROOT / "native" / "AssemblyInfo.cs").read_text(encoding="utf-8")
         spec = (ROOT / "converter_unified.spec").read_text(encoding="utf-8")
+        android = (ROOT / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
         self.assertIn('Version = "' + cu.VERSION + '"', models)
         major, minor, patch = (int(value) for value in cu.VERSION.split("."))
         self.assertIn(
             '[assembly: AssemblyVersion("%d.%d.%d.0")]' % (major, minor, patch), assembly
         )
         self.assertIn("filevers=(%d, %d, %d, 0)" % (major, minor, patch), spec)
+        self.assertIn('versionName = "%s"' % cu.VERSION, android)
+        self.assertIn("versionCode = %d" % (major * 10000 + minor * 100 + patch), android)
         self.assertEqual(guide["app_version"], cu.VERSION)
 
     def test_native_guide_illustration_includes_update_action(self):

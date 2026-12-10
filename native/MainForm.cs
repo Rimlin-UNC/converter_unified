@@ -407,7 +407,7 @@ namespace ConverterUnified
                 _logoWrap.Paint += delegate(object s, PaintEventArgs e)
                 {
                     Color bc = _logoHovered ? _accent : _border;
-                    RoundedControls.DrawBorder(e.Graphics, _logoWrap.ClientRectangle, bc, 10);
+                    RoundedControls.DrawBorder(e.Graphics, _logoWrap.ClientRectangle, bc, RoundedControls.Radius);
                 };
 
                 _picLogo = new PictureBox();
@@ -507,7 +507,7 @@ namespace ConverterUnified
             modeStrip.Size = new Size(760, 44);
             modeStrip.BackColor = _surface;
             modeStrip.BorderColor = _border;
-            modeStrip.CornerRadius = 10;
+            modeStrip.CornerRadius = RoundedControls.Radius;
             modeStrip.Padding = new Padding(8, 3, 8, 3);
 
             FlowLayoutPanel modeFlow = new FlowLayoutPanel();
@@ -583,7 +583,7 @@ namespace ConverterUnified
             actionRow.Width = 1058;
             actionRow.BackColor = _surface;
             ((RoundedPanel)actionRow).BorderColor = _border;
-            ((RoundedPanel)actionRow).CornerRadius = 10;
+            ((RoundedPanel)actionRow).CornerRadius = RoundedControls.Radius;
 
             _btnRun = new RoundedButton();
             _btnRun.Text = "▶  Запустить";
@@ -671,7 +671,7 @@ namespace ConverterUnified
             logWrap.Padding = new Padding(6, 6, 6, 6);
             logWrap.BackColor = _surface;
             ((RoundedPanel)logWrap).BorderColor = _border;
-            ((RoundedPanel)logWrap).CornerRadius = 10;
+            ((RoundedPanel)logWrap).CornerRadius = RoundedControls.Radius;
             logWrap.Controls.Add(_logBox);
 
             bottomPanel.Controls.Add(logWrap);
@@ -707,7 +707,7 @@ namespace ConverterUnified
             filesCard.BackColor = _surface;
             filesCard.Padding = new Padding(14);
             ((RoundedPanel)filesCard).BorderColor = _border;
-            ((RoundedPanel)filesCard).CornerRadius = 10;
+            ((RoundedPanel)filesCard).CornerRadius = RoundedControls.Radius;
 
             Panel toolbar = new Panel();
             toolbar.Dock = DockStyle.Top;
@@ -763,7 +763,7 @@ namespace ConverterUnified
             _bannerPanel.Visible = false;
             _bannerPanel.Padding = new Padding(8, 5, 8, 5);
             ((RoundedPanel)_bannerPanel).BorderColor = _warnBorder;
-            ((RoundedPanel)_bannerPanel).CornerRadius = 10;
+            ((RoundedPanel)_bannerPanel).CornerRadius = RoundedControls.Radius;
 
             _btnBannerSwitch = MakeSmallButton("Переключить режим", 150);
             _btnBannerSwitch.Dock = DockStyle.Right;
@@ -912,36 +912,10 @@ namespace ConverterUnified
                 NumericUpDown numeric = control as NumericUpDown;
                 bool wrap = (textBox != null && control != _logBox && !textBox.Multiline) ||
                     combo != null || numeric != null;
-                if (!wrap)
-                {
+                if (wrap)
+                    RoundedControls.WrapInput(control, _surfaceAlt, _border);
+                else
                     WrapInputControls(control);
-                    continue;
-                }
-
-                Control owner = control.Parent;
-                if (owner == null) continue;
-                int zIndex = owner.Controls.GetChildIndex(control);
-                Rectangle bounds = control.Bounds;
-                bounds.Height = Math.Max(24, bounds.Height);
-                RoundedPanel shell = new RoundedPanel();
-                shell.Bounds = bounds;
-                shell.Anchor = control.Anchor;
-                shell.Margin = control.Margin;
-                shell.Padding = new Padding(8, 2, 8, 2);
-                shell.BackColor = _surfaceAlt;
-                shell.BorderColor = _border;
-                shell.CornerRadius = 10;
-                shell.BorderThickness = 1;
-
-                if (textBox != null) textBox.BorderStyle = BorderStyle.None;
-                if (numeric != null) numeric.BorderStyle = BorderStyle.None;
-                if (combo != null) combo.FlatStyle = FlatStyle.Flat;
-                control.BackColor = _surfaceAlt;
-                control.Dock = DockStyle.Fill;
-                owner.Controls.Remove(control);
-                shell.Controls.Add(control);
-                owner.Controls.Add(shell);
-                owner.Controls.SetChildIndex(shell, Math.Min(zIndex, owner.Controls.Count - 1));
             }
         }
 
@@ -956,7 +930,7 @@ namespace ConverterUnified
             _estCard.Margin = new Padding(0, 0, 0, 8);
             _estCard.Padding = new Padding(10, 7, 10, 6);
             ((RoundedPanel)_estCard).BorderColor = _accentBorder;
-            ((RoundedPanel)_estCard).CornerRadius = 10;
+            ((RoundedPanel)_estCard).CornerRadius = RoundedControls.Radius;
 
             Label lblEstCap = new Label();
             lblEstCap.Text = "ВОЗМОЖНЫЙ РАЗМЕР РЕЗУЛЬТАТА";
@@ -2323,7 +2297,7 @@ namespace ConverterUnified
                 body.BackColor = _surface;
                 body.Padding = new Padding(16, 12, 16, 12);
                 ((RoundedPanel)body).BorderColor = _border;
-                ((RoundedPanel)body).CornerRadius = 10;
+                ((RoundedPanel)body).CornerRadius = RoundedControls.Radius;
                 layout.Controls.Add(body, 0, 0);
 
                 int topY = 12;
