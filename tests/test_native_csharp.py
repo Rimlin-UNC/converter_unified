@@ -115,6 +115,10 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("body.AutoScroll = true", main)
         self.assertIn("TableLayoutPanel", main)
         self.assertIn("GraphicsPath", rounded)
+        self.assertNotIn(".ToRectangle()", rounded, "RectangleF.ToRectangle is unavailable in .NET Framework")
+        self.assertIn("GraphicsState previousState = e.Graphics.Save();", rounded)
+        self.assertIn("e.Graphics.Restore(previousState);", rounded)
+        self.assertNotIn("SetClip(previous)", rounded)
         self.assertNotIn("Apply(form", rounded, "Do not clip native title bars using client-area coordinates")
 
     def test_rounded_inputs_keep_native_dropdown_arrows_and_no_region_clipping(self):

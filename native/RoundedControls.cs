@@ -161,15 +161,22 @@ namespace ConverterUnified
                 g.FillPath(brush, path);
                 if (FlatAppearance.BorderSize > 0)
                 {
-                    // Pen is centred on the path: inset it by half its width so the border
-                    // stays fully inside the control and corners do not look clipped.
+                    // Pen is centred on the path: inset its bounds so the border stays
+                    // inside the control even after converting the geometry to integer pixels.
                     float penWidth = Math.Max(1f, FlatAppearance.BorderSize);
-                    Rectangle borderRect = new RectangleF(r.X + penWidth / 2f, r.Y + penWidth / 2f,
-                        r.Width - penWidth, r.Height - penWidth).ToRectangle();
-                    int borderRadius = Math.Max(1, radius - (int)Math.Round(penWidth / 2f));
-                    using (GraphicsPath borderPath = RoundedControls.CreateRoundedPath(borderRect, borderRadius))
-                    using (Pen pen = new Pen(FlatAppearance.BorderColor, penWidth))
-                        g.DrawPath(pen, borderPath);
+                    float halfPen = penWidth / 2f;
+                    int left = (int)Math.Ceiling(r.Left + halfPen);
+                    int top = (int)Math.Ceiling(r.Top + halfPen);
+                    int right = (int)Math.Floor(r.Right - halfPen);
+                    int bottom = (int)Math.Floor(r.Bottom - halfPen);
+                    if (right - left > 1 && bottom - top > 1)
+                    {
+                        Rectangle borderRect = Rectangle.FromLTRB(left, top, right, bottom);
+                        int borderRadius = Math.Max(1, radius - (int)Math.Ceiling(halfPen));
+                        using (GraphicsPath borderPath = RoundedControls.CreateRoundedPath(borderRect, borderRadius))
+                        using (Pen pen = new Pen(FlatAppearance.BorderColor, penWidth))
+                            g.DrawPath(pen, borderPath);
+                    }
                 }
             }
             Color textColor = Enabled ? ForeColor : SystemColors.GrayText;
@@ -230,14 +237,20 @@ namespace ConverterUnified
                 Rectangle valueRect = new Rectangle(r.X, r.Y, Math.Min(r.Width, valueWidth), r.Height);
                 // Clip the fill to the track: a flat right edge while filling keeps the
                 // rounded look of the bar and avoids stray corner artefacts mid-track.
-                Region previous = e.Graphics.Clip;
-                using (GraphicsPath trackPath = RoundedControls.CreateRoundedPath(r, radius))
+                GraphicsState previousState = e.Graphics.Save();
+                try
                 {
-                    e.Graphics.SetClip(trackPath);
-                    using (GraphicsPath valuePath = RoundedControls.CreateRoundedPath(valueRect, radius))
-                    using (SolidBrush brush = new SolidBrush(FillColor)) e.Graphics.FillPath(brush, valuePath);
+                    using (GraphicsPath trackPath = RoundedControls.CreateRoundedPath(r, radius))
+                    {
+                        e.Graphics.SetClip(trackPath);
+                        using (GraphicsPath valuePath = RoundedControls.CreateRoundedPath(valueRect, radius))
+                        using (SolidBrush brush = new SolidBrush(FillColor)) e.Graphics.FillPath(brush, valuePath);
+                    }
                 }
-                e.Graphics.SetClip(previous);
+                finally
+                {
+                    e.Graphics.Restore(previousState);
+                }
             }
         }
     }
