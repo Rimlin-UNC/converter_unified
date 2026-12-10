@@ -55,6 +55,7 @@ namespace ConverterUnified
         public string StampText { get; set; }
         public int WindowWidth { get; set; }
         public int WindowHeight { get; set; }
+        public string ThemeMode { get; set; }
 
         public UserSettings()
         {
@@ -76,6 +77,7 @@ namespace ConverterUnified
             StampText = string.Empty;
             WindowWidth = 1120;
             WindowHeight = 770;
+            ThemeMode = "system";
         }
 
         private static string GetSettingsPath()

@@ -158,6 +158,28 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("CornerRadiusTokens.ToDip", main)
         self.assertIn("CornerRadiusTokens.ToDip", guide)
 
+    def test_checkbox_paints_caption_once_and_theme_switch_persists(self):
+        rounded = (NATIVE_DIR / "RoundedControls.cs").read_text(encoding="utf-8")
+        main = (NATIVE_DIR / "MainForm.cs").read_text(encoding="utf-8")
+        settings = (NATIVE_DIR / "RuntimeProfile.cs").read_text(encoding="utf-8")
+        checkbox = rounded.split("internal sealed class RoundedCheckBox", 1)[1].split(
+            "internal sealed class RoundedInputPanel", 1
+        )[0]
+
+        self.assertIn("base.OnPaint(e);\n                return;", checkbox)
+        self.assertEqual(checkbox.count("base.OnPaint(e);"), 1)
+        self.assertIn("TextRenderer.DrawText(graphics, Text, Font, textBounds", checkbox)
+        self.assertIn('Text = "Тёмная тема"', main)
+        self.assertIn("CheckedChanged += OnDarkThemeCheckedChanged;", main)
+        self.assertIn("RoundedUiTheme.SetMode(savedSettings.ThemeMode);", main)
+        self.assertIn("s.ThemeMode = RoundedUiTheme.Mode;", main)
+        self.assertIn('ThemeMode = "system";', settings)
+        self.assertIn("if (IsHighContrast) return CreateHighContrastPalette();", rounded)
+        self.assertIn('if (_mode == "dark") return CreateDarkPalette();', rounded)
+        self.assertIn('if (_mode == "light") return CreateLightPalette();', rounded)
+        self.assertIn("Color.White, Color.FromArgb(174, 176, 184)", rounded)
+        self.assertIn("Color.Black, Color.FromArgb(110, 110, 115)", rounded)
+
     def test_dpi_manifest_and_rounded_control_accessibility_contracts(self):
         manifest_path = NATIVE_DIR / "app.manifest"
         self.assertTrue(manifest_path.is_file())

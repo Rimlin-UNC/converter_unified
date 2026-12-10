@@ -13,7 +13,7 @@ namespace ConverterUnified
 {
     internal sealed class MainForm : Form
     {
-        // Palette is shared with rounded controls and follows the current OS color scheme.
+        // Palette is shared with rounded controls and follows the saved mode or Windows preferences.
         private Color _bg { get { return RoundedUiTheme.Current.WindowBackground; } }
         private Color _surface { get { return RoundedUiTheme.Current.Surface; } }
         private Color _surfaceAlt { get { return RoundedUiTheme.Current.InputSurface; } }
@@ -140,6 +140,8 @@ namespace ConverterUnified
         private Button _btnGuide;
         private Button _btnAbout;
         private Button _btnUpdate;
+        private RoundedCheckBox _chkDarkTheme;
+        private bool _updatingThemeToggle;
         private RoundedProgressBar _progress;
         private Label _lblProgress;
         private TextBox _logBox;
@@ -149,6 +151,8 @@ namespace ConverterUnified
         public MainForm(IList<string> initialPaths)
         {
             RuntimeProfile.RequireValid();
+            UserSettings savedSettings = UserSettings.LoadSafe();
+            RoundedUiTheme.SetMode(savedSettings.ThemeMode);
 
             Text = string.Format("{0} v{1} — {2}",
                 AppConstants.AppName, AppConstants.Version, RuntimeProfile.OwnerName);
@@ -182,10 +186,13 @@ namespace ConverterUnified
 
             BuildUi();
             RoundedUiTheme.Attach(this);
+            RoundedUiTheme.Changed += OnRoundedThemeChanged;
+            Disposed += OnMainFormDisposed;
             RoundedWindowHelper.Attach(this);
             RoundedInputInstaller.Apply(this);
             SetupUiTimer();
-            LoadSavedSettings();
+            LoadSavedSettings(savedSettings);
+            UpdateThemeToggle();
             UpdateSendToButtonState();
             UpdateSizeEstimate();
 
@@ -520,6 +527,29 @@ namespace ConverterUnified
             _btnSendTo.Font = new Font("Segoe UI Semibold", 8.6f, FontStyle.Bold);
             _btnSendTo.Click += delegate { ToggleSendToShortcut(); };
             header.Controls.Add(_btnSendTo);
+
+            _chkDarkTheme = new RoundedCheckBox
+            {
+                Text = "Тёмная тема",
+                Location = new Point(header.Width - 140, 58),
+                Size = new Size(124, 22),
+                AutoSize = false,
+                CheckAlign = ContentAlignment.MiddleLeft,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Checked = RoundedUiTheme.IsDark,
+                Enabled = !RoundedUiTheme.IsHighContrast,
+                BackColor = _surface,
+                ForeColor = _textPrimary,
+                Font = new Font("Segoe UI", 8.2f, FontStyle.Regular),
+                Anchor = AnchorStyles.Top | AnchorStyles.Right
+            };
+            _chkDarkTheme.AccessibleName = "Тёмная тема";
+            _chkDarkTheme.AccessibleDescription =
+                "Установите флажок для тёмного фона и светлого текста; снимите для светлой темы и тёмного текста.";
+            _chkDarkTheme.CheckedChanged += OnDarkThemeCheckedChanged;
+            headerTip.SetToolTip(_chkDarkTheme,
+                "Переключает светлую и тёмную тему; выбранный режим сохраняется.");
+            header.Controls.Add(_chkDarkTheme);
 
             // 2. Полоса 6 режимов
             RoundedPanel modeBar = new RoundedPanel();
@@ -1171,9 +1201,9 @@ namespace ConverterUnified
             return val;
         }
 
-        private void LoadSavedSettings()
+        private void LoadSavedSettings(UserSettings s)
         {
-            UserSettings s = UserSettings.LoadSafe();
+            if (s == null) s = new UserSettings();
             // Режим первого запуска всегда Word -> PDF (со сканом)
             _currentMode = AppConstants.DefaultMode;
             _suppressPresetEvent = true;
@@ -1213,6 +1243,53 @@ namespace ConverterUnified
             }
         }
 
+        private void OnDarkThemeCheckedChanged(object sender, EventArgs e)
+        {
+            if (_updatingThemeToggle || _chkDarkTheme == null) return;
+            RoundedUiTheme.SetMode(_chkDarkTheme.Checked ? "dark" : "light");
+            SaveCurrentSettings();
+        }
+
+        private void OnRoundedThemeChanged(object sender, EventArgs e)
+        {
+            if (IsDisposed || _chkDarkTheme == null || _chkDarkTheme.IsDisposed) return;
+            try
+            {
+                if (IsHandleCreated && InvokeRequired)
+                    BeginInvoke((MethodInvoker)UpdateThemeToggle);
+                else
+                    UpdateThemeToggle();
+            }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
+        }
+
+        private void UpdateThemeToggle()
+        {
+            if (_chkDarkTheme == null || _chkDarkTheme.IsDisposed) return;
+            _updatingThemeToggle = true;
+            try
+            {
+                bool dark = RoundedUiTheme.IsDark;
+                bool highContrast = RoundedUiTheme.IsHighContrast;
+                if (_chkDarkTheme.Checked != dark) _chkDarkTheme.Checked = dark;
+                _chkDarkTheme.Enabled = !highContrast;
+                _chkDarkTheme.AccessibleDescription = highContrast
+                    ? "Активна высококонтрастная тема Windows; цветовую палитру задаёт система."
+                    : "Установите флажок для тёмного фона и светлого текста; снимите для светлой темы и тёмного текста.";
+                if (_headerTip != null)
+                    _headerTip.SetToolTip(_chkDarkTheme, highContrast
+                        ? "Высококонтрастная тема Windows активна; переключатель отключён."
+                        : "Переключает светлую и тёмную тему; выбранный режим сохраняется.");
+            }
+            finally { _updatingThemeToggle = false; }
+        }
+
+        private void OnMainFormDisposed(object sender, EventArgs e)
+        {
+            RoundedUiTheme.Changed -= OnRoundedThemeChanged;
+        }
+
         private void SaveCurrentSettings()
         {
             UserSettings s = new UserSettings();
@@ -1233,6 +1310,7 @@ namespace ConverterUnified
             s.NoCache = !_chkUseCache.Checked;
             s.Recursive = _chkRecursive.Checked;
             s.Threads = (int)_numThreads.Value;
+            s.ThemeMode = RoundedUiTheme.Mode;
             if (WindowState == FormWindowState.Normal)
             {
                 s.WindowWidth = Width;

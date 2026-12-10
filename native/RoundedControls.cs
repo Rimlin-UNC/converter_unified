@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.CompilerServices;
@@ -148,14 +149,46 @@ namespace ConverterUnified
         }
     }
 
-    /// <summary>Shared light/dark/high-contrast palettes and live OS theme propagation.</summary>
+    /// <summary>User-selectable light/dark palettes, High Contrast, and live Windows theme propagation.</summary>
     internal static class RoundedUiTheme
     {
         private static readonly ConditionalWeakTable<Form, ThemeSubscription> Subscriptions =
             new ConditionalWeakTable<Form, ThemeSubscription>();
+        private static readonly object SubscriptionLock = new object();
+        private static readonly List<ThemeSubscription> ActiveSubscriptions = new List<ThemeSubscription>();
+        private static string _mode = "system";
         private static RoundedUiPalette _current = DetectPalette();
 
+        public static event EventHandler Changed;
+
         public static RoundedUiPalette Current { get { return _current; } }
+        public static string Mode { get { return _mode; } }
+        public static bool IsDark
+        {
+            get
+            {
+                if (IsHighContrast) return false;
+                if (_mode == "dark") return true;
+                if (_mode == "light") return false;
+                return IsDarkTheme();
+            }
+        }
+        public static bool IsHighContrast
+        {
+            get
+            {
+                try { return SystemInformation.HighContrast; }
+                catch { return false; }
+            }
+        }
+
+        public static void SetMode(string mode)
+        {
+            string next = NormalizeMode(mode);
+            if (string.Equals(_mode, next, StringComparison.Ordinal)) return;
+            _mode = next;
+            ApplyModeToAllForms();
+        }
 
         public static void Attach(Form form)
         {
@@ -163,51 +196,83 @@ namespace ConverterUnified
             ThemeSubscription subscription;
             if (Subscriptions.TryGetValue(form, out subscription)) return;
             subscription = new ThemeSubscription(form);
-            try { Subscriptions.Add(form, subscription); }
+            try
+            {
+                Subscriptions.Add(form, subscription);
+                lock (SubscriptionLock) ActiveSubscriptions.Add(subscription);
+            }
             catch (ArgumentException) { subscription.Dispose(); }
+        }
+
+        private static string NormalizeMode(string mode)
+        {
+            if (string.Equals(mode, "light", StringComparison.OrdinalIgnoreCase)) return "light";
+            if (string.Equals(mode, "dark", StringComparison.OrdinalIgnoreCase)) return "dark";
+            return "system";
+        }
+
+        private static void ApplyModeToAllForms()
+        {
+            RoundedUiPalette next = DetectPalette();
+            _current = next;
+            ThemeSubscription[] subscriptions;
+            lock (SubscriptionLock) subscriptions = ActiveSubscriptions.ToArray();
+            for (int i = 0; i < subscriptions.Length; i++)
+                subscriptions[i].ApplyPalette(next);
+            NotifyChanged();
+        }
+
+        private static void NotifyChanged()
+        {
+            EventHandler handler = Changed;
+            if (handler != null) handler(null, EventArgs.Empty);
         }
 
         private static RoundedUiPalette DetectPalette()
         {
-            try
-            {
-                if (SystemInformation.HighContrast)
-                {
-                    return new RoundedUiPalette(
-                        SystemColors.Window, SystemColors.Window, SystemColors.Window,
-                        SystemColors.WindowText, SystemColors.WindowText, SystemColors.WindowText,
-                        SystemColors.Highlight, SystemColors.Highlight, SystemColors.Control,
-                        SystemColors.WindowText, SystemColors.HighlightText, SystemColors.Control,
-                        SystemColors.WindowText, SystemColors.WindowText, SystemColors.Highlight,
-                        SystemColors.WindowText, SystemColors.GrayText, SystemColors.Control,
-                        SystemColors.GrayText, SystemColors.Control);
-                }
-            }
-            catch { }
+            if (IsHighContrast) return CreateHighContrastPalette();
+            if (_mode == "dark") return CreateDarkPalette();
+            if (_mode == "light") return CreateLightPalette();
+            return IsDarkTheme() ? CreateDarkPalette() : CreateLightPalette();
+        }
 
-            if (IsDarkTheme())
-            {
-                return new RoundedUiPalette(
-                    Color.FromArgb(32, 33, 36), Color.FromArgb(42, 43, 47),
-                    Color.FromArgb(36, 37, 41), Color.FromArgb(69, 71, 77),
-                    Color.FromArgb(239, 240, 244), Color.FromArgb(174, 176, 184),
-                    Color.FromArgb(255, 154, 60), Color.FromArgb(255, 177, 102),
-                    Color.FromArgb(65, 47, 32), Color.FromArgb(133, 87, 42),
-                    Color.FromArgb(32, 33, 36), Color.FromArgb(61, 47, 28),
-                    Color.FromArgb(166, 112, 48), Color.FromArgb(255, 202, 130),
-                    Color.FromArgb(105, 200, 140), Color.FromArgb(255, 115, 105),
-                    Color.FromArgb(145, 148, 154), Color.FromArgb(70, 72, 77),
-                    Color.FromArgb(190, 192, 198), Color.FromArgb(63, 65, 70));
-            }
+        private static RoundedUiPalette CreateHighContrastPalette()
+        {
+            return new RoundedUiPalette(
+                SystemColors.Window, SystemColors.Window, SystemColors.Window,
+                SystemColors.WindowText, SystemColors.WindowText, SystemColors.WindowText,
+                SystemColors.Highlight, SystemColors.Highlight, SystemColors.Control,
+                SystemColors.WindowText, SystemColors.HighlightText, SystemColors.Control,
+                SystemColors.WindowText, SystemColors.WindowText, SystemColors.Highlight,
+                SystemColors.WindowText, SystemColors.GrayText, SystemColors.Control,
+                SystemColors.GrayText, SystemColors.Control);
+        }
 
+        private static RoundedUiPalette CreateDarkPalette()
+        {
+            return new RoundedUiPalette(
+                Color.FromArgb(32, 33, 36), Color.FromArgb(42, 43, 47),
+                Color.FromArgb(36, 37, 41), Color.FromArgb(69, 71, 77),
+                Color.White, Color.FromArgb(174, 176, 184),
+                Color.FromArgb(255, 154, 60), Color.FromArgb(255, 177, 102),
+                Color.FromArgb(65, 47, 32), Color.FromArgb(133, 87, 42),
+                Color.FromArgb(32, 33, 36), Color.FromArgb(61, 47, 28),
+                Color.FromArgb(166, 112, 48), Color.FromArgb(255, 202, 130),
+                Color.FromArgb(105, 200, 140), Color.FromArgb(255, 115, 105),
+                Color.FromArgb(145, 148, 154), Color.FromArgb(70, 72, 77),
+                Color.FromArgb(190, 192, 198), Color.FromArgb(63, 65, 70));
+        }
+
+        private static RoundedUiPalette CreateLightPalette()
+        {
             return new RoundedUiPalette(
                 Color.FromArgb(245, 245, 247), Color.White, Color.FromArgb(250, 250, 252),
-                Color.FromArgb(226, 226, 231), Color.FromArgb(29, 29, 31), Color.FromArgb(110, 110, 115),
+                Color.FromArgb(226, 226, 231), Color.Black, Color.FromArgb(110, 110, 115),
                 Color.FromArgb(182, 83, 11), Color.FromArgb(158, 66, 8), Color.FromArgb(255, 242, 232),
                 Color.FromArgb(230, 185, 149), Color.White, Color.FromArgb(255, 244, 232),
                 Color.FromArgb(214, 121, 39), Color.FromArgb(120, 53, 15), Color.FromArgb(39, 117, 71),
                 Color.FromArgb(180, 35, 24), Color.FromArgb(140, 140, 145), Color.FromArgb(245, 245, 247),
-                Color.FromArgb(161, 161, 166), Color.FromArgb(232, 232, 237));
+                Color.FromArgb(90, 90, 95), Color.FromArgb(232, 232, 237));
         }
 
         private static bool IsDarkTheme()
@@ -314,8 +379,26 @@ namespace ConverterUnified
             {
                 if (_disposed || _form.IsDisposed) return;
                 RoundedUiPalette next = DetectPalette();
-                RoundedUiPalette old = _appliedPalette;
                 _current = next;
+                ApplyPalette(next);
+                NotifyChanged();
+            }
+
+            public void ApplyPalette(RoundedUiPalette next)
+            {
+                if (_disposed || _form.IsDisposed || next == null) return;
+                try
+                {
+                    if (_form.InvokeRequired)
+                    {
+                        _form.BeginInvoke((MethodInvoker)delegate { ApplyPalette(next); });
+                        return;
+                    }
+                }
+                catch (ObjectDisposedException) { return; }
+                catch (InvalidOperationException) { return; }
+
+                RoundedUiPalette old = _appliedPalette;
                 ApplyColors(_form, old, next);
                 _appliedPalette = next;
                 RoundedControlStyler.RefreshRoundedGeometry(_form);
@@ -334,6 +417,7 @@ namespace ConverterUnified
                 _form.FormClosed -= OnFormClosed;
                 _form.Disposed -= OnFormDisposed;
                 Subscriptions.Remove(_form);
+                lock (SubscriptionLock) ActiveSubscriptions.Remove(this);
             }
         }
     }
@@ -1186,9 +1270,14 @@ namespace ConverterUnified
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            base.OnPaint(e);
-            if (!CornerRadiusTokens.Enabled) return;
+            if (!CornerRadiusTokens.Enabled)
+            {
+                base.OnPaint(e);
+                return;
+            }
 
+            // The base CheckBox painter draws its own glyph and caption. This control
+            // paints both itself, so calling base here would render every label twice.
             Graphics graphics = e.Graphics;
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
