@@ -1051,15 +1051,31 @@ class ConverterApp:
             self._rounded_button_images = []
 
     def _make_card(self, parent):
-        return self.tk.Frame(
-            parent,
-            bg=self.CARD,
-            highlightbackground=self.BORDER,
-            highlightthickness=1,
-            bd=0,
-            padx=16,
-            pady=12,
-        )
+        canvas_type = getattr(self.tk, "Canvas", None)
+        if canvas_type is None:
+            return self.tk.Frame(parent, bg=self.CARD, highlightbackground=self.BORDER,
+                                 highlightthickness=1, bd=0, padx=16, pady=12)
+        card = self.tk.Frame(parent, bg=self.CARD, bd=0, padx=16, pady=12)
+        canvas = canvas_type(card, bg=self.BG, highlightthickness=0, bd=0)
+        canvas.place(x=0, y=0, relwidth=1, relheight=1)
+        canvas.lower()
+
+        def redraw(event=None):
+            width, height = max(2, card.winfo_width()), max(2, card.winfo_height())
+            radius = min(14, width // 2, height // 2)
+            points = [
+                radius, 1, width - radius, 1, width - 2, radius,
+                width - 2, height - radius, width - radius, height - 2,
+                radius, height - 2, 1, height - radius, 1, radius,
+            ]
+            canvas.delete("card-outline")
+            canvas.create_polygon(
+                points, smooth=True, splinesteps=12, fill=self.CARD,
+                outline=self.BORDER, width=1, tags="card-outline")
+            canvas.lower()
+
+        card.bind("<Configure>", redraw, add="+")
+        return card
 
     def _build_layout(self):
         tk, ttk = self.tk, self.ttk
