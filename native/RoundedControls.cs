@@ -10,8 +10,13 @@ namespace ConverterUnified
     /// <summary>Windows corner hints and shared rounded-geometry helpers.</summary>
     internal static class RoundedControls
     {
+        /// <summary>Single corner radius shared by every rounded control (uniform UI style).</summary>
+        public const int Radius = 10;
+
         private static readonly ConditionalWeakTable<Form, object> WindowCornersApplied =
             new ConditionalWeakTable<Form, object>();
+        private static readonly ConditionalWeakTable<Control, RoundedPanel> InputShells =
+            new ConditionalWeakTable<Control, RoundedPanel>();
 
         [DllImport("dwmapi.dll", PreserveSig = true)]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute,
@@ -65,6 +70,50 @@ namespace ConverterUnified
             using (Pen pen = new Pen(color))
                 graphics.DrawPath(pen, path);
         }
+
+        /// <summary>
+        /// Wraps a bare input control in a rounded shell so every field, combo and spinner
+        /// shares the same corner radius. The native combo dropdown arrow is preserved:
+        /// the ComboBox itself keeps its stock rendering, only the square border is replaced.
+        /// </summary>
+        public static RoundedPanel WrapInput(Control control, Color surfaceColor, Color borderColor)
+        {
+            if (control == null || control.IsDisposed) return null;
+            RoundedPanel existing;
+            if (InputShells.TryGetValue(control, out existing))
+            {
+                if (existing != null && !existing.IsDisposed && existing.Contains(control)) return existing;
+            }
+            Control owner = control.Parent;
+            if (owner == null) return null;
+
+            int zIndex = owner.Controls.GetChildIndex(control);
+            Rectangle bounds = control.Bounds;
+            bounds.Height = Math.Max(24, bounds.Height);
+
+            RoundedPanel shell = new RoundedPanel();
+            shell.Bounds = bounds;
+            shell.Anchor = control.Anchor;
+            shell.Margin = control.Margin;
+            shell.Padding = new Padding(8, 2, 8, 2);
+            shell.BackColor = surfaceColor;
+            shell.BorderColor = borderColor;
+            shell.CornerRadius = Radius;
+            shell.BorderThickness = 1;
+
+            TextBox textBox = control as TextBox;
+            NumericUpDown numeric = control as NumericUpDown;
+            if (textBox != null) textBox.BorderStyle = BorderStyle.None;
+            if (numeric != null) numeric.BorderStyle = BorderStyle.None;
+            control.BackColor = surfaceColor;
+            control.Dock = DockStyle.Fill;
+            owner.Controls.Remove(control);
+            shell.Controls.Add(control);
+            owner.Controls.Add(shell);
+            owner.Controls.SetChildIndex(shell, Math.Min(zIndex, owner.Controls.Count - 1));
+            InputShells.AddOrUpdate(control, shell);
+            return shell;
+        }
     }
 
     internal sealed class RoundedButton : Button
@@ -98,10 +147,8 @@ namespace ConverterUnified
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle r = ClientRectangle;
-            r.Width = Math.Max(1, r.Width - 1);
-            r.Height = Math.Max(1, r.Height - 1);
-            int radius = Math.Min(10, Math.Min(r.Width, r.Height) / 2);
+            Rectangle r = new Rectangle(0, 0, Math.Max(1, Width - 1), Math.Max(1, Height - 1));
+            int radius = Math.Min(RoundedControls.Radius, Math.Min(r.Width, r.Height) / 2);
             Color fill = !Enabled ? SystemColors.Control : (_pressed
                 ? FlatAppearance.MouseDownBackColor : (_hovered ? FlatAppearance.MouseOverBackColor : BackColor));
             if (fill == Color.Empty || fill == Color.Transparent) fill = BackColor;
@@ -111,9 +158,15 @@ namespace ConverterUnified
                 g.FillPath(brush, path);
                 if (FlatAppearance.BorderSize > 0)
                 {
-                    Color border = FlatAppearance.BorderColor;
-                    if (border == Color.Empty) border = fill;
-                    using (Pen pen = new Pen(border, FlatAppearance.BorderSize)) g.DrawPath(pen, path);
+                    // Pen is centred on the path: inset it by half its width so the border
+                    // stays fully inside the control and corners do not look clipped.
+                    float penWidth = Math.Max(1f, FlatAppearance.BorderSize);
+                    Rectangle borderRect = new RectangleF(r.X + penWidth / 2f, r.Y + penWidth / 2f,
+                        r.Width - penWidth, r.Height - penWidth).ToRectangle();
+                    int borderRadius = Math.Max(1, radius - (int)Math.Round(penWidth / 2f));
+                    using (GraphicsPath borderPath = RoundedControls.CreateRoundedPath(borderRect, borderRadius))
+                    using (Pen pen = new Pen(FlatAppearance.BorderColor, penWidth))
+                        g.DrawPath(pen, borderPath);
                 }
             }
             Color textColor = Enabled ? ForeColor : SystemColors.GrayText;
@@ -172,8 +225,16 @@ namespace ConverterUnified
             if (valueWidth > 0)
             {
                 Rectangle valueRect = new Rectangle(r.X, r.Y, Math.Min(r.Width, valueWidth), r.Height);
-                using (GraphicsPath valuePath = RoundedControls.CreateRoundedPath(valueRect, radius))
-                using (SolidBrush brush = new SolidBrush(FillColor)) e.Graphics.FillPath(brush, valuePath);
+                // Clip the fill to the track: a flat right edge while filling keeps the
+                // rounded look of the bar and avoids stray corner artefacts mid-track.
+                Region previous = e.Graphics.Clip;
+                using (GraphicsPath trackPath = RoundedControls.CreateRoundedPath(r, radius))
+                {
+                    e.Graphics.SetClip(trackPath);
+                    using (GraphicsPath valuePath = RoundedControls.CreateRoundedPath(valueRect, radius))
+                    using (SolidBrush brush = new SolidBrush(FillColor)) e.Graphics.FillPath(brush, valuePath);
+                }
+                e.Graphics.SetClip(previous);
             }
         }
     }
@@ -186,7 +247,7 @@ namespace ConverterUnified
 
         public RoundedPanel()
         {
-            CornerRadius = 10;
+            CornerRadius = RoundedControls.Radius;
             BorderThickness = 1;
             BorderColor = Color.FromArgb(226, 226, 231);
             DoubleBuffered = true;
@@ -227,7 +288,7 @@ namespace ConverterUnified
 
         public RoundedGroupBox()
         {
-            CornerRadius = 10;
+            CornerRadius = RoundedControls.Radius;
             BorderColor = Color.FromArgb(226, 226, 231);
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
