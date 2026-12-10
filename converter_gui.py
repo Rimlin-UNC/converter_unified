@@ -937,6 +937,7 @@ class ConverterApp:
         style.configure("TButton", font=(self.font_family, 9), padding=(11, 6),
                         background=self.CARD, foreground=self.TEXT, bordercolor=self.BORDER,
                         relief="flat", focusthickness=2, focuscolor=self.ACCENT)
+        self._install_rounded_button_elements(style)
         style.map("TButton", background=[("disabled", self.CARD_ALT),
                                           ("pressed", self.ACCENT_TINT),
                                           ("active", self.ACCENT_TINT)],
@@ -980,16 +981,109 @@ class ConverterApp:
                         bordercolor="#e8e8ed", lightcolor=self.ACCENT,
                         darkcolor=self.ACCENT)
 
-    def _make_card(self, parent):
-        return self.tk.Frame(
-            parent,
-            bg=self.CARD,
-            highlightbackground=self.BORDER,
-            highlightthickness=1,
-            bd=0,
-            padx=16,
-            pady=12,
-        )
+    def _install_rounded_button_elements(self, style):
+        """Use stretchable nine-slice button artwork so controls stay softly rounded."""
+        try:
+            from PIL import Image, ImageDraw, ImageTk
+
+            self._rounded_button_images = []
+
+            def make_image(fill, outline):
+                image = Image.new("RGBA", (36, 36), (0, 0, 0, 0))
+                draw = ImageDraw.Draw(image)
+                draw.rounded_rectangle((1, 1, 34, 34), radius=9,
+                                       fill=fill, outline=outline, width=1)
+                photo = ImageTk.PhotoImage(image, master=self.root)
+                self._rounded_button_images.append(photo)
+                return photo
+
+            normal = make_image(self.CARD, self.BORDER)
+            hover = make_image(self.ACCENT_TINT, self.BORDER)
+            pressed = make_image(self.ACCENT_TINT, self.ACCENT)
+            style.element_create(
+                "Rounded.Button.border", "image", normal,
+                ("pressed", pressed), ("active", hover), border=10, sticky="nsew")
+            style.layout("TButton", [("Rounded.Button.border", {
+                "sticky": "nsew", "children": [("Button.padding", {
+                    "sticky": "nsew", "children": [("Button.label", {"sticky": "nsew"})]
+                })]
+            })])
+
+            primary = make_image(self.ACCENT, self.ACCENT)
+            primary_hover = make_image(self.ACCENT_HOVER, self.ACCENT_HOVER)
+            style.element_create(
+                "Rounded.Primary.border", "image", primary,
+                ("pressed", primary_hover), ("active", primary_hover),
+                ("disabled", normal), border=10, sticky="nsew")
+            style.layout("Primary.TButton", [("Rounded.Primary.border", {
+                "sticky": "nsew", "children": [("Button.padding", {
+                    "sticky": "nsew", "children": [("Button.label", {"sticky": "nsew"})]
+                })]
+            })])
+
+            field = make_image(self.CARD_ALT, self.BORDER)
+            style.element_create("Rounded.Field.border", "image", field,
+                                 border=10, sticky="nsew")
+
+            def replace_element(layout, candidates):
+                result = []
+                for name, options in layout:
+                    renamed = "Rounded.Field.border" if name in candidates else name
+                    updated = dict(options)
+                    if "children" in updated:
+                        updated["children"] = replace_element(updated["children"], candidates)
+                    result.append((renamed, updated))
+                return result
+
+            for style_name, candidates in (
+                ("TEntry", {"Entry.field"}),
+                ("TCombobox", {"Combobox.field"}),
+                ("TSpinbox", {"Spinbox.field"}),
+                ("Files.Treeview", {"Treeview.field"}),
+            ):
+                try:
+                    layout = style.layout(style_name)
+                    style.layout(style_name, replace_element(layout, candidates))
+                except Exception:
+                    pass
+        except Exception:
+            # A platform theme that cannot host custom elements retains the standard ttk fallback.
+            self._rounded_button_images = []
+
+    def _make_card(self, parent, padx=16, pady=12):
+        canvas_type = getattr(self.tk, "Canvas", None)
+        if canvas_type is None:
+            return self.tk.Frame(parent, bg=self.CARD, highlightbackground=self.BORDER,
+                                 highlightthickness=1, bd=0, padx=padx, pady=pady)
+        card = self.tk.Frame(parent, bg=self.CARD, bd=0, padx=padx, pady=pady)
+        try:
+            canvas = canvas_type(card, bg=self.BG, highlightthickness=0, bd=0)
+            canvas.place(x=0, y=0, relwidth=1, relheight=1)
+            canvas.lower()
+
+            def redraw(event=None):
+                width, height = max(2, card.winfo_width()), max(2, card.winfo_height())
+                radius = min(14, width // 2, height // 2)
+                points = [
+                    radius, 1, width - radius, 1, width - 2, radius,
+                    width - 2, height - radius, width - radius, height - 2,
+                    radius, height - 2, 1, height - radius, 1, radius,
+                ]
+                canvas.delete("card-outline")
+                canvas.create_polygon(
+                    points, smooth=True, splinesteps=12, fill=self.CARD,
+                    outline=self.BORDER, width=1, tags="card-outline")
+                canvas.lower()
+
+            card.bind("<Configure>", redraw, add="+")
+            return card
+        except Exception:
+            try:
+                card.destroy()
+            except Exception:
+                pass
+            return self.tk.Frame(parent, bg=self.CARD, highlightbackground=self.BORDER,
+                                 highlightthickness=1, bd=0, padx=padx, pady=pady)
 
     def _build_layout(self):
         tk, ttk = self.tk, self.ttk
@@ -1568,14 +1662,19 @@ class ConverterApp:
         win = tk.Toplevel(self.root)
         win.title("О программе — Converter Unified")
         win.configure(bg=self.BG)
-        win.geometry("620x560")
-        win.resizable(False, False)
+        win.geometry("640x600")
+        win.minsize(520, 460)
+        win.resizable(True, True)
         win.transient(self.root)
         win.grab_set()
 
-        body = tk.Frame(win, bg=self.CARD, padx=24, pady=18,
-                        highlightthickness=1, highlightbackground=self.BORDER)
+        body = self._make_card(win, padx=24, pady=18)
         body.pack(fill="both", expand=True, padx=16, pady=16)
+        body.bind("<Configure>", lambda event: [
+            child.configure(wraplength=max(260, event.width - 56))
+            for child in body.winfo_children()
+            if isinstance(child, tk.Label) and child.cget("wraplength")
+        ], add="+")
 
         self._about_logo_photo = self._load_logo_photo(max_w=150, max_h=112)
         if self._about_logo_photo is not None:

@@ -24,12 +24,12 @@ _SEG_B = bytes((
 ))
 _SEG_C = bytes((0xC3, 0xF8, 0xE6, 0x03))
 _REF_HI = bytes((
-    0x69, 0x3F, 0xC5, 0x2C, 0x24, 0xB4, 0xF4, 0xA7,
-    0x76, 0xFB, 0x27, 0x4B, 0xD1, 0x42, 0x77, 0xDE,
+    0x1B, 0x6B, 0x49, 0xC1, 0x22, 0xD4, 0x44, 0x07,
+    0x59, 0x53, 0x20, 0x2F, 0x82, 0x2D, 0x56, 0xF9,
 ))
 _REF_LO = bytes((
-    0x26, 0x65, 0x2F, 0x24, 0xA5, 0xC5, 0x24, 0x2F,
-    0xEA, 0xB0, 0x0E, 0xEA, 0x12, 0xE9, 0x6C, 0xEF,
+    0x8E, 0x57, 0xE2, 0x64, 0x8E, 0xC4, 0xF4, 0xBD,
+    0x39, 0xB4, 0x42, 0x5A, 0x89, 0x96, 0x0F, 0x49,
 ))
 
 SCAN_PRESETS = {
@@ -123,7 +123,12 @@ def ensure_verified() -> bool:
             site = _unmask(_SEG_B, b"u1", k_a, k_b, salt).decode("utf-8")
             year = _unmask(_SEG_C, b"y2", k_a, k_b, salt).decode("utf-8")
             expected = _unmask(_REF_HI + _REF_LO, b"d3", k_a, k_b, salt)
-            canonical = f"{owner}|{site}|{year}|{APP_TITLE}".encode("utf-8")
+            logo_path = find_brand_logo_path()
+            if logo_path is None:
+                _STATE["valid"] = False
+                return False
+            logo_digest = hashlib.sha256(logo_path.read_bytes()).hexdigest()
+            canonical = f"{owner}|{site}|{year}|{APP_TITLE}|{logo_digest}".encode("utf-8")
             actual = hashlib.sha256(canonical).digest()
             if not hmac.compare_digest(actual, expected):
                 _STATE["valid"] = False

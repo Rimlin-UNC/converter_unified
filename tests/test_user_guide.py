@@ -1,7 +1,6 @@
 """Contracts for the bundled, versioned in-app user guide."""
 
 import json
-import re
 import struct
 import unittest
 from pathlib import Path
@@ -16,7 +15,8 @@ class UserGuideTests(unittest.TestCase):
     def test_guide_version_and_about_copy_limits(self):
         guide = load_guide_data()
         self.assertEqual(guide["app_version"], cu.VERSION)
-        self.assertTrue(re.fullmatch(r"\d+\.\d+", guide["guide_version"]))
+        self.assertEqual(guide["guide_version"], guide["app_version"])
+        self.assertEqual(guide["guide_version"], cu.VERSION)
         self.assertLessEqual(len(guide["release_notes"]), 360)
         self.assertLessEqual(len(guide["next_steps"]), 220)
         self.assertNotIn("\n", guide["release_notes"])
@@ -34,6 +34,11 @@ class UserGuideTests(unittest.TestCase):
         )
         self.assertIn("filevers=(%d, %d, %d, 0)" % (major, minor, patch), spec)
         self.assertEqual(guide["app_version"], cu.VERSION)
+
+    def test_native_guide_illustration_includes_update_action(self):
+        source = (ROOT / "scripts" / "make_guide_screenshots.py").read_text(encoding="utf-8")
+        self.assertIn('button(d, (458, 37, 584, 72), "Обновиться", small=True)', source)
+        self.assertIn("Обновление программы", json.dumps(load_guide_data()["variants"]["native"], ensure_ascii=False))
 
     def test_each_gui_has_a_compact_annotated_lossless_image(self):
         guide = load_guide_data()

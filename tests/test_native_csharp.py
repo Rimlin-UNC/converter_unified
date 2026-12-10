@@ -104,6 +104,30 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
             self.assertIn(f'"{name}"', ps1_text, f"{name} missing in native/build-native.ps1")
             self.assertIn(f'Include="{name}"', csproj_text, f"{name} missing in native/ConverterUnified.csproj")
 
+    def test_rounded_controls_and_about_dialog_layout(self):
+        main = (NATIVE_DIR / "MainForm.cs").read_text(encoding="utf-8")
+        rounded = (NATIVE_DIR / "RoundedControls.cs").read_text(encoding="utf-8")
+        self.assertIn("new RoundedButton()", main)
+        self.assertIn("new RoundedProgressBar()", main)
+        self.assertIn("new RoundedPanel()", main)
+        self.assertIn("new RoundedGroupBox()", main)
+        self.assertIn("dlg.MinimumSize", main)
+        self.assertIn("body.AutoScroll = true", main)
+        self.assertIn("TableLayoutPanel", main)
+        self.assertIn("GraphicsPath", rounded)
+        self.assertNotIn("Apply(form", rounded, "Do not clip native title bars using client-area coordinates")
+
+    def test_rounded_inputs_keep_native_dropdown_arrows_and_no_region_clipping(self):
+        main = (NATIVE_DIR / "MainForm.cs").read_text(encoding="utf-8")
+        rounded = (NATIVE_DIR / "RoundedControls.cs").read_text(encoding="utf-8")
+        self.assertNotIn(".Region =", main + rounded)
+        self.assertNotIn("DrawMode = DrawMode.OwnerDraw", main)
+        self.assertIn("combo.FlatStyle = FlatStyle.Flat;", main)
+        self.assertIn("shell.CornerRadius = 10;", main)
+        self.assertIn("modeStrip.CornerRadius = 10;", main)
+        self.assertIn("actionRow).CornerRadius = 10;", main)
+        self.assertNotIn("RoundedControls.Apply(_listView", main)
+
     def test_strict_csharp5_syntax_and_balanced_delimiters(self):
         # Конструкции C# 6+, которые НЕ компилируются встроенным Windows csc.exe (.NET 4.8)
         forbidden_patterns = [
@@ -178,6 +202,20 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         ):
             self.assertIn(token, word_cs, f"Missing Word COM safeguard: {token}")
 
+        guide_cs = (NATIVE_DIR / "UserGuide.cs").read_text(encoding="utf-8")
+        self.assertIn("Panel content = new Panel();", guide_cs)
+        self.assertIn("content.Controls.Add(card);", guide_cs)
+        self.assertIn("scrollHost.AutoScrollMinSize = new Size(content.Width, content.Bottom + 24);", guide_cs)
+        self.assertIn("dlg.Shown += delegate", guide_cs)
+        self.assertIn("label.GetPreferredSize", guide_cs)
+        self.assertIn("label.MaximumSize = new Size", guide_cs)
+
+        updater_cs = (NATIVE_DIR / "Updater.cs").read_text(encoding="utf-8")
+        self.assertIn("releases/latest/download/update.json", updater_cs)
+        self.assertNotIn("api.github.com", updater_cs)
+        self.assertIn("SHA256", updater_cs)
+        self.assertIn("[IO.File]::Replace($staged,$target,$backup,$true)", updater_cs)
+
         models_cs = (NATIVE_DIR / "Models.cs").read_text(encoding="utf-8")
         self.assertIn('DefaultMode = "word"', models_cs)
         self.assertIn('DefaultWordMode = "scan"', models_cs)
@@ -190,8 +228,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("Из кэша:", batch_cs)
         self.assertIn("RuntimeProfile.RequireValid()", batch_cs)
 
-        # Версия 4.5.0 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
-        self.assertIn('Version = "4.5.0"', models_cs)
+        # Версия 4.8.8 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
+        self.assertIn('Version = "4.8.8"', models_cs)
         self.assertIn("WordComSession", word_cs)
         self.assertIn("PdfiumLock", pdf_cs)
         self.assertIn("SplitPdfLossless", pdf_cs)
@@ -278,7 +316,9 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertEqual(url, "https://ymaster.ru/")
         self.assertEqual(year, "2026")
         self.assertEqual(
-            hashlib.sha256(f"{owner}|{url}|{year}|Converter Unified".encode("utf-8")).digest(),
+            hashlib.sha256(
+                f"{owner}|{url}|{year}|Converter Unified|{hashlib.sha256((ROOT / 'assets' / 'brand_logo.png').read_bytes()).hexdigest()}".encode("utf-8")
+            ).digest(),
             expected_hash,
         )
 

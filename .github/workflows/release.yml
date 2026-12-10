@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Тег релиза (например v4.5.0)'
+        description: 'Тег релиза (например v4.8.8)'
         required: true
-        default: 'v4.5.0'
+        default: 'v4.8.8'
       prerelease:
         description: 'Отметить как pre-release'
         type: boolean
@@ -112,6 +112,8 @@ jobs:
 
       - name: Package release assets and checksums
         shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           $ErrorActionPreference = 'Stop'
           $portableDir = 'dist_onedir\ConverterUnified'
@@ -130,6 +132,18 @@ jobs:
             $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLower()
             "$h  $($_.Name)"
           } | Set-Content -LiteralPath "$out\SHA256SUMS.txt" -Encoding ascii
+
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { $env:INPUT_TAG }
+          if (-not $tag) { throw 'Release tag is empty; cannot create update manifest.' }
+          $nativeExe = Join-Path $out 'ConverterUnified-native.exe'
+          $manifest = @{
+            schema = 1
+            version = ($tag -replace '^v', '')
+            file = 'ConverterUnified-native.exe'
+            url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/ConverterUnified-native.exe"
+            sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $nativeExe).Hash.ToLowerInvariant()
+          }
+          $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'update.json') -Encoding utf8
           Get-ChildItem -LiteralPath $out -File | Format-Table Name, Length -AutoSize
 
       - name: Publish GitHub Release
@@ -174,12 +188,13 @@ jobs:
           - **`setup-ocr.ps1`** — опциональная установка Tesseract OCR и языковых моделей `rus` + `eng` в `%LOCALAPPDATA%\ConverterUnified\tessdata`.
           - **`ocr-benchmark-windows.json`** — полный машиночитаемый отчёт замера OCR (CER/WER/время) на Windows CI.
           - **`SHA256SUMS.txt`** — контрольные суммы SHA-256.
+          - **`update.json`** — публичный манифест для кнопки автообновления: версия, ссылка на native EXE и SHA-256.
 
-          ### Что нового в v4.5.0
-          - Обновлён интерфейс Python и Native: спокойные светлые поверхности, чёткая иерархия, больше воздуха и оранжевый акцент только на важных действиях.
-          - Увеличены зоны нажатия и строки списка, адаптированы размер окна и колонки; журнал и прогноз оформления стали спокойнее и легче читаются.
-          - В Python GUI добавлены быстрые клавиши Ctrl+O, Ctrl+Shift+O, F5 и Esc. Иллюстрации инструкции обновлены; версия руководства — 1.1.
-          - Версия приложения изменена с `4.4.0` на `4.5.0` в соответствии со схемой проекта.
+          ### Что нового в v4.8.8
+          - Скругления панелей, кнопок, полей ввода и контейнеров приведены к единому радиусу; удалён небезопасный геометрический клиппинг, вызывавший срезанные углы и выступы.
+          - Фоны и рамки перерисовываются без выхода за границы; штатные стрелки выпадающих списков сохранены.
+          - Компоновка, размеры и поведение приложения не менялись.
+          - **Рекомендуемая лёгкая сборка — `ConverterUnified-native.exe`** (~__NAT_MB__ МБ). Onefile и portable ZIP тоже включены.
 
           ### Метрики OCR на этом релизе (`windows-latest`, Tesseract `rus+eng`, 300 DPI)
           __BENCH_TABLE__
@@ -196,6 +211,7 @@ jobs:
             'release_assets\ConverterUnified.exe',
             'release_assets\ConverterUnified-portable-windows-x64.zip',
             'release_assets\setup-ocr.ps1',
+            'release_assets\update.json',
             'release_assets\ocr-benchmark-windows.json',
             'release_assets\SHA256SUMS.txt'
           )
