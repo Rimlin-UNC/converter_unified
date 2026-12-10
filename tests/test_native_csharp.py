@@ -117,6 +117,17 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("GraphicsPath", rounded)
         self.assertNotIn("Apply(form", rounded, "Do not clip native title bars using client-area coordinates")
 
+    def test_rounded_inputs_keep_native_dropdown_arrows_and_no_region_clipping(self):
+        main = (NATIVE_DIR / "MainForm.cs").read_text(encoding="utf-8")
+        rounded = (NATIVE_DIR / "RoundedControls.cs").read_text(encoding="utf-8")
+        self.assertNotIn(".Region =", main + rounded)
+        self.assertNotIn("DrawMode = DrawMode.OwnerDraw", main)
+        self.assertIn("combo.FlatStyle = FlatStyle.Flat;", main)
+        self.assertIn("shell.CornerRadius = 10;", main)
+        self.assertIn("modeStrip.CornerRadius = 10;", main)
+        self.assertIn("actionRow).CornerRadius = 10;", main)
+        self.assertNotIn("RoundedControls.Apply(_listView", main)
+
     def test_strict_csharp5_syntax_and_balanced_delimiters(self):
         # Конструкции C# 6+, которые НЕ компилируются встроенным Windows csc.exe (.NET 4.8)
         forbidden_patterns = [
@@ -217,8 +228,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("Из кэша:", batch_cs)
         self.assertIn("RuntimeProfile.RequireValid()", batch_cs)
 
-        # Версия 4.7.7 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
-        self.assertIn('Version = "4.7.7"', models_cs)
+        # Версия 4.8.8 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
+        self.assertIn('Version = "4.8.8"', models_cs)
         self.assertIn("WordComSession", word_cs)
         self.assertIn("PdfiumLock", pdf_cs)
         self.assertIn("SplitPdfLossless", pdf_cs)

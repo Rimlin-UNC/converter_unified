@@ -407,7 +407,7 @@ namespace ConverterUnified
                 _logoWrap.Paint += delegate(object s, PaintEventArgs e)
                 {
                     Color bc = _logoHovered ? _accent : _border;
-                    RoundedControls.DrawBorder(e.Graphics, _logoWrap.ClientRectangle, bc, 9);
+                    RoundedControls.DrawBorder(e.Graphics, _logoWrap.ClientRectangle, bc, 10);
                 };
 
                 _picLogo = new PictureBox();
@@ -507,7 +507,7 @@ namespace ConverterUnified
             modeStrip.Size = new Size(760, 44);
             modeStrip.BackColor = _surface;
             modeStrip.BorderColor = _border;
-            modeStrip.CornerRadius = 12;
+            modeStrip.CornerRadius = 10;
             modeStrip.Padding = new Padding(8, 3, 8, 3);
 
             FlowLayoutPanel modeFlow = new FlowLayoutPanel();
@@ -583,7 +583,7 @@ namespace ConverterUnified
             actionRow.Width = 1058;
             actionRow.BackColor = _surface;
             ((RoundedPanel)actionRow).BorderColor = _border;
-            ((RoundedPanel)actionRow).CornerRadius = 12;
+            ((RoundedPanel)actionRow).CornerRadius = 10;
 
             _btnRun = new RoundedButton();
             _btnRun.Text = "▶  Запустить";
@@ -671,7 +671,7 @@ namespace ConverterUnified
             logWrap.Padding = new Padding(1, 5, 1, 1);
             logWrap.BackColor = _surface;
             ((RoundedPanel)logWrap).BorderColor = _border;
-            ((RoundedPanel)logWrap).CornerRadius = 11;
+            ((RoundedPanel)logWrap).CornerRadius = 10;
             logWrap.Controls.Add(_logBox);
 
             bottomPanel.Controls.Add(logWrap);
@@ -707,7 +707,7 @@ namespace ConverterUnified
             filesCard.BackColor = _surface;
             filesCard.Padding = new Padding(14);
             ((RoundedPanel)filesCard).BorderColor = _border;
-            ((RoundedPanel)filesCard).CornerRadius = 14;
+            ((RoundedPanel)filesCard).CornerRadius = 10;
 
             Panel toolbar = new Panel();
             toolbar.Dock = DockStyle.Top;
@@ -824,7 +824,6 @@ namespace ConverterUnified
             _listView.CheckBoxes = true;
             _listView.HideSelection = false;
             _listView.BorderStyle = BorderStyle.None;
-            RoundedControls.Apply(_listView, 8);
             _listView.HeaderStyle = ColumnHeaderStyle.Nonclickable;
             _listView.BackColor = _surface;
             _listView.ForeColor = _textPrimary;
@@ -934,7 +933,7 @@ namespace ConverterUnified
                 shell.Padding = new Padding(2, 1, 2, 1);
                 shell.BackColor = _surfaceAlt;
                 shell.BorderColor = _border;
-                shell.CornerRadius = 7;
+                shell.CornerRadius = 10;
                 shell.BorderThickness = 1;
 
                 if (textBox != null) textBox.BorderStyle = BorderStyle.None;
@@ -1269,7 +1268,6 @@ namespace ConverterUnified
             g.Font = new Font("Segoe UI Semibold", 9.0f, FontStyle.Bold);
             g.Padding = new Padding(12, 7, 12, 8);
             g.Margin = new Padding(0, 0, 0, 10);
-            RoundedControls.Apply(g, 10);
             return g;
         }
 
@@ -2328,7 +2326,7 @@ namespace ConverterUnified
                 body.BackColor = _surface;
                 body.Padding = new Padding(16, 12, 16, 12);
                 ((RoundedPanel)body).BorderColor = _border;
-                ((RoundedPanel)body).CornerRadius = 14;
+                ((RoundedPanel)body).CornerRadius = 10;
                 layout.Controls.Add(body, 0, 0);
 
                 int topY = 12;

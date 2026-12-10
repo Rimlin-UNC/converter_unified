@@ -7,11 +7,9 @@ using System.Windows.Forms;
 
 namespace ConverterUnified
 {
-    /// <summary>Applies consistent, DPI-aware rounded clipping to WinForms controls.</summary>
+    /// <summary>Windows corner hints and shared rounded-geometry helpers.</summary>
     internal static class RoundedControls
     {
-        private static readonly ConditionalWeakTable<Control, object> Applied =
-            new ConditionalWeakTable<Control, object>();
         private static readonly ConditionalWeakTable<Form, object> WindowCornersApplied =
             new ConditionalWeakTable<Form, object>();
 
@@ -22,11 +20,7 @@ namespace ConverterUnified
         public static void ApplyOpenForms()
         {
             for (int i = 0; i < Application.OpenForms.Count; i++)
-            {
-                Form form = Application.OpenForms[i];
-                ApplyNativeWindowCorners(form);
-                ApplyTree(form);
-            }
+                ApplyNativeWindowCorners(Application.OpenForms[i]);
         }
 
         private static void ApplyNativeWindowCorners(Form form)
@@ -45,71 +39,31 @@ namespace ConverterUnified
             WindowCornersApplied.Add(form, new object());
         }
 
-        public static void ApplyTree(Control root)
+        public static GraphicsPath CreateRoundedPath(Rectangle rect, int radius)
         {
-            if (root == null) return;
-            foreach (Control child in root.Controls)
-            {
-                if (child is RoundedButton) { }
-                else if (child is RoundedPanel) Apply(child, ((RoundedPanel)child).CornerRadius);
-                else if (child is RoundedGroupBox) Apply(child, ((RoundedGroupBox)child).CornerRadius);
-                else if (child is Button) Apply(child, 8);
-                else if (child is ListView || child is DataGridView || child is TreeView) Apply(child, 9);
-                else if (child is TabControl || child is GroupBox) Apply(child, 10);
-                ApplyTree(child);
-            }
-        }
-
-        public static void Apply(Control control, int radius)
-        {
-            if (control == null) return;
-            object marker;
-            if (Applied.TryGetValue(control, out marker)) return;
-            Applied.Add(control, new object());
-            EventHandler resize = null;
-            resize = delegate
-            {
-                if (control.IsDisposed) return;
-                Region old = control.Region;
-                control.Region = CreateRegion(control.ClientSize, radius);
-                if (old != null) old.Dispose();
-            };
-            control.SizeChanged += resize;
-            resize(control, EventArgs.Empty);
-        }
-
-        public static void DrawBorder(Graphics graphics, Rectangle bounds, Color color, int radius)
-        {
-            if (graphics == null || bounds.Width < 2 || bounds.Height < 2) return;
-            int r = Math.Max(2, Math.Min(radius, Math.Min(bounds.Width, bounds.Height) / 2));
-            int d = r * 2;
-            Rectangle b = new Rectangle(bounds.X, bounds.Y, bounds.Width - 1, bounds.Height - 1);
-            using (GraphicsPath path = new GraphicsPath())
-            using (Pen pen = new Pen(color))
-            {
-                path.AddArc(b.Left, b.Top, d, d, 180, 90);
-                path.AddArc(b.Right - d, b.Top, d, d, 270, 90);
-                path.AddArc(b.Right - d, b.Bottom - d, d, d, 0, 90);
-                path.AddArc(b.Left, b.Bottom - d, d, d, 90, 90);
-                path.CloseFigure();
-                graphics.DrawPath(pen, path);
-            }
-        }
-
-        private static Region CreateRegion(Size size, int radius)
-        {
-            int r = Math.Max(2, Math.Min(radius, Math.Min(size.Width, size.Height) / 2));
-            Rectangle rect = new Rectangle(0, 0, Math.Max(1, size.Width), Math.Max(1, size.Height));
-            int d = r * 2;
             GraphicsPath path = new GraphicsPath();
+            if (rect.Width <= 1 || rect.Height <= 1)
+            {
+                path.AddRectangle(rect);
+                return path;
+            }
+            int d = Math.Min(Math.Min(rect.Width, rect.Height), Math.Max(2, radius * 2));
             path.AddArc(rect.Left, rect.Top, d, d, 180, 90);
             path.AddArc(rect.Right - d, rect.Top, d, d, 270, 90);
             path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
             path.AddArc(rect.Left, rect.Bottom - d, d, d, 90, 90);
             path.CloseFigure();
-            Region region = new Region(path);
-            path.Dispose();
-            return region;
+            return path;
+        }
+
+        public static void DrawBorder(Graphics graphics, Rectangle bounds, Color color, int radius)
+        {
+            if (graphics == null || bounds.Width < 2 || bounds.Height < 2) return;
+            Rectangle b = new Rectangle(bounds.X + 1, bounds.Y + 1,
+                Math.Max(1, bounds.Width - 3), Math.Max(1, bounds.Height - 3));
+            using (GraphicsPath path = CreateRoundedPath(b, radius))
+            using (Pen pen = new Pen(color))
+                graphics.DrawPath(pen, path);
         }
     }
 
@@ -131,6 +85,15 @@ namespace ConverterUnified
             MouseUp += delegate { _pressed = false; Invalidate(); };
         }
 
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            Color parentColor = Parent != null ? Parent.BackColor : SystemColors.Control;
+            if (parentColor.A < 255 && Parent != null && Parent.Parent != null)
+                parentColor = Parent.Parent.BackColor;
+            using (SolidBrush brush = new SolidBrush(parentColor))
+                e.Graphics.FillRectangle(brush, ClientRectangle);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
@@ -142,7 +105,7 @@ namespace ConverterUnified
             Color fill = !Enabled ? SystemColors.Control : (_pressed
                 ? FlatAppearance.MouseDownBackColor : (_hovered ? FlatAppearance.MouseOverBackColor : BackColor));
             if (fill == Color.Empty || fill == Color.Transparent) fill = BackColor;
-            using (GraphicsPath path = RoundedPath(r, radius))
+            using (GraphicsPath path = RoundedControls.CreateRoundedPath(r, radius))
             using (SolidBrush brush = new SolidBrush(fill))
             {
                 g.FillPath(brush, path);
@@ -159,23 +122,20 @@ namespace ConverterUnified
                 TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             if (Focused && ShowFocusCues)
             {
-                Rectangle focus = Rectangle.Inflate(ClientRectangle, -7, -6);
-                if (focus.Width > 0 && focus.Height > 0)
-                    ControlPaint.DrawFocusRectangle(g, focus, textColor, fill);
+                Rectangle focus = Rectangle.Inflate(ClientRectangle, -6, -5);
+                if (focus.Width > 2 && focus.Height > 2)
+                {
+                    using (GraphicsPath focusPath = RoundedControls.CreateRoundedPath(focus, Math.Max(3, radius - 3)))
+                    using (Pen focusPen = new Pen(FlatAppearance.BorderColor == Color.Empty ? ForeColor : FlatAppearance.BorderColor))
+                    {
+                        focusPen.DashStyle = DashStyle.Dot;
+                        g.DrawPath(focusPen, focusPath);
+                    }
+                }
             }
         }
 
-        internal static GraphicsPath RoundedPath(Rectangle rect, int radius)
-        {
-            int d = Math.Max(2, Math.Min(radius * 2, Math.Min(rect.Width, rect.Height)));
-            GraphicsPath path = new GraphicsPath();
-            path.AddArc(rect.Left, rect.Top, d, d, 180, 90);
-            path.AddArc(rect.Right - d, rect.Top, d, d, 270, 90);
-            path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
-            path.AddArc(rect.Left, rect.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
+
     }
 
     internal sealed class RoundedProgressBar : ProgressBar
@@ -191,6 +151,13 @@ namespace ConverterUnified
                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         }
 
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            Color parentColor = Parent != null ? Parent.BackColor : SystemColors.Control;
+            using (SolidBrush brush = new SolidBrush(parentColor))
+                e.Graphics.FillRectangle(brush, ClientRectangle);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Rectangle r = ClientRectangle;
@@ -198,14 +165,14 @@ namespace ConverterUnified
             if (r.Width < 2 || r.Height < 2) return;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             int radius = Math.Max(2, r.Height / 2);
-            using (GraphicsPath track = RoundedButton.RoundedPath(r, radius))
+            using (GraphicsPath track = RoundedControls.CreateRoundedPath(r, radius))
             using (SolidBrush brush = new SolidBrush(TrackColor)) e.Graphics.FillPath(brush, track);
             int range = Math.Max(1, Maximum - Minimum);
             int valueWidth = (int)Math.Round((double)(Value - Minimum) / range * r.Width);
             if (valueWidth > 0)
             {
                 Rectangle valueRect = new Rectangle(r.X, r.Y, Math.Min(r.Width, valueWidth), r.Height);
-                using (GraphicsPath valuePath = RoundedButton.RoundedPath(valueRect, radius))
+                using (GraphicsPath valuePath = RoundedControls.CreateRoundedPath(valueRect, radius))
                 using (SolidBrush brush = new SolidBrush(FillColor)) e.Graphics.FillPath(brush, valuePath);
             }
         }
@@ -219,12 +186,26 @@ namespace ConverterUnified
 
         public RoundedPanel()
         {
-            CornerRadius = 12;
+            CornerRadius = 10;
             BorderThickness = 1;
             BorderColor = Color.FromArgb(226, 226, 231);
             DoubleBuffered = true;
             SetStyle(ControlStyles.ResizeRedraw | ControlStyles.AllPaintingInWmPaint, true);
-            RoundedControls.Apply(this, CornerRadius);
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            Color parentColor = Parent != null ? Parent.BackColor : SystemColors.Control;
+            if (parentColor.A < 255 && Parent != null && Parent.Parent != null)
+                parentColor = Parent.Parent.BackColor;
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush parentBrush = new SolidBrush(parentColor))
+                e.Graphics.FillRectangle(parentBrush, ClientRectangle);
+            Rectangle surface = ClientRectangle;
+            surface.Inflate(-1, -1);
+            using (GraphicsPath path = RoundedControls.CreateRoundedPath(surface, CornerRadius))
+            using (SolidBrush surfaceBrush = new SolidBrush(BackColor))
+                e.Graphics.FillPath(surfaceBrush, path);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -233,7 +214,7 @@ namespace ConverterUnified
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle r = ClientRectangle;
             r.Inflate(-1, -1);
-            using (GraphicsPath path = RoundedButton.RoundedPath(r, CornerRadius))
+            using (GraphicsPath path = RoundedControls.CreateRoundedPath(r, CornerRadius))
             using (Pen pen = new Pen(BorderColor, Math.Max(1, BorderThickness)))
                 e.Graphics.DrawPath(pen, path);
         }
@@ -250,7 +231,6 @@ namespace ConverterUnified
             BorderColor = Color.FromArgb(226, 226, 231);
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            RoundedControls.Apply(this, CornerRadius);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -262,7 +242,7 @@ namespace ConverterUnified
             r.Inflate(-1, -1);
             r.Y += titleSize.Height / 2;
             r.Height -= titleSize.Height / 2 + 1;
-            using (GraphicsPath path = RoundedButton.RoundedPath(r, CornerRadius))
+            using (GraphicsPath path = RoundedControls.CreateRoundedPath(r, CornerRadius))
             using (Pen pen = new Pen(BorderColor, 1f))
                 g.DrawPath(pen, path);
             if (!string.IsNullOrEmpty(Text))
