@@ -148,6 +148,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("ContainerDip = 6", rounded)
         self.assertIn("ControlDip = 4", rounded)
         self.assertIn("EnabledAtStartup = ReadEnabled()", rounded)
+        self.assertIn("internal static TextFormatFlags AlignmentFlags", rounded)
+        self.assertIn("RoundedButton.AlignmentFlags(TextAlign)", rounded)
         self.assertIn("DeviceDpi", rounded)
         self.assertIn("DwmwaWindowCornerPreference = 33", rounded)
         self.assertIn("!enabled || square", rounded)

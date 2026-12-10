@@ -960,7 +960,7 @@ namespace ConverterUnified
             return new Rectangle(x, y, size.Width, size.Height);
         }
 
-        private static TextFormatFlags AlignmentFlags(ContentAlignment alignment)
+        internal static TextFormatFlags AlignmentFlags(ContentAlignment alignment)
         {
             TextFormatFlags flags = TextFormatFlags.Default;
             if (alignment == ContentAlignment.TopCenter || alignment == ContentAlignment.MiddleCenter
@@ -1238,7 +1238,7 @@ namespace ConverterUnified
                 if (AutoSize) flags |= TextFormatFlags.SingleLine;
                 else flags |= TextFormatFlags.WordBreak;
                 if (RightToLeft == RightToLeft.Yes) flags |= TextFormatFlags.RightToLeft;
-                flags |= AlignmentFlags(TextAlign);
+                flags |= RoundedButton.AlignmentFlags(TextAlign);
                 TextRenderer.DrawText(graphics, Text, Font, textBounds,
                     Enabled ? ForeColor : palette.DisabledText, flags);
             }
