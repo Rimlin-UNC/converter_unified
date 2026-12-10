@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Тесты облегчённого ядра v4.1.0: встроенные Markdown-конвертеры, Pillow-fallback, целостность и PDF-утилиты."""
+"""Тесты облегчённого ядра: встроенные конвертеры, Pillow-fallback, целостность и PDF-утилиты."""
 
 import sys
 import tempfile
@@ -64,8 +64,8 @@ def _write_epub(path: Path):
 
 
 class TestSlimCoreV4(unittest.TestCase):
-    def test_version_is_4_6_0(self):
-        self.assertEqual(cu.VERSION, "4.8.8")
+    def test_version_is_current_release(self):
+        self.assertEqual(cu.VERSION, "4.8.9")
 
     def test_brand_logo_asset_valid_and_compact(self):
         logo_p = cu.find_brand_logo_path()

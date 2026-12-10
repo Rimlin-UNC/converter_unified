@@ -101,7 +101,7 @@ namespace ConverterUnified
             Rectangle r = ClientRectangle;
             r.Width = Math.Max(1, r.Width - 1);
             r.Height = Math.Max(1, r.Height - 1);
-            int radius = Math.Min(10, Math.Max(4, Math.Min(r.Width, r.Height) / 3));
+            int radius = Math.Min(10, Math.Min(r.Width, r.Height) / 2);
             Color fill = !Enabled ? SystemColors.Control : (_pressed
                 ? FlatAppearance.MouseDownBackColor : (_hovered ? FlatAppearance.MouseOverBackColor : BackColor));
             if (fill == Color.Empty || fill == Color.Transparent) fill = BackColor;
@@ -164,7 +164,7 @@ namespace ConverterUnified
             r.Inflate(-1, -2);
             if (r.Width < 2 || r.Height < 2) return;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            int radius = Math.Max(2, r.Height / 2);
+            int radius = Math.Min(10, Math.Max(2, r.Height / 2));
             using (GraphicsPath track = RoundedControls.CreateRoundedPath(r, radius))
             using (SolidBrush brush = new SolidBrush(TrackColor)) e.Graphics.FillPath(brush, track);
             int range = Math.Max(1, Maximum - Minimum);
@@ -233,6 +233,21 @@ namespace ConverterUnified
                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         }
 
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            Color parentColor = Parent != null ? Parent.BackColor : SystemColors.Control;
+            if (parentColor.A < 255 && Parent != null && Parent.Parent != null)
+                parentColor = Parent.Parent.BackColor;
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush parentBrush = new SolidBrush(parentColor))
+                e.Graphics.FillRectangle(parentBrush, ClientRectangle);
+            Rectangle surface = ClientRectangle;
+            surface.Inflate(-1, -1);
+            using (GraphicsPath path = RoundedControls.CreateRoundedPath(surface, CornerRadius))
+            using (SolidBrush surfaceBrush = new SolidBrush(BackColor))
+                e.Graphics.FillPath(surfaceBrush, path);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
@@ -248,7 +263,10 @@ namespace ConverterUnified
             if (!string.IsNullOrEmpty(Text))
             {
                 Rectangle title = new Rectangle(10, 0, titleSize.Width + 8, titleSize.Height);
-                using (SolidBrush brush = new SolidBrush(BackColor)) g.FillRectangle(brush, title);
+                Color parentColor = Parent != null ? Parent.BackColor : SystemColors.Control;
+                if (parentColor.A < 255 && Parent != null && Parent.Parent != null)
+                    parentColor = Parent.Parent.BackColor;
+                using (SolidBrush brush = new SolidBrush(parentColor)) g.FillRectangle(brush, title);
                 TextRenderer.DrawText(g, Text, Font, new Rectangle(14, 0, titleSize.Width, titleSize.Height),
                     ForeColor, TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
             }

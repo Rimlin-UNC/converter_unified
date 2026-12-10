@@ -56,14 +56,14 @@ def button(draw, box, text, filled=False, small=False):
     fill = ACCENT if filled else WHITE
     border = ACCENT if filled else LINE
     color = WHITE if filled else TEXT
-    rounded(draw, box, fill, border, radius=9, width=1)
+    rounded(draw, box, fill, border, radius=10, width=1)
     x1, y1, x2, y2 = box
     label(draw, ((x1 + x2) / 2, (y1 + y2) / 2), text,
           size=13 if small else 15, color=color, bold=filled, anchor="mm")
 
 
 def section_card(draw, box, title, subtitle=None):
-    rounded(draw, box, WHITE, LINE, radius=14, width=1)
+    rounded(draw, box, WHITE, LINE, radius=10, width=1)
     x1, y1, _, _ = box
     label(draw, (x1 + 18, y1 + 15), title, 18, TEXT, True)
     if subtitle:

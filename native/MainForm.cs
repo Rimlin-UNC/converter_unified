@@ -643,7 +643,7 @@ namespace ConverterUnified
             _progress.Maximum = 100;
             _progress.Style = ProgressBarStyle.Continuous;
             _progress.ForeColor = _accent;
-            _progress.BackColor = _bg;
+            _progress.BackColor = _surface;
             actionRow.Controls.Add(_progress);
 
             _lblProgress = new Label();
@@ -668,7 +668,7 @@ namespace ConverterUnified
 
             Panel logWrap = new RoundedPanel();
             logWrap.Dock = DockStyle.Fill;
-            logWrap.Padding = new Padding(1, 5, 1, 1);
+            logWrap.Padding = new Padding(6, 6, 6, 6);
             logWrap.BackColor = _surface;
             ((RoundedPanel)logWrap).BorderColor = _border;
             ((RoundedPanel)logWrap).CornerRadius = 10;
@@ -712,11 +712,13 @@ namespace ConverterUnified
             Panel toolbar = new Panel();
             toolbar.Dock = DockStyle.Top;
             toolbar.Height = 42;
+            toolbar.BackColor = _surface;
 
             FlowLayoutPanel tbFlow = new FlowLayoutPanel();
             tbFlow.Dock = DockStyle.Fill;
             tbFlow.FlowDirection = FlowDirection.LeftToRight;
             tbFlow.WrapContents = false;
+            tbFlow.BackColor = _surface;
 
             Label lblFilesTitle = new Label();
             lblFilesTitle.Text = "Документы";
@@ -753,20 +755,15 @@ namespace ConverterUnified
             tbFlow.Controls.Add(_btnClearAll);
             toolbar.Controls.Add(tbFlow);
 
-            _bannerPanel = new Panel();
+            _bannerPanel = new RoundedPanel();
             _bannerPanel.Dock = DockStyle.Top;
             _bannerPanel.Height = 36;
             _bannerPanel.Width = 680;
             _bannerPanel.BackColor = _warnBg;
             _bannerPanel.Visible = false;
             _bannerPanel.Padding = new Padding(8, 5, 8, 5);
-            _bannerPanel.Paint += delegate(object s, PaintEventArgs e)
-            {
-                using (Pen p = new Pen(_warnBorder))
-                {
-                    e.Graphics.DrawRectangle(p, 0, 0, _bannerPanel.Width - 1, _bannerPanel.Height - 1);
-                }
-            };
+            ((RoundedPanel)_bannerPanel).BorderColor = _warnBorder;
+            ((RoundedPanel)_bannerPanel).CornerRadius = 10;
 
             _btnBannerSwitch = MakeSmallButton("Переключить режим", 150);
             _btnBannerSwitch.Dock = DockStyle.Right;
@@ -930,7 +927,7 @@ namespace ConverterUnified
                 shell.Bounds = bounds;
                 shell.Anchor = control.Anchor;
                 shell.Margin = control.Margin;
-                shell.Padding = new Padding(2, 1, 2, 1);
+                shell.Padding = new Padding(8, 2, 8, 2);
                 shell.BackColor = _surfaceAlt;
                 shell.BorderColor = _border;
                 shell.CornerRadius = 10;
