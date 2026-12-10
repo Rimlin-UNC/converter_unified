@@ -13,22 +13,24 @@ namespace ConverterUnified
 {
     internal sealed class MainForm : Form
     {
-        // Единая тёплая палитра: фирменный оранжевый используется только для действия и фокуса.
-        private readonly Color _bg = Color.FromArgb(245, 245, 247);
-        private readonly Color _surface = Color.White;
-        private readonly Color _surfaceAlt = Color.FromArgb(250, 250, 252);
-        private readonly Color _accent = Color.FromArgb(182, 83, 11);
-        private readonly Color _accentDark = Color.FromArgb(158, 66, 8);
-        private readonly Color _accentTint = Color.FromArgb(255, 242, 232);
-        private readonly Color _accentBorder = Color.FromArgb(230, 185, 149);
-        private readonly Color _border = Color.FromArgb(226, 226, 231);
-        private readonly Color _textPrimary = Color.FromArgb(29, 29, 31);
-        private readonly Color _textMuted = Color.FromArgb(110, 110, 115);
-        private readonly Color _warnBg = Color.FromArgb(255, 244, 232);
-        private readonly Color _warnBorder = Color.FromArgb(214, 121, 39);
-        private readonly Color _okColor = Color.FromArgb(39, 117, 71);
-        private readonly Color _errColor = Color.FromArgb(180, 35, 24);
-        private readonly Color _skipColor = Color.FromArgb(140, 140, 145);
+        // Palette is shared with rounded controls and follows the current OS color scheme.
+        private Color _bg { get { return RoundedUiTheme.Current.WindowBackground; } }
+        private Color _surface { get { return RoundedUiTheme.Current.Surface; } }
+        private Color _surfaceAlt { get { return RoundedUiTheme.Current.InputSurface; } }
+        private Color _accent { get { return RoundedUiTheme.Current.Accent; } }
+        private Color _accentDark { get { return RoundedUiTheme.Current.AccentHover; } }
+        private Color _accentTint { get { return RoundedUiTheme.Current.AccentTint; } }
+        private Color _accentBorder { get { return RoundedUiTheme.Current.AccentBorder; } }
+        private Color _border { get { return RoundedUiTheme.Current.Border; } }
+        private Color _textPrimary { get { return RoundedUiTheme.Current.TextPrimary; } }
+        private Color _textMuted { get { return RoundedUiTheme.Current.TextMuted; } }
+        private Color _warnBg { get { return RoundedUiTheme.Current.WarningBackground; } }
+        private Color _warnBorder { get { return RoundedUiTheme.Current.WarningBorder; } }
+        private Color _warnText { get { return RoundedUiTheme.Current.WarningText; } }
+        private Color _accentOn { get { return RoundedUiTheme.Current.AccentOn; } }
+        private Color _okColor { get { return RoundedUiTheme.Current.Success; } }
+        private Color _errColor { get { return RoundedUiTheme.Current.Error; } }
+        private Color _skipColor { get { return RoundedUiTheme.Current.Skip; } }
 
         private readonly List<FileItem> _items = new List<FileItem>();
         private readonly HashSet<string> _pathSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -69,8 +71,8 @@ namespace ConverterUnified
         private Label _lblEstHeadline;
         private Label _lblEstDetail;
         private Label _lblEstInline;
-        private Panel _estCard;
-        private Panel _bannerPanel;
+        private RoundedCard _estCard;
+        private RoundedPanel _bannerPanel;
         private Label _lblBannerText;
         private Button _btnBannerSwitch;
         private ListView _listView;
@@ -133,11 +135,12 @@ namespace ConverterUnified
         private Button _btnOpenOut;
         private Button _btnSendTo;
         private ToolTip _headerTip;
+        private ToolTip _estimateTip;
         private Button _btnCheckEnv;
         private Button _btnGuide;
         private Button _btnAbout;
         private Button _btnUpdate;
-        private ProgressBar _progress;
+        private RoundedProgressBar _progress;
         private Label _lblProgress;
         private TextBox _logBox;
 
@@ -149,14 +152,18 @@ namespace ConverterUnified
 
             Text = string.Format("{0} v{1} — {2}",
                 AppConstants.AppName, AppConstants.Version, RuntimeProfile.OwnerName);
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
             Rectangle workArea = Screen.PrimaryScreen != null
                 ? Screen.PrimaryScreen.WorkingArea : new Rectangle(0, 0, 1280, 800);
-            int minWidth = Math.Min(940, Math.Max(760, workArea.Width - 24));
-            int minHeight = Math.Min(620, Math.Max(520, workArea.Height - 24));
+            int workWidthDip = CornerRadiusTokens.ToDip(null, workArea.Width);
+            int workHeightDip = CornerRadiusTokens.ToDip(null, workArea.Height);
+            int minWidth = Math.Min(940, Math.Max(760, workWidthDip - 24));
+            int minHeight = Math.Min(620, Math.Max(520, workHeightDip - 24));
             MinimumSize = new Size(minWidth, minHeight);
             Size = new Size(
-                Math.Min(1280, Math.Max(minWidth, workArea.Width - 64)),
-                Math.Min(860, Math.Max(minHeight, workArea.Height - 72)));
+                Math.Min(1280, Math.Max(minWidth, workWidthDip - 64)),
+                Math.Min(860, Math.Max(minHeight, workHeightDip - 72)));
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = _bg;
             ForeColor = _textPrimary;
@@ -174,6 +181,9 @@ namespace ConverterUnified
             }
 
             BuildUi();
+            RoundedUiTheme.Attach(this);
+            RoundedWindowHelper.Attach(this);
+            RoundedInputInstaller.Apply(this);
             SetupUiTimer();
             LoadSavedSettings();
             UpdateSendToButtonState();
@@ -271,11 +281,7 @@ namespace ConverterUnified
         {
             _uiFlushTimer = new System.Windows.Forms.Timer();
             _uiFlushTimer.Interval = 60;
-            _uiFlushTimer.Tick += delegate
-            {
-                FlushUiQueues();
-                RoundedControls.ApplyOpenForms();
-            };
+            _uiFlushTimer.Tick += delegate { FlushUiQueues(); };
             _uiFlushTimer.Start();
         }
 
@@ -378,11 +384,12 @@ namespace ConverterUnified
         private void BuildUi()
         {
             // 1. Шапка с кликабельным логотипом разработчика
-            Panel header = new Panel();
+            RoundedPanel header = new RoundedPanel();
             header.Dock = DockStyle.Top;
             header.Height = 84;
             header.Width = 1090;
             header.BackColor = _surface;
+            header.BorderThickness = 0;
             header.Padding = new Padding(16, 8, 16, 8);
             header.Paint += delegate(object s, PaintEventArgs e)
             {
@@ -398,30 +405,49 @@ namespace ConverterUnified
             ToolTip headerTip = _headerTip;
             if (_logoImage != null)
             {
-                _logoWrap = new Panel();
+                _logoWrap = new RoundedPanel();
+                RoundedPanel logoSurface = _logoWrap as RoundedPanel;
+                if (logoSurface != null)
+                {
+                    logoSurface.RadiusDip = CornerRadiusTokens.ControlDip;
+                    logoSurface.HitTestRounded = true;
+                    logoSurface.BorderColor = _border;
+                    logoSurface.BorderThickness = 1;
+                }
                 _logoWrap.Location = new Point(16, 15);
                 _logoWrap.Size = new Size(64, 52);
-                _logoWrap.BackColor = Color.White;
-                _logoWrap.Padding = new Padding(3);
+                _logoWrap.BackColor = _surface;
+                _logoWrap.Padding = new Padding(6);
                 _logoWrap.Cursor = Cursors.Hand;
-                _logoWrap.Paint += delegate(object s, PaintEventArgs e)
+                _logoWrap.MouseEnter += delegate
                 {
-                    Color bc = _logoHovered ? _accent : _border;
-                    RoundedControls.DrawBorder(e.Graphics, _logoWrap.ClientRectangle, bc, RoundedControls.Radius);
+                    _logoHovered = true;
+                    if (logoSurface != null) logoSurface.BorderColor = _accent;
+                };
+                _logoWrap.MouseLeave += delegate
+                {
+                    _logoHovered = false;
+                    if (logoSurface != null) logoSurface.BorderColor = _border;
                 };
 
                 _picLogo = new PictureBox();
                 _picLogo.Dock = DockStyle.Fill;
                 _picLogo.Image = _logoImage;
                 _picLogo.SizeMode = PictureBoxSizeMode.Zoom;
-                _picLogo.BackColor = Color.White;
+                _picLogo.BackColor = _surface;
                 _picLogo.Cursor = Cursors.Hand;
                 _picLogo.Click += delegate { OpenWebsite(); };
                 _logoWrap.Click += delegate { OpenWebsite(); };
-                _picLogo.MouseEnter += delegate { _logoHovered = true; _logoWrap.Invalidate(); };
-                _picLogo.MouseLeave += delegate { _logoHovered = false; _logoWrap.Invalidate(); };
-                _logoWrap.MouseEnter += delegate { _logoHovered = true; _logoWrap.Invalidate(); };
-                _logoWrap.MouseLeave += delegate { _logoHovered = false; _logoWrap.Invalidate(); };
+                _picLogo.MouseEnter += delegate
+                {
+                    _logoHovered = true;
+                    if (logoSurface != null) logoSurface.BorderColor = _accent;
+                };
+                _picLogo.MouseLeave += delegate
+                {
+                    _logoHovered = false;
+                    if (logoSurface != null) logoSurface.BorderColor = _border;
+                };
 
                 string logoHint = string.Format("{0} — перейти на {1}",
                     RuntimeProfile.OwnerName, RuntimeProfile.SiteUrl);
@@ -496,19 +522,14 @@ namespace ConverterUnified
             header.Controls.Add(_btnSendTo);
 
             // 2. Полоса 6 режимов
-            Panel modeBar = new Panel();
+            RoundedPanel modeBar = new RoundedPanel();
             modeBar.Dock = DockStyle.Top;
             modeBar.Height = 60;
             modeBar.Width = 1090;
-            modeBar.BackColor = _bg;
-
-            RoundedPanel modeStrip = new RoundedPanel();
-            modeStrip.Location = new Point(16, 7);
-            modeStrip.Size = new Size(760, 44);
-            modeStrip.BackColor = _surface;
-            modeStrip.BorderColor = _border;
-            modeStrip.CornerRadius = RoundedControls.Radius;
-            modeStrip.Padding = new Padding(8, 3, 8, 3);
+            modeBar.BackColor = _surface;
+            modeBar.BorderColor = _border;
+            modeBar.BorderThickness = 1;
+            modeBar.Padding = new Padding(16, 10, 16, 10);
 
             FlowLayoutPanel modeFlow = new FlowLayoutPanel();
             modeFlow.Dock = DockStyle.Fill;
@@ -523,15 +544,16 @@ namespace ConverterUnified
             AddModeButton(modeFlow, "merge", "Склеить PDF", 116);
             AddModeButton(modeFlow, "split", "Разделить PDF", 126);
             AddModeButton(modeFlow, "md", "→ Markdown", 114);
-            modeStrip.Controls.Add(modeFlow);
-            modeBar.Controls.Add(modeStrip);
+            modeBar.Controls.Add(modeFlow);
 
             // 3. Нижняя строка авторства (footer)
-            Panel footer = new Panel();
+            RoundedPanel footer = new RoundedPanel();
             footer.Dock = DockStyle.Bottom;
-            footer.Height = 28;
+            footer.Height = 32;
             footer.Width = 1090;
             footer.BackColor = _surface;
+            footer.BorderThickness = 0;
+            footer.Padding = new Padding(0, 4, 0, 2);
             footer.Paint += delegate(object s, PaintEventArgs e)
             {
                 using (Pen p = new Pen(_border))
@@ -570,20 +592,22 @@ namespace ConverterUnified
             footer.Controls.Add(lblHotkeys);
 
             // 4. Нижняя панель: кнопки запуска + прогресс/ETA + лог
-            Panel bottomPanel = new Panel();
+            RoundedPanel bottomPanel = new RoundedPanel();
             bottomPanel.Dock = DockStyle.Bottom;
-            bottomPanel.Height = 194;
+            bottomPanel.Height = 204;
             bottomPanel.Width = 1090;
             bottomPanel.Padding = new Padding(16, 8, 16, 10);
             bottomPanel.BackColor = _bg;
+            bottomPanel.BorderThickness = 0;
 
-            Panel actionRow = new RoundedPanel();
+            RoundedPanel actionRow = new RoundedPanel();
             actionRow.Dock = DockStyle.Top;
             actionRow.Height = 54;
             actionRow.Width = 1058;
             actionRow.BackColor = _surface;
-            ((RoundedPanel)actionRow).BorderColor = _border;
-            ((RoundedPanel)actionRow).CornerRadius = RoundedControls.Radius;
+            actionRow.BorderColor = _border;
+            actionRow.BorderThickness = 1;
+            actionRow.Padding = new Padding(8, 6, 8, 6);
 
             _btnRun = new RoundedButton();
             _btnRun.Text = "▶  Запустить";
@@ -592,7 +616,7 @@ namespace ConverterUnified
             _btnRun.FlatStyle = FlatStyle.Flat;
             _btnRun.FlatAppearance.BorderSize = 0;
             _btnRun.BackColor = _accent;
-            _btnRun.ForeColor = Color.White;
+            _btnRun.ForeColor = _accentOn;
             _btnRun.FlatAppearance.MouseOverBackColor = _accentDark;
             _btnRun.FlatAppearance.MouseDownBackColor = _accentDark;
             _btnRun.Font = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold);
@@ -638,6 +662,8 @@ namespace ConverterUnified
             _progress = new RoundedProgressBar();
             _progress.Location = new Point(742, 16);
             _progress.Size = new Size(actionRow.Width - 758, 12);
+            _progress.FillColor = _accent;
+            _progress.TrackColor = RoundedUiTheme.Current.ProgressTrack;
             _progress.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             _progress.Minimum = 0;
             _progress.Maximum = 100;
@@ -666,12 +692,12 @@ namespace ConverterUnified
             _logBox.BorderStyle = BorderStyle.None;
             _logBox.Font = new Font("Consolas", 9.0f);
 
-            Panel logWrap = new RoundedPanel();
+            RoundedPanel logWrap = new RoundedPanel();
             logWrap.Dock = DockStyle.Fill;
-            logWrap.Padding = new Padding(6, 6, 6, 6);
+            logWrap.Padding = new Padding(6);
             logWrap.BackColor = _surface;
-            ((RoundedPanel)logWrap).BorderColor = _border;
-            ((RoundedPanel)logWrap).CornerRadius = RoundedControls.Radius;
+            logWrap.BorderColor = _border;
+            logWrap.BorderThickness = 1;
             logWrap.Controls.Add(_logBox);
 
             bottomPanel.Controls.Add(logWrap);
@@ -690,6 +716,14 @@ namespace ConverterUnified
             split.Panel1.Padding = new Padding(16, 4, 4, 4);
             split.Panel2.Padding = new Padding(4, 4, 16, 4);
 
+            RoundedPanel splitFrame = new RoundedPanel();
+            splitFrame.Dock = DockStyle.Fill;
+            splitFrame.BackColor = _bg;
+            splitFrame.BorderColor = _border;
+            splitFrame.BorderThickness = 1;
+            splitFrame.Padding = new Padding(4);
+            splitFrame.Controls.Add(split);
+
             // Левая панель настроек
             _settingsHost = new FlowLayoutPanel();
             _settingsHost.Dock = DockStyle.Fill;
@@ -702,17 +736,18 @@ namespace ConverterUnified
             split.Panel1.Controls.Add(_settingsHost);
 
             // Правая панель: чек-лист файлов
-            Panel filesCard = new RoundedPanel();
+            RoundedPanel filesCard = new RoundedPanel();
             filesCard.Dock = DockStyle.Fill;
             filesCard.BackColor = _surface;
+            filesCard.BorderColor = _border;
+            filesCard.BorderThickness = 1;
             filesCard.Padding = new Padding(14);
-            ((RoundedPanel)filesCard).BorderColor = _border;
-            ((RoundedPanel)filesCard).CornerRadius = RoundedControls.Radius;
 
-            Panel toolbar = new Panel();
+            RoundedPanel toolbar = new RoundedPanel();
             toolbar.Dock = DockStyle.Top;
             toolbar.Height = 42;
             toolbar.BackColor = _surface;
+            toolbar.BorderThickness = 0;
 
             FlowLayoutPanel tbFlow = new FlowLayoutPanel();
             tbFlow.Dock = DockStyle.Fill;
@@ -760,15 +795,15 @@ namespace ConverterUnified
             _bannerPanel.Height = 36;
             _bannerPanel.Width = 680;
             _bannerPanel.BackColor = _warnBg;
+            _bannerPanel.BorderColor = _warnBorder;
+            _bannerPanel.BorderThickness = 1;
             _bannerPanel.Visible = false;
             _bannerPanel.Padding = new Padding(8, 5, 8, 5);
-            ((RoundedPanel)_bannerPanel).BorderColor = _warnBorder;
-            ((RoundedPanel)_bannerPanel).CornerRadius = RoundedControls.Radius;
 
             _btnBannerSwitch = MakeSmallButton("Переключить режим", 150);
             _btnBannerSwitch.Dock = DockStyle.Right;
             _btnBannerSwitch.BackColor = _accent;
-            _btnBannerSwitch.ForeColor = Color.White;
+            _btnBannerSwitch.ForeColor = _accentOn;
             _btnBannerSwitch.FlatAppearance.BorderSize = 0;
             _btnBannerSwitch.FlatAppearance.MouseOverBackColor = _accentDark;
             _btnBannerSwitch.FlatAppearance.MouseDownBackColor = _accentDark;
@@ -784,14 +819,15 @@ namespace ConverterUnified
             _lblBannerText.Dock = DockStyle.Fill;
             _lblBannerText.TextAlign = ContentAlignment.MiddleLeft;
             _lblBannerText.Font = new Font("Segoe UI", 8.4f);
-            _lblBannerText.ForeColor = Color.FromArgb(120, 53, 15);
+            _lblBannerText.ForeColor = _warnText;
             _bannerPanel.Controls.Add(_lblBannerText);
             _bannerPanel.Controls.Add(_btnBannerSwitch);
 
-            Panel countersRow = new Panel();
+            RoundedPanel countersRow = new RoundedPanel();
             countersRow.Dock = DockStyle.Bottom;
             countersRow.Height = 24;
             countersRow.Width = 680;
+            countersRow.BorderThickness = 0;
 
             _lblEstInline = new Label();
             _lblEstInline.Dock = DockStyle.Right;
@@ -842,13 +878,12 @@ namespace ConverterUnified
             split.Panel2.Controls.Add(filesCard);
 
             // Порядок добавления для корректного Dock layout
-            Controls.Add(split);
+            Controls.Add(splitFrame);
             Controls.Add(bottomPanel);
             Controls.Add(footer);
             Controls.Add(modeBar);
             Controls.Add(header);
             ApplyControlStyles(this);
-            WrapInputControls(this);
         }
 
         private void ApplyControlStyles(Control parent)
@@ -898,39 +933,18 @@ namespace ConverterUnified
             }
         }
 
-        private void WrapInputControls(Control parent)
-        {
-            if (parent == null) return;
-            Control[] children = new Control[parent.Controls.Count];
-            parent.Controls.CopyTo(children, 0);
-            for (int i = 0; i < children.Length; i++)
-            {
-                Control control = children[i];
-                if (control == null || control.IsDisposed) continue;
-                TextBoxBase textBox = control as TextBoxBase;
-                ComboBox combo = control as ComboBox;
-                NumericUpDown numeric = control as NumericUpDown;
-                bool wrap = (textBox != null && control != _logBox && !textBox.Multiline) ||
-                    combo != null || numeric != null;
-                if (wrap)
-                    RoundedControls.WrapInput(control, _surfaceAlt, _border);
-                else
-                    WrapInputControls(control);
-            }
-        }
-
         private void BuildSettingsGroups()
         {
             const int grpW = 286;
 
             // 0. Карточка прогнозируемого размера (пересчитывается мгновенно при любом изменении параметров)
-            _estCard = new RoundedPanel();
+            _estCard = new RoundedCard();
             _estCard.Size = new Size(grpW, 68);
             _estCard.BackColor = _accentTint;
+            _estCard.BorderColor = _accentBorder;
+            _estCard.BorderThickness = 1;
             _estCard.Margin = new Padding(0, 0, 0, 8);
             _estCard.Padding = new Padding(10, 7, 10, 6);
-            ((RoundedPanel)_estCard).BorderColor = _accentBorder;
-            ((RoundedPanel)_estCard).CornerRadius = RoundedControls.Radius;
 
             Label lblEstCap = new Label();
             lblEstCap.Text = "ВОЗМОЖНЫЙ РАЗМЕР РЕЗУЛЬТАТА";
@@ -958,8 +972,8 @@ namespace ConverterUnified
             _lblEstDetail.AutoEllipsis = true;
             _estCard.Controls.Add(_lblEstDetail);
 
-            ToolTip estTip = new ToolTip();
-            estTip.SetToolTip(_estCard,
+            _estimateTip = new ToolTip();
+            _estimateTip.SetToolTip(_estCard,
                 "Откалиброванный прогноз итогового размера по реальным замерам JPEG/PDF " +
                 "(средняя погрешность ~8–11% на офисных документах A4). " +
                 "Автоматически пересчитывается при изменении DPI, качества, шума, цвета, диапазона страниц и списка файлов.");
@@ -1013,7 +1027,7 @@ namespace ConverterUnified
             _grpScan.Controls.Add(new Label { Text = "Поворот ±°:", Location = new Point(12, 135), AutoSize = true });
             _numRotate = new NumericUpDown { Location = new Point(168, 132), Width = 102, Minimum = 0, Maximum = 5, DecimalPlaces = 1, Increment = 0.2m, Value = 0.0m };
 
-            _chkGrayscale = new CheckBox { Text = "Чёрно-белый (оттенки серого)", Location = new Point(12, 157), AutoSize = true, Checked = true };
+            _chkGrayscale = new RoundedCheckBox { Text = "Чёрно-белый (оттенки серого)", Location = new Point(12, 157), AutoSize = true, Checked = true };
 
             _grpScan.Controls.Add(new Label { Text = "Штамп:", Location = new Point(12, 180), AutoSize = true });
             _txtStamp = new TextBox { Location = new Point(70, 177), Width = 200 };
@@ -1077,7 +1091,7 @@ namespace ConverterUnified
             _txtOcrLang = new TextBox { Location = new Point(128, 22), Width = 142, Text = "rus+eng" };
             _grpMd.Controls.Add(new Label { Text = "DPI для OCR:", Location = new Point(12, 53), AutoSize = true });
             _numOcrDpi = new NumericUpDown { Location = new Point(168, 50), Width = 102, Minimum = 120, Maximum = 450, Value = 300 };
-            _chkForceOcr = new CheckBox { Text = "Принудительный OCR для всех PDF", Location = new Point(12, 77), AutoSize = true };
+            _chkForceOcr = new RoundedCheckBox { Text = "Принудительный OCR для всех PDF", Location = new Point(12, 77), AutoSize = true };
 
             bool hasTess = MarkdownConverters.FindTesseractExe() != null;
             _lblTessHint = new Label
@@ -1107,10 +1121,10 @@ namespace ConverterUnified
             int defaultThreads = Math.Max(1, Math.Min(4, Environment.ProcessorCount));
             _numThreads = new NumericUpDown { Location = new Point(168, 67), Width = 102, Minimum = 1, Maximum = 8, Value = defaultThreads };
 
-            _chkKeepTree = new CheckBox { Text = "Сохранять структуру подпапок", Location = new Point(12, 92), AutoSize = true };
-            _chkNoOverwrite = new CheckBox { Text = "Не перезаписывать (_1, _2...)", Location = new Point(12, 113), AutoSize = true };
-            _chkUseCache = new CheckBox { Text = "Кэш (чекпоинт каждые 25 док.)", Location = new Point(12, 134), AutoSize = true, Checked = true };
-            _chkRecursive = new CheckBox { Text = "Обходить подпапки", Location = new Point(12, 155), AutoSize = true, Visible = false };
+            _chkKeepTree = new RoundedCheckBox { Text = "Сохранять структуру подпапок", Location = new Point(12, 92), AutoSize = true };
+            _chkNoOverwrite = new RoundedCheckBox { Text = "Не перезаписывать (_1, _2...)", Location = new Point(12, 113), AutoSize = true };
+            _chkUseCache = new RoundedCheckBox { Text = "Кэш (чекпоинт каждые 25 док.)", Location = new Point(12, 134), AutoSize = true, Checked = true };
+            _chkRecursive = new RoundedCheckBox { Text = "Обходить подпапки", Location = new Point(12, 155), AutoSize = true, Visible = false };
 
             _grpCommon.Controls.Add(_txtOutputDir);
             _grpCommon.Controls.Add(_btnBrowseOut);
@@ -1288,7 +1302,7 @@ namespace ConverterUnified
             {
                 bool active = kv.Key == _currentMode;
                 kv.Value.BackColor = active ? _accent : _surface;
-                kv.Value.ForeColor = active ? Color.White : _textPrimary;
+                kv.Value.ForeColor = active ? _accentOn : _textPrimary;
                 kv.Value.FlatAppearance.BorderColor = active ? _accent : _border;
                 kv.Value.FlatAppearance.MouseOverBackColor = active ? _accentDark : _accentTint;
                 kv.Value.FlatAppearance.MouseDownBackColor = _accentDark;
@@ -2075,9 +2089,9 @@ namespace ConverterUnified
             if (st == SendToStatus.InstalledCurrent)
             {
                 _btnSendTo.Text = "✓ Убрать из SendTo";
-                _btnSendTo.BackColor = Color.FromArgb(236, 253, 245);
-                _btnSendTo.ForeColor = Color.FromArgb(4, 120, 87);
-                _btnSendTo.FlatAppearance.BorderColor = Color.FromArgb(110, 231, 183);
+                _btnSendTo.BackColor = _surface;
+                _btnSendTo.ForeColor = _okColor;
+                _btnSendTo.FlatAppearance.BorderColor = _border;
                 if (_headerTip != null)
                 {
                     _headerTip.SetToolTip(_btnSendTo,
@@ -2087,9 +2101,9 @@ namespace ConverterUnified
             else if (st == SendToStatus.InstalledOtherPath)
             {
                 _btnSendTo.Text = "Обновить SendTo";
-                _btnSendTo.BackColor = Color.FromArgb(255, 251, 235);
-                _btnSendTo.ForeColor = Color.FromArgb(180, 83, 9);
-                _btnSendTo.FlatAppearance.BorderColor = Color.FromArgb(252, 211, 77);
+                _btnSendTo.BackColor = _warnBg;
+                _btnSendTo.ForeColor = _warnText;
+                _btnSendTo.FlatAppearance.BorderColor = _warnBorder;
                 if (_headerTip != null)
                 {
                     _headerTip.SetToolTip(_btnSendTo,
@@ -2266,183 +2280,163 @@ namespace ConverterUnified
                 : "Сведения об обновлении временно недоступны.";
             string next = guide != null ? (guide.next_steps ?? string.Empty)
                 : "Проверьте целостность файлов программы.";
-            if (release.Length > 600) release = release.Substring(0, 597) + "...";
-            if (next.Length > 320) next = next.Substring(0, 317) + "...";
+            if (release.Length > 360) release = release.Substring(0, 357) + "...";
+            if (next.Length > 220) next = next.Substring(0, 217) + "...";
 
             using (Form dlg = new Form())
             {
+                ToolTip aboutTip = new ToolTip();
+                List<Font> aboutFonts = new List<Font>();
+                dlg.Disposed += delegate
+                {
+                    aboutTip.Dispose();
+                    for (int i = 0; i < aboutFonts.Count; i++) aboutFonts[i].Dispose();
+                };
                 dlg.Text = "О программе — " + AppConstants.AppName;
-                dlg.FormBorderStyle = FormBorderStyle.Sizable;
+                dlg.AutoScaleDimensions = new SizeF(96F, 96F);
+                dlg.AutoScaleMode = AutoScaleMode.Dpi;
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
                 dlg.MaximizeBox = false;
                 dlg.MinimizeBox = false;
                 dlg.StartPosition = FormStartPosition.CenterParent;
                 dlg.BackColor = _surface;
                 dlg.ForeColor = _textPrimary;
-                dlg.Font = new Font("Segoe UI", 9.0f);
-                dlg.AutoScaleMode = AutoScaleMode.Dpi;
-                dlg.ClientSize = new Size(620, 600);
-                dlg.MinimumSize = new Size(520, 480);
+                Font dialogFont = new Font("Segoe UI", 9.0f);
+                aboutFonts.Add(dialogFont);
+                dlg.Font = dialogFont;
+                dlg.ClientSize = new Size(560, 520);
 
-                TableLayoutPanel layout = new TableLayoutPanel();
-                layout.Dock = DockStyle.Fill;
-                layout.ColumnCount = 1;
-                layout.RowCount = 2;
-                layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-                layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 56f));
-
-                Panel body = new RoundedPanel();
-                body.Dock = DockStyle.Fill;
-                body.AutoScroll = true;
-                body.BackColor = _surface;
-                body.Padding = new Padding(16, 12, 16, 12);
-                ((RoundedPanel)body).BorderColor = _border;
-                ((RoundedPanel)body).CornerRadius = RoundedControls.Radius;
-                layout.Controls.Add(body, 0, 0);
-
-                int topY = 12;
-                int contentWidth = Math.Max(300, body.ClientSize.Width - 36);
+                int topY = 14;
                 if (_logoImage != null)
                 {
                     PictureBox pb = new PictureBox();
                     pb.Image = _logoImage;
                     pb.SizeMode = PictureBoxSizeMode.Zoom;
-                    pb.BackColor = Color.White;
+                    pb.Size = new Size(136, 102);
+                    pb.Location = new Point((dlg.ClientSize.Width - pb.Width) / 2, topY);
+                    pb.BackColor = _surface;
                     pb.Cursor = Cursors.Hand;
-                    pb.SetBounds((contentWidth - 116) / 2, topY, 116, 86);
-                    pb.Anchor = AnchorStyles.Top;
                     pb.Click += delegate { OpenWebsite(); };
-                    body.Controls.Add(pb);
-                    topY += 92;
+                    aboutTip.SetToolTip(pb, "Нажмите, чтобы перейти на " + RuntimeProfile.SiteUrl);
+                    dlg.Controls.Add(pb);
+                    topY += 108;
                 }
 
                 Label lblVer = new Label();
-                lblVer.Text = string.Format("{0}  v{1} (Native .NET Framework 4.8)", AppConstants.AppName, AppConstants.Version);
-                lblVer.Font = new Font("Segoe UI Semibold", 12.0f, FontStyle.Bold);
+                lblVer.Text = string.Format("{0}  v{1} (Native .NET Framework 4.8)",
+                    AppConstants.AppName, AppConstants.Version);
+                Font versionFont = new Font("Segoe UI Semibold", 12.0f, FontStyle.Bold);
+                aboutFonts.Add(versionFont);
+                lblVer.Font = versionFont;
                 lblVer.TextAlign = ContentAlignment.MiddleCenter;
-                lblVer.SetBounds(0, topY, contentWidth, 30);
-                lblVer.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-                body.Controls.Add(lblVer);
-                topY += 32;
+                lblVer.SetBounds(16, topY, dlg.ClientSize.Width - 32, 25);
+                dlg.Controls.Add(lblVer);
+                topY += 28;
 
                 Label lblOwner = new Label();
-                lblOwner.Text = string.Format("Разработчик: {0}  •  Год: {1}  •  Инструкция v{2}", RuntimeProfile.OwnerName, RuntimeProfile.ReleaseYear, guideVersion);
+                lblOwner.Text = string.Format("Разработчик: {0}  •  Год: {1}  •  Инструкция v{2}",
+                    RuntimeProfile.OwnerName, RuntimeProfile.ReleaseYear, guideVersion);
                 lblOwner.ForeColor = _textMuted;
-                lblOwner.Font = new Font("Segoe UI", 8.8f);
+                Font ownerFont = new Font("Segoe UI", 8.5f);
+                aboutFonts.Add(ownerFont);
+                lblOwner.Font = ownerFont;
                 lblOwner.TextAlign = ContentAlignment.MiddleCenter;
-                lblOwner.SetBounds(0, topY, contentWidth, 24);
-                lblOwner.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-                body.Controls.Add(lblOwner);
-                topY += 24;
+                lblOwner.SetBounds(16, topY, dlg.ClientSize.Width - 32, 20);
+                dlg.Controls.Add(lblOwner);
+                topY += 21;
 
                 Label lblKey = new Label();
                 lblKey.Text = "Ключ целостности: OK [" + RuntimeProfile.KeyFingerprint + "]";
                 lblKey.ForeColor = _textMuted;
-                lblKey.Font = new Font("Segoe UI", 8.0f);
+                Font keyFont = new Font("Segoe UI", 8.0f);
+                aboutFonts.Add(keyFont);
+                lblKey.Font = keyFont;
                 lblKey.TextAlign = ContentAlignment.MiddleCenter;
-                lblKey.SetBounds(0, topY, contentWidth, 22);
-                lblKey.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-                body.Controls.Add(lblKey);
-                topY += 23;
+                lblKey.SetBounds(16, topY, dlg.ClientSize.Width - 32, 18);
+                dlg.Controls.Add(lblKey);
+                topY += 20;
 
                 LinkLabel lnk = new LinkLabel();
                 lnk.Text = RuntimeProfile.SiteUrl;
-                lnk.Font = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold);
+                Font linkFont = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold);
+                aboutFonts.Add(linkFont);
+                lnk.Font = linkFont;
                 lnk.LinkColor = _accent;
                 lnk.TextAlign = ContentAlignment.MiddleCenter;
-                lnk.SetBounds(0, topY, contentWidth, 24);
-                lnk.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+                lnk.SetBounds(16, topY, dlg.ClientSize.Width - 32, 20);
                 lnk.LinkClicked += delegate { OpenWebsite(); };
-                body.Controls.Add(lnk);
-                topY += 34;
+                dlg.Controls.Add(lnk);
+                topY += 29;
 
                 Label lblUpdateTitle = new Label();
                 lblUpdateTitle.Text = "Обновление";
-                lblUpdateTitle.Font = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold);
+                Font updateTitleFont = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold);
+                aboutFonts.Add(updateTitleFont);
+                lblUpdateTitle.Font = updateTitleFont;
                 lblUpdateTitle.ForeColor = _textPrimary;
-                lblUpdateTitle.SetBounds(4, topY, contentWidth - 8, 22);
-                lblUpdateTitle.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-                body.Controls.Add(lblUpdateTitle);
-                topY += 22;
+                lblUpdateTitle.SetBounds(28, topY, dlg.ClientSize.Width - 56, 19);
+                dlg.Controls.Add(lblUpdateTitle);
+                topY += 20;
 
                 Label lblUpdate = new Label();
                 lblUpdate.Text = release;
-                lblUpdate.Font = new Font("Segoe UI", 8.8f);
+                Font updateFont = new Font("Segoe UI", 8.6f);
+                aboutFonts.Add(updateFont);
+                lblUpdate.Font = updateFont;
                 lblUpdate.ForeColor = _textPrimary;
                 lblUpdate.AutoSize = false;
                 lblUpdate.TextAlign = ContentAlignment.TopLeft;
-                lblUpdate.SetBounds(4, topY, contentWidth - 8, 64);
-                lblUpdate.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-                body.Controls.Add(lblUpdate);
-                topY += 68;
+                lblUpdate.SetBounds(28, topY, dlg.ClientSize.Width - 56, 58);
+                dlg.Controls.Add(lblUpdate);
+                topY += 62;
 
                 Label lblNextTitle = new Label();
                 lblNextTitle.Text = "Дальше";
-                lblNextTitle.Font = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold);
+                Font nextTitleFont = new Font("Segoe UI Semibold", 9.5f, FontStyle.Bold);
+                aboutFonts.Add(nextTitleFont);
+                lblNextTitle.Font = nextTitleFont;
                 lblNextTitle.ForeColor = _textPrimary;
-                lblNextTitle.SetBounds(4, topY, contentWidth - 8, 22);
-                lblNextTitle.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-                body.Controls.Add(lblNextTitle);
-                topY += 22;
+                lblNextTitle.SetBounds(28, topY, dlg.ClientSize.Width - 56, 19);
+                dlg.Controls.Add(lblNextTitle);
+                topY += 20;
 
                 Label lblNext = new Label();
                 lblNext.Text = next;
-                lblNext.Font = new Font("Segoe UI", 8.8f);
+                Font nextFont = new Font("Segoe UI", 8.6f);
+                aboutFonts.Add(nextFont);
+                lblNext.Font = nextFont;
                 lblNext.ForeColor = _textPrimary;
                 lblNext.AutoSize = false;
                 lblNext.TextAlign = ContentAlignment.TopLeft;
-                lblNext.SetBounds(4, topY, contentWidth - 8, 50);
-                lblNext.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-                body.Controls.Add(lblNext);
-
-                Panel buttonBar = new Panel();
-                buttonBar.Dock = DockStyle.Fill;
-                buttonBar.Padding = new Padding(16, 8, 16, 8);
-                buttonBar.BackColor = _surface;
-                layout.Controls.Add(buttonBar, 0, 1);
+                lblNext.SetBounds(28, topY, dlg.ClientSize.Width - 56, 42);
+                dlg.Controls.Add(lblNext);
 
                 Button btnGuide = MakeSmallButton("Инструкция", 112);
-                btnGuide.Location = new Point(0, 5);
-                btnGuide.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
+                aboutFonts.Add(btnGuide.Font);
+                btnGuide.Location = new Point(16, dlg.ClientSize.Height - 40);
                 btnGuide.Click += delegate { ShowUserGuide(); };
-                buttonBar.Controls.Add(btnGuide);
+                dlg.Controls.Add(btnGuide);
+
+                Button btnSite = MakeSmallButton("Открыть сайт", 120);
+                aboutFonts.Add(btnSite.Font);
+                btnSite.Location = new Point(dlg.ClientSize.Width - 232, dlg.ClientSize.Height - 40);
+                btnSite.Click += delegate { OpenWebsite(); };
+                dlg.Controls.Add(btnSite);
 
                 Button btnOk = new RoundedButton();
                 btnOk.Text = "Закрыть";
                 btnOk.DialogResult = DialogResult.OK;
+                btnOk.FlatStyle = FlatStyle.Flat;
                 btnOk.FlatAppearance.BorderSize = 0;
                 btnOk.BackColor = _accent;
-                btnOk.ForeColor = Color.White;
-                btnOk.SetBounds(496, 5, 76, 32);
-                btnOk.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
-                buttonBar.Controls.Add(btnOk);
-
-                Button btnSite = MakeSmallButton("Открыть сайт", 120);
-                btnSite.SetBounds(368, 5, 120, 32);
-                btnSite.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
-                btnSite.Click += delegate { OpenWebsite(); };
-                buttonBar.Controls.Add(btnSite);
-                buttonBar.Resize += delegate
-                {
-                    btnOk.Left = Math.Max(16, buttonBar.ClientSize.Width - 92);
-                    btnSite.Left = Math.Max(136, btnOk.Left - 128);
-                };
-
-                dlg.Controls.Add(layout);
+                btnOk.ForeColor = _accentOn;
+                btnOk.SetBounds(dlg.ClientSize.Width - 104, dlg.ClientSize.Height - 40, 88, 28);
+                dlg.Controls.Add(btnOk);
                 dlg.AcceptButton = btnOk;
                 dlg.CancelButton = btnOk;
-                EventHandler fitBody = delegate(object sender, EventArgs args)
-                {
-                    int width = Math.Max(300, body.ClientSize.Width - body.Padding.Horizontal);
-                    foreach (Control child in body.Controls)
-                    {
-                        if (child is PictureBox) child.Left = Math.Max(0, (width - child.Width) / 2);
-                        else child.Width = Math.Max(200, width - (child.Left > 0 ? child.Left * 2 : 0));
-                    }
-                };
-                body.Resize += fitBody;
-                dlg.Resize += fitBody;
-                dlg.Shown += delegate { fitBody(dlg, EventArgs.Empty); };
+                RoundedUiTheme.Attach(dlg);
+                RoundedWindowHelper.Attach(dlg);
+                RoundedInputInstaller.Apply(dlg);
                 dlg.ShowDialog(this);
             }
         }
@@ -2473,6 +2467,11 @@ namespace ConverterUnified
             {
                 _headerTip.Dispose();
                 _headerTip = null;
+            }
+            if (_estimateTip != null)
+            {
+                _estimateTip.Dispose();
+                _estimateTip = null;
             }
             if (_logoImage != null)
             {

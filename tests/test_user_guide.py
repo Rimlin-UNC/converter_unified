@@ -22,6 +22,17 @@ class UserGuideTests(unittest.TestCase):
         self.assertNotIn("\n", guide["release_notes"])
         self.assertNotIn("\n", guide["next_steps"])
 
+    def test_python_gui_uses_v473_widget_and_about_layout(self):
+        python_gui = (ROOT / "converter_gui.py").read_text(encoding="utf-8")
+        self.assertIn("def _make_card(self, parent):", python_gui)
+        self.assertIn("highlightbackground=self.BORDER", python_gui)
+        self.assertIn("self.btn_start = tk.Button(", python_gui)
+        self.assertIn('win.geometry("620x560")', python_gui)
+        self.assertIn("win.resizable(False, False)", python_gui)
+        self.assertNotIn("_install_rounded_button_elements", python_gui)
+        self.assertNotIn("_make_rounded_surface", python_gui)
+        self.assertNotIn("CORNER_RADIUS", python_gui)
+
     def test_native_python_and_windows_metadata_share_app_version(self):
         guide = load_guide_data()
         models = (ROOT / "native" / "Models.cs").read_text(encoding="utf-8")

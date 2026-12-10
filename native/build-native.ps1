@@ -214,6 +214,10 @@ $cscArgs = @(
     "/r:System.Web.Extensions.dll"
 )
 
+$manifestPath = Join-Path $ScriptDir "app.manifest"
+if (Test-Path $manifestPath) {
+    $cscArgs += "/win32manifest:$manifestPath"
+}
 if (-not [string]::IsNullOrWhiteSpace($IconPath) -and (Test-Path $IconPath)) {
     $cscArgs += "/win32icon:$IconPath"
 }

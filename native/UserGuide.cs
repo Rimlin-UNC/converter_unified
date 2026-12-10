@@ -115,13 +115,14 @@ namespace ConverterUnified
 
     internal static class UserGuideDialog
     {
-        private static readonly Color BackgroundColor = Color.FromArgb(245, 245, 247);
-        private static readonly Color CardColor = Color.White;
-        private static readonly Color PrimaryColor = Color.FromArgb(29, 29, 31);
-        private static readonly Color MutedColor = Color.FromArgb(110, 110, 115);
-        private static readonly Color AccentColor = Color.FromArgb(182, 83, 11);
-        private static readonly Color AccentTintColor = Color.FromArgb(255, 242, 232);
-        private static readonly Color BorderColor = Color.FromArgb(226, 226, 231);
+        private static Color BackgroundColor { get { return RoundedUiTheme.Current.WindowBackground; } }
+        private static Color CardColor { get { return RoundedUiTheme.Current.Surface; } }
+        private static Color PrimaryColor { get { return RoundedUiTheme.Current.TextPrimary; } }
+        private static Color MutedColor { get { return RoundedUiTheme.Current.TextMuted; } }
+        private static Color AccentColor { get { return RoundedUiTheme.Current.Accent; } }
+        private static Color AccentOnColor { get { return RoundedUiTheme.Current.AccentOn; } }
+        private static Color AccentTintColor { get { return RoundedUiTheme.Current.AccentTint; } }
+        private static Color BorderColor { get { return RoundedUiTheme.Current.Border; } }
 
         public static void Show(IWin32Window owner)
         {
@@ -147,12 +148,16 @@ namespace ConverterUnified
                 try { workArea = Screen.FromControl(ownerControl).WorkingArea; }
                 catch { }
             }
-            int width = Math.Min(1080, Math.Max(880, workArea.Width - 40));
-            int height = Math.Min(850, Math.Max(620, workArea.Height - 40));
+            int workWidthDip = CornerRadiusTokens.ToDip(ownerControl, workArea.Width);
+            int workHeightDip = CornerRadiusTokens.ToDip(ownerControl, workArea.Height);
+            int width = Math.Min(1080, Math.Max(600, workWidthDip - 40));
+            int height = Math.Min(850, Math.Max(480, workHeightDip - 40));
 
             using (Form dlg = new Form())
             {
                 dlg.Text = "Инструкция — " + AppConstants.AppName;
+                dlg.AutoScaleDimensions = new SizeF(96F, 96F);
+                dlg.AutoScaleMode = AutoScaleMode.Dpi;
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
                 dlg.MaximizeBox = false;
                 dlg.MinimizeBox = false;
@@ -177,10 +182,11 @@ namespace ConverterUnified
                     for (int i = 0; i < fonts.Count; i++) fonts[i].Dispose();
                 };
 
-                Panel header = new Panel();
+                RoundedPanel header = new RoundedPanel();
                 header.Dock = DockStyle.Top;
                 header.Height = 105;
                 header.BackColor = CardColor;
+                header.BorderThickness = 0;
                 header.Padding = new Padding(24, 13, 24, 10);
                 header.Paint += delegate(object s, PaintEventArgs e)
                 {
@@ -216,10 +222,11 @@ namespace ConverterUnified
                 header.Controls.Add(version);
                 dlg.Controls.Add(header);
 
-                Panel footer = new Panel();
+                RoundedPanel footer = new RoundedPanel();
                 footer.Dock = DockStyle.Bottom;
-                footer.Height = 54;
+                footer.Height = 58;
                 footer.BackColor = BackgroundColor;
+                footer.BorderThickness = 0;
                 Label footerHelp = new Label();
                 footerHelp.Text = "F1 — открыть инструкцию  ·  Esc — закрыть";
                 footerHelp.Font = smallFont;
@@ -233,7 +240,7 @@ namespace ConverterUnified
                 close.FlatStyle = FlatStyle.Flat;
                 close.FlatAppearance.BorderSize = 0;
                 close.BackColor = AccentColor;
-                close.ForeColor = Color.White;
+                close.ForeColor = AccentOnColor;
                 close.Font = subheadFont;
                 close.SetBounds(width - 112, 10, 88, 32);
                 footer.Controls.Add(close);
@@ -241,20 +248,23 @@ namespace ConverterUnified
                 dlg.CancelButton = close;
                 dlg.Controls.Add(footer);
 
-                Panel scrollHost = new Panel();
+                RoundedPanel scrollHost = new RoundedPanel();
                 scrollHost.Dock = DockStyle.Fill;
                 scrollHost.AutoScroll = true;
                 scrollHost.BackColor = BackgroundColor;
+                scrollHost.BorderThickness = 0;
+                scrollHost.Padding = new Padding(4);
                 dlg.Controls.Add(scrollHost);
                 dlg.Controls.SetChildIndex(header, 0);
                 dlg.Controls.SetChildIndex(footer, 1);
                 dlg.Controls.SetChildIndex(scrollHost, 2);
 
                 int cardWidth = Math.Max(620, width - 64 - SystemInformation.VerticalScrollBarWidth);
-                Panel content = new Panel();
+                RoundedPanel content = new RoundedPanel();
                 content.Location = Point.Empty;
                 content.Size = new Size(cardWidth + 32, 1);
                 content.BackColor = BackgroundColor;
+                content.BorderThickness = 0;
                 scrollHost.Controls.Add(content);
 
                 int y = 16;
@@ -293,6 +303,9 @@ namespace ConverterUnified
                     scrollHost.PerformLayout();
                     scrollHost.AutoScrollPosition = Point.Empty;
                 };
+                RoundedUiTheme.Attach(dlg);
+                RoundedWindowHelper.Attach(dlg);
+                RoundedInputInstaller.Apply(dlg);
                 dlg.KeyDown += delegate(object sender, KeyEventArgs e)
                 {
                     if (e.KeyCode == Keys.Escape)
@@ -383,7 +396,7 @@ namespace ConverterUnified
             {
                 string joined = string.Join(Environment.NewLine, commands);
                 y = AddText(card, joined, commandFont, PrimaryColor,
-                    width - 58, 29, y + 4, 8, Color.FromArgb(250, 250, 252));
+                    width - 58, 29, y + 4, 8, RoundedUiTheme.Current.InputSurface);
             }
 
             if (!string.IsNullOrWhiteSpace(section.note))
@@ -399,13 +412,13 @@ namespace ConverterUnified
 
         private static Panel MakeCard(int width)
         {
-            RoundedPanel card = new RoundedPanel();
+            RoundedCard card = new RoundedCard();
             card.Width = width;
             card.Height = 80;
             card.BackColor = CardColor;
-            card.Padding = new Padding(1);
             card.BorderColor = BorderColor;
-            card.CornerRadius = RoundedControls.Radius;
+            card.BorderThickness = 1;
+            card.Padding = new Padding(1);
             return card;
         }
 

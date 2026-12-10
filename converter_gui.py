@@ -8,7 +8,6 @@ converter_gui.py — лёгкий графический интерфейс Conv
 """
 
 from dataclasses import dataclass
-import math
 import os
 import queue
 import subprocess
@@ -752,9 +751,6 @@ def _format_scan_summary(scan_result):
 
 
 class ConverterApp:
-    # Общая геометрия скруглений для карточек, кнопок и полей ввода.
-    CORNER_RADIUS = 10
-
     # Тихая тёплая палитра: оранжевый — для главного действия и фокуса, не для декора.
     BG = "#f5f5f7"
     CARD = "#ffffff"
@@ -941,14 +937,13 @@ class ConverterApp:
         style.configure("TButton", font=(self.font_family, 9), padding=(11, 6),
                         background=self.CARD, foreground=self.TEXT, bordercolor=self.BORDER,
                         relief="flat", focusthickness=2, focuscolor=self.ACCENT)
-        self._install_rounded_button_elements(style)
         style.map("TButton", background=[("disabled", self.CARD_ALT),
                                           ("pressed", self.ACCENT_TINT),
                                           ("active", self.ACCENT_TINT)],
                   foreground=[("disabled", self.DISABLED), ("active", self.ACCENT_HOVER)])
         style.configure("Small.TButton", font=(self.font_family, 8), padding=(8, 4))
-        style.configure("Primary.TButton", font=(self.font_family, 10, "bold"),
-                        padding=(20, 9), background=self.ACCENT, foreground="#ffffff",
+        style.configure("Primary.TButton", font=(self.font_family, 9, "bold"),
+                        padding=(14, 7), background=self.ACCENT, foreground="#ffffff",
                         bordercolor=self.ACCENT, relief="flat", focusthickness=2,
                         focuscolor=self.ACCENT_HOVER)
         style.map("Primary.TButton", background=[("disabled", self.DISABLED),
@@ -985,144 +980,16 @@ class ConverterApp:
                         bordercolor="#e8e8ed", lightcolor=self.ACCENT,
                         darkcolor=self.ACCENT)
 
-    def _install_rounded_button_elements(self, style):
-        """Use stretchable nine-slice button artwork so controls stay softly rounded."""
-        try:
-            from PIL import Image, ImageDraw, ImageTk
-
-            self._rounded_button_images = []
-
-            def make_image(fill, outline):
-                image = Image.new("RGBA", (36, 36), (0, 0, 0, 0))
-                draw = ImageDraw.Draw(image)
-                draw.rounded_rectangle((1, 1, 34, 34), radius=self.CORNER_RADIUS,
-                                       fill=fill, outline=outline, width=1)
-                photo = ImageTk.PhotoImage(image, master=self.root)
-                self._rounded_button_images.append(photo)
-                return photo
-
-            normal = make_image(self.CARD, self.BORDER)
-            hover = make_image(self.ACCENT_TINT, self.BORDER)
-            pressed = make_image(self.ACCENT_TINT, self.ACCENT)
-            style.element_create(
-                "Rounded.Button.border", "image", normal,
-                ("pressed", pressed), ("active", hover),
-                border=self.CORNER_RADIUS + 1, sticky="nsew")
-            style.layout("TButton", [("Rounded.Button.border", {
-                "sticky": "nsew", "children": [("Button.padding", {
-                    "sticky": "nsew", "children": [("Button.label", {"sticky": "nsew"})]
-                })]
-            })])
-
-            primary = make_image(self.ACCENT, self.ACCENT)
-            primary_hover = make_image(self.ACCENT_HOVER, self.ACCENT_HOVER)
-            primary_disabled = make_image(self.DISABLED, self.DISABLED)
-            style.element_create(
-                "Rounded.Primary.border", "image", primary,
-                ("pressed", primary_hover), ("active", primary_hover),
-                ("disabled", primary_disabled), border=self.CORNER_RADIUS + 1,
-                sticky="nsew")
-            style.layout("Primary.TButton", [("Rounded.Primary.border", {
-                "sticky": "nsew", "children": [("Button.padding", {
-                    "sticky": "nsew", "children": [("Button.label", {"sticky": "nsew"})]
-                })]
-            })])
-
-            field = make_image(self.CARD_ALT, self.BORDER)
-            style.element_create("Rounded.Field.border", "image", field,
-                                 border=self.CORNER_RADIUS + 1, sticky="nsew")
-
-            def replace_element(layout, candidates):
-                result = []
-                for name, options in layout:
-                    renamed = "Rounded.Field.border" if name in candidates else name
-                    updated = dict(options)
-                    if "children" in updated:
-                        updated["children"] = replace_element(updated["children"], candidates)
-                    result.append((renamed, updated))
-                return result
-
-            for style_name, candidates in (
-                ("TEntry", {"Entry.field"}),
-                ("TCombobox", {"Combobox.field"}),
-                ("TSpinbox", {"Spinbox.field"}),
-                ("Files.Treeview", {"Treeview.field"}),
-            ):
-                try:
-                    layout = style.layout(style_name)
-                    style.layout(style_name, replace_element(layout, candidates))
-                except Exception:
-                    pass
-        except Exception:
-            # A platform theme that cannot host custom elements retains the standard ttk fallback.
-            self._rounded_button_images = []
-
-    def _make_rounded_surface(self, parent, fill, outline, parent_fill,
-                              padx=0, pady=0, tag="rounded-surface"):
-        frame = self.tk.Frame(parent, bg=fill, bd=0, padx=padx, pady=pady,
-                              highlightthickness=0)
-        canvas_type = getattr(self.tk, "Canvas", None)
-        if canvas_type is None:
-            frame._rounded_redraw = lambda: None
-            frame._set_rounded_outline = lambda _color: None
-            return frame
-        try:
-            canvas = canvas_type(frame, bg=parent_fill, highlightthickness=0, bd=0)
-            canvas.place(x=0, y=0, relwidth=1, relheight=1)
-            canvas.lower()
-            state = {"outline": outline}
-
-            def redraw(event=None):
-                width = max(2, frame.winfo_width())
-                height = max(2, frame.winfo_height())
-                left = 1.0
-                top = 1.0
-                right = max(left + 1.0, width - 2.0)
-                bottom = max(top + 1.0, height - 2.0)
-                radius = min(self.CORNER_RADIUS,
-                             (right - left) / 2.0, (bottom - top) / 2.0)
-                points = []
-                arcs = (
-                    (right - radius, top + radius, -90),
-                    (right - radius, bottom - radius, 0),
-                    (left + radius, bottom - radius, 90),
-                    (left + radius, top + radius, 180),
-                )
-                steps = 10
-                for center_x, center_y, start_angle in arcs:
-                    for step in range(steps + 1):
-                        angle = math.radians(start_angle + 90.0 * step / steps)
-                        points.extend((
-                            center_x + radius * math.cos(angle),
-                            center_y + radius * math.sin(angle),
-                        ))
-                canvas.delete(tag)
-                canvas.create_polygon(
-                    points, smooth=False, fill=fill, outline=state["outline"],
-                    width=1, tags=tag)
-                canvas.lower()
-
-            def set_outline(color):
-                state["outline"] = color
-                redraw()
-
-            frame._rounded_redraw = redraw
-            frame._set_rounded_outline = set_outline
-            frame.bind("<Configure>", redraw, add="+")
-            return frame
-        except Exception:
-            try:
-                canvas.destroy()
-            except Exception:
-                pass
-            frame._rounded_redraw = lambda: None
-            frame._set_rounded_outline = lambda _color: None
-            return frame
-
-    def _make_card(self, parent, padx=16, pady=12):
-        return self._make_rounded_surface(
-            parent, self.CARD, self.BORDER, self.BG, padx=padx, pady=pady,
-            tag="card-outline")
+    def _make_card(self, parent):
+        return self.tk.Frame(
+            parent,
+            bg=self.CARD,
+            highlightbackground=self.BORDER,
+            highlightthickness=1,
+            bd=0,
+            padx=16,
+            pady=12,
+        )
 
     def _build_layout(self):
         tk, ttk = self.tk, self.ttk
@@ -1142,10 +1009,15 @@ class ConverterApp:
 
         self._logo_photo = self._load_logo_photo(max_w=66, max_h=52)
         if self._logo_photo is not None:
-            logo_card = self._make_rounded_surface(
-                brand_row, self.CARD, self.BORDER, self.BG,
-                padx=5, pady=5, tag="logo-outline")
-            logo_card.configure(cursor="hand2")
+            logo_card = tk.Frame(
+                brand_row,
+                bg=self.CARD,
+                highlightbackground=self.BORDER,
+                highlightthickness=1,
+                padx=3,
+                pady=2,
+                cursor="hand2",
+            )
             logo_card.pack(side="left", padx=(0, 10))
             self.logo_widget = ttk.Label(
                 logo_card,
@@ -1156,10 +1028,10 @@ class ConverterApp:
             self.logo_widget.pack()
             logo_card.bind("<Button-1>", lambda _e: self._open_vendor_site())
             self.logo_widget.bind("<Button-1>", lambda _e: self._open_vendor_site())
-            logo_card.bind("<Enter>", lambda _e: logo_card._set_rounded_outline(self.ACCENT))
-            logo_card.bind("<Leave>", lambda _e: logo_card._set_rounded_outline(self.BORDER))
-            self.logo_widget.bind("<Enter>", lambda _e: logo_card._set_rounded_outline(self.ACCENT))
-            self.logo_widget.bind("<Leave>", lambda _e: logo_card._set_rounded_outline(self.BORDER))
+            logo_card.bind("<Enter>", lambda _e: logo_card.configure(highlightbackground=self.ACCENT))
+            logo_card.bind("<Leave>", lambda _e: logo_card.configure(highlightbackground=self.BORDER))
+            self.logo_widget.bind("<Enter>", lambda _e: logo_card.configure(highlightbackground=self.ACCENT))
+            self.logo_widget.bind("<Leave>", lambda _e: logo_card.configure(highlightbackground=self.BORDER))
 
         title_box = ttk.Frame(brand_row, style="App.TFrame")
         title_box.pack(side="left")
@@ -1287,9 +1159,12 @@ class ConverterApp:
         )
         self.filter_entry.pack(side="left")
 
-        tree_wrap = self._make_rounded_surface(
-            files_card, self.CARD, self.BORDER, self.CARD,
-            padx=5, pady=5, tag="tree-outline")
+        tree_wrap = tk.Frame(
+            files_card,
+            bg=self.CARD,
+            highlightbackground=self.BORDER,
+            highlightthickness=1,
+        )
         tree_wrap.grid(row=2, column=0, sticky="nsew")
         tree_wrap.columnconfigure(0, weight=1)
         tree_wrap.rowconfigure(0, weight=1)
@@ -1399,9 +1274,14 @@ class ConverterApp:
         self.params_col.columnconfigure(3, weight=1)
 
         # ---- 2b. Живой прогноз итогового размера ----
-        est_bar = self._make_rounded_surface(
-            opts_card, self.ACCENT_TINT, self.ACCENT_BORDER, self.CARD,
-            padx=13, pady=8, tag="estimate-outline")
+        est_bar = tk.Frame(
+            opts_card,
+            bg=self.ACCENT_TINT,
+            highlightbackground=self.ACCENT_BORDER,
+            highlightthickness=1,
+            padx=12,
+            pady=7,
+        )
         est_bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         ttk.Label(
             est_bar,
@@ -1431,11 +1311,25 @@ class ConverterApp:
         actions = ttk.Frame(container, style="App.TFrame")
         actions.grid(row=3, column=0, sticky="ew", pady=(0, 8))
 
-        self.btn_start = ttk.Button(
+        self.btn_start = tk.Button(
             actions,
             text="▶  Запустить обработку",
             command=self._start,
-            style="Primary.TButton",
+            bg=self.ACCENT,
+            fg="#ffffff",
+            activebackground=self.ACCENT_HOVER,
+            activeforeground="#ffffff",
+            disabledforeground="#ffffff",
+            relief="flat",
+            bd=0,
+            padx=20,
+            pady=9,
+            cursor="hand2",
+            highlightthickness=2,
+            highlightbackground=self.ACCENT,
+            highlightcolor=self.ACCENT_HOVER,
+            takefocus=True,
+            font=(self.font_family, 10, "bold"),
         )
         self.btn_start.pack(side="left", padx=(0, 8))
 
@@ -1486,9 +1380,12 @@ class ConverterApp:
         )
         self.progress.grid(row=1, column=0, sticky="ew", pady=(0, 6))
 
-        log_wrap = self._make_rounded_surface(
-            log_card, self.CARD_ALT, self.BORDER, self.CARD,
-            padx=5, pady=5, tag="log-outline")
+        log_wrap = tk.Frame(
+            log_card,
+            bg=self.CARD_ALT,
+            highlightbackground=self.BORDER,
+            highlightthickness=1,
+        )
         log_wrap.grid(row=2, column=0, sticky="nsew")
         log_wrap.columnconfigure(0, weight=1)
         log_wrap.rowconfigure(0, weight=1)
@@ -1671,19 +1568,14 @@ class ConverterApp:
         win = tk.Toplevel(self.root)
         win.title("О программе — Converter Unified")
         win.configure(bg=self.BG)
-        win.geometry("640x600")
-        win.minsize(520, 460)
-        win.resizable(True, True)
+        win.geometry("620x560")
+        win.resizable(False, False)
         win.transient(self.root)
         win.grab_set()
 
-        body = self._make_card(win, padx=24, pady=18)
+        body = tk.Frame(win, bg=self.CARD, padx=24, pady=18,
+                        highlightthickness=1, highlightbackground=self.BORDER)
         body.pack(fill="both", expand=True, padx=16, pady=16)
-        body.bind("<Configure>", lambda event: [
-            child.configure(wraplength=max(260, event.width - 56))
-            for child in body.winfo_children()
-            if isinstance(child, tk.Label) and child.cget("wraplength")
-        ], add="+")
 
         self._about_logo_photo = self._load_logo_photo(max_w=150, max_h=112)
         if self._about_logo_photo is not None:
@@ -2577,7 +2469,9 @@ class ConverterApp:
     def _set_running(self, active):
         self._running = active
         state = "disabled" if active else "normal"
-        self.btn_start.configure(state=state)
+        self.btn_start.configure(
+            state=state, bg=self.DISABLED if active else self.ACCENT
+        )
         self.btn_stop.configure(state="normal" if active else "disabled")
         for widget in (
             self.btn_add_files,
