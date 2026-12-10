@@ -1,6 +1,6 @@
-# Конвертер документов для Windows (`Converter Unified v4.7.6`)
+# Конвертер документов для Windows (`Converter Unified v4.7.7`)
 
-> **Android 4.7.6:** отдельный нативный проект доступен в [`android/`](android/). Android-приложение и [`руководство Android 4.7.6`](android/README.md) синхронизированы с основной версией Converter Unified; клиент сохраняет основные сценарии (PDF, Markdown, OCR, пакетная обработка), но не заменяет Windows-версию полностью: в частности, он не использует Microsoft Word COM и не читает бинарный `.doc`.
+> **Android 4.7.7:** отдельный нативный проект доступен в [`android/`](android/). Android-приложение и [`руководство Android 4.7.7`](android/README.md) синхронизированы с основной версией Converter Unified; клиент сохраняет основные сценарии (PDF, Markdown, OCR, пакетная обработка), но не заменяет Windows-версию полностью: в частности, он не использует Microsoft Word COM и не читает бинарный `.doc`.
 
 **Готовый `.exe` (Python не нужен):** доступны три варианта сборки:
 - **`ConverterUnified-native.exe`** *(**~4.0–4.3 МБ** один файл, старт **~0.1 с**, рекомендуется)* — нативное Windows-приложение на C# (`.NET Framework 4.8` WinForms + CLI, исходники в `native/`) со встроенным Google Chrome `pdfium.dll`, нативными галочками и **перетаскиванием (Drag-and-Drop)** файлов/папок прямо в окно. Собирается за 3 секунды встроенным в Windows `csc.exe` (без Visual Studio и Python): `.\native\build-native.ps1`. Вариант `-SkipPdfium` весит **~120 КБ**.
@@ -19,7 +19,7 @@
 - **Для OCR (распознавания сканов)** при необходимости запустите `.\setup-ocr.ps1` (приложен в релизе). Для текстовых документов Tesseract не нужен.
 - **Локальная сборка `.exe` на Windows** (если не используется GitHub Actions):
   - только нативный ~4 МБ C# `.exe` (Python не нужен): `.\native\build-native.ps1` или `.\scripts\build-windows.ps1 -Mode native`
-  - все 3 сборки + тесты + бенчмарк: `.\scripts\build-windows.ps1 -Benchmark` (добавьте `-PublishTag v4.7.6` для публикации в Releases)
+  - все 3 сборки + тесты + бенчмарк: `.\scripts\build-windows.ps1 -Benchmark` (добавьте `-PublishTag v4.7.7` для публикации в Releases)
   - опциональные тяжёлые Python-пакеты (`numpy`, `opencv-python-headless`, `markitdown`, `python-docx`): `pip install -r requirements-extra.txt` (и `-IncludeExtras` для PyInstaller).
 - **Бенчмарк качества OCR (CER / WER / мс на страницу):** `python benchmarks/ocr_benchmark.py` (подробнее — `benchmarks/README.md`).
 

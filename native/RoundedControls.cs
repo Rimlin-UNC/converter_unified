@@ -54,7 +54,6 @@ namespace ConverterUnified
                 else if (child is RoundedPanel) Apply(child, ((RoundedPanel)child).CornerRadius);
                 else if (child is RoundedGroupBox) Apply(child, ((RoundedGroupBox)child).CornerRadius);
                 else if (child is Button) Apply(child, 8);
-                else if (child is TextBoxBase || child is ComboBox || child is NumericUpDown) Apply(child, 6);
                 else if (child is ListView || child is DataGridView || child is TreeView) Apply(child, 9);
                 else if (child is TabControl || child is GroupBox) Apply(child, 10);
                 ApplyTree(child);

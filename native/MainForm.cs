@@ -498,16 +498,24 @@ namespace ConverterUnified
             // 2. Полоса 6 режимов
             Panel modeBar = new Panel();
             modeBar.Dock = DockStyle.Top;
-            modeBar.Height = 54;
+            modeBar.Height = 60;
             modeBar.Width = 1090;
             modeBar.BackColor = _bg;
-            modeBar.Padding = new Padding(16, 10, 16, 8);
+
+            RoundedPanel modeStrip = new RoundedPanel();
+            modeStrip.Location = new Point(16, 7);
+            modeStrip.Size = new Size(760, 44);
+            modeStrip.BackColor = _surface;
+            modeStrip.BorderColor = _border;
+            modeStrip.CornerRadius = 12;
+            modeStrip.Padding = new Padding(8, 3, 8, 3);
 
             FlowLayoutPanel modeFlow = new FlowLayoutPanel();
             modeFlow.Dock = DockStyle.Fill;
             modeFlow.FlowDirection = FlowDirection.LeftToRight;
             modeFlow.WrapContents = false;
             modeFlow.AutoScroll = false;
+            modeFlow.BackColor = _surface;
 
             AddModeButton(modeFlow, "word", "Word → PDF", 118);
             AddModeButton(modeFlow, "pdf", "PDF → Скан", 112);
@@ -515,7 +523,8 @@ namespace ConverterUnified
             AddModeButton(modeFlow, "merge", "Склеить PDF", 116);
             AddModeButton(modeFlow, "split", "Разделить PDF", 126);
             AddModeButton(modeFlow, "md", "→ Markdown", 114);
-            modeBar.Controls.Add(modeFlow);
+            modeStrip.Controls.Add(modeFlow);
+            modeBar.Controls.Add(modeStrip);
 
             // 3. Нижняя строка авторства (footer)
             Panel footer = new Panel();
@@ -568,15 +577,18 @@ namespace ConverterUnified
             bottomPanel.Padding = new Padding(16, 8, 16, 10);
             bottomPanel.BackColor = _bg;
 
-            Panel actionRow = new Panel();
+            Panel actionRow = new RoundedPanel();
             actionRow.Dock = DockStyle.Top;
-            actionRow.Height = 44;
+            actionRow.Height = 54;
             actionRow.Width = 1058;
+            actionRow.BackColor = _surface;
+            ((RoundedPanel)actionRow).BorderColor = _border;
+            ((RoundedPanel)actionRow).CornerRadius = 12;
 
             _btnRun = new RoundedButton();
             _btnRun.Text = "▶  Запустить";
             _btnRun.Size = new Size(158, 36);
-            _btnRun.Location = new Point(0, 4);
+            _btnRun.Location = new Point(12, 9);
             _btnRun.FlatStyle = FlatStyle.Flat;
             _btnRun.FlatAppearance.BorderSize = 0;
             _btnRun.BackColor = _accent;
@@ -590,42 +602,42 @@ namespace ConverterUnified
 
             _btnPause = MakeSmallButton("⏸ Пауза", 94);
             _btnPause.Height = 36;
-            _btnPause.Location = new Point(166, 4);
+            _btnPause.Location = new Point(178, 9);
             _btnPause.Enabled = false;
             _btnPause.Click += delegate { TogglePause(); };
             actionRow.Controls.Add(_btnPause);
 
             _btnStop = MakeSmallButton("■ Стоп", 80);
             _btnStop.Height = 36;
-            _btnStop.Location = new Point(266, 4);
+            _btnStop.Location = new Point(278, 9);
             _btnStop.Enabled = false;
             _btnStop.Click += delegate { RequestStop(); };
             actionRow.Controls.Add(_btnStop);
 
             _btnRetryFailed = MakeSmallButton("↻ Повторить ошибки", 142);
             _btnRetryFailed.Height = 36;
-            _btnRetryFailed.Location = new Point(354, 4);
+            _btnRetryFailed.Location = new Point(366, 9);
             _btnRetryFailed.Enabled = false;
             _btnRetryFailed.Click += delegate { RetryFailedItems(); };
             actionRow.Controls.Add(_btnRetryFailed);
 
             _btnExportCsv = MakeSmallButton("Отчёт CSV", 92);
             _btnExportCsv.Height = 36;
-            _btnExportCsv.Location = new Point(502, 4);
+            _btnExportCsv.Location = new Point(514, 9);
             _btnExportCsv.Enabled = false;
             _btnExportCsv.Click += delegate { ExportCsvReportDialog(); };
             actionRow.Controls.Add(_btnExportCsv);
 
             _btnOpenOut = MakeSmallButton("Открыть папку", 112);
             _btnOpenOut.Height = 36;
-            _btnOpenOut.Location = new Point(600, 4);
+            _btnOpenOut.Location = new Point(612, 9);
             _btnOpenOut.Enabled = false;
             _btnOpenOut.Click += delegate { OpenLastOutputFolder(); };
             actionRow.Controls.Add(_btnOpenOut);
 
             _progress = new RoundedProgressBar();
-            _progress.Location = new Point(722, 8);
-            _progress.Size = new Size(actionRow.Width - 726, 14);
+            _progress.Location = new Point(742, 16);
+            _progress.Size = new Size(actionRow.Width - 758, 12);
             _progress.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             _progress.Minimum = 0;
             _progress.Maximum = 100;
@@ -638,8 +650,8 @@ namespace ConverterUnified
             _lblProgress.Text = "Ожидание файлов";
             _lblProgress.ForeColor = _textMuted;
             _lblProgress.Font = new Font("Segoe UI", 8.2f);
-            _lblProgress.Location = new Point(722, 26);
-            _lblProgress.Size = new Size(actionRow.Width - 726, 16);
+            _lblProgress.Location = new Point(742, 32);
+            _lblProgress.Size = new Size(actionRow.Width - 758, 15);
             _lblProgress.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             _lblProgress.AutoEllipsis = true;
             actionRow.Controls.Add(_lblProgress);
@@ -840,6 +852,7 @@ namespace ConverterUnified
             Controls.Add(modeBar);
             Controls.Add(header);
             ApplyControlStyles(this);
+            WrapInputControls(this);
         }
 
         private void ApplyControlStyles(Control parent)
@@ -854,7 +867,6 @@ namespace ConverterUnified
                     textBox.BackColor = _surfaceAlt;
                     textBox.ForeColor = _textPrimary;
                     textBox.Font = new Font("Segoe UI", 9.0f);
-                    RoundedControls.Apply(textBox, 6);
                 }
                 ComboBox combo = control as ComboBox;
                 if (combo != null)
@@ -863,7 +875,6 @@ namespace ConverterUnified
                     combo.BackColor = _surfaceAlt;
                     combo.ForeColor = _textPrimary;
                     combo.Font = new Font("Segoe UI", 9.0f);
-                    RoundedControls.Apply(combo, 6);
                 }
                 NumericUpDown numeric = control as NumericUpDown;
                 if (numeric != null)
@@ -872,7 +883,6 @@ namespace ConverterUnified
                     numeric.BackColor = _surfaceAlt;
                     numeric.ForeColor = _textPrimary;
                     numeric.Font = new Font("Segoe UI", 9.0f);
-                    RoundedControls.Apply(numeric, 6);
                 }
                 CheckBox check = control as CheckBox;
                 if (check != null)
@@ -889,6 +899,53 @@ namespace ConverterUnified
                     radio.Font = new Font("Segoe UI", 8.8f);
                 }
                 ApplyControlStyles(control);
+            }
+        }
+
+        private void WrapInputControls(Control parent)
+        {
+            if (parent == null) return;
+            Control[] children = new Control[parent.Controls.Count];
+            parent.Controls.CopyTo(children, 0);
+            for (int i = 0; i < children.Length; i++)
+            {
+                Control control = children[i];
+                if (control == null || control.IsDisposed) continue;
+                TextBoxBase textBox = control as TextBoxBase;
+                ComboBox combo = control as ComboBox;
+                NumericUpDown numeric = control as NumericUpDown;
+                bool wrap = (textBox != null && control != _logBox && !textBox.Multiline) ||
+                    combo != null || numeric != null;
+                if (!wrap)
+                {
+                    WrapInputControls(control);
+                    continue;
+                }
+
+                Control owner = control.Parent;
+                if (owner == null) continue;
+                int zIndex = owner.Controls.GetChildIndex(control);
+                Rectangle bounds = control.Bounds;
+                bounds.Height = Math.Max(24, bounds.Height);
+                RoundedPanel shell = new RoundedPanel();
+                shell.Bounds = bounds;
+                shell.Anchor = control.Anchor;
+                shell.Margin = control.Margin;
+                shell.Padding = new Padding(2, 1, 2, 1);
+                shell.BackColor = _surfaceAlt;
+                shell.BorderColor = _border;
+                shell.CornerRadius = 7;
+                shell.BorderThickness = 1;
+
+                if (textBox != null) textBox.BorderStyle = BorderStyle.None;
+                if (numeric != null) numeric.BorderStyle = BorderStyle.None;
+                if (combo != null) combo.FlatStyle = FlatStyle.Flat;
+                control.BackColor = _surfaceAlt;
+                control.Dock = DockStyle.Fill;
+                owner.Controls.Remove(control);
+                shell.Controls.Add(control);
+                owner.Controls.Add(shell);
+                owner.Controls.SetChildIndex(shell, Math.Min(zIndex, owner.Controls.Count - 1));
             }
         }
 
