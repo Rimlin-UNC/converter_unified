@@ -180,6 +180,26 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("Color.White, Color.FromArgb(174, 176, 184)", rounded)
         self.assertIn("Color.Black, Color.FromArgb(110, 110, 115)", rounded)
 
+    def test_custom_checkbox_clears_opaque_background_between_paints(self):
+        rounded = (NATIVE_DIR / "RoundedControls.cs").read_text(encoding="utf-8")
+        checkbox = rounded.split("internal sealed class RoundedCheckBox", 1)[1].split(
+            "internal sealed class RoundedInputPanel", 1
+        )[0]
+        constructor = checkbox.split("public RoundedCheckBox()", 1)[1].split(
+            "protected override void OnKeyDown", 1
+        )[0]
+        background = checkbox.split("protected override void OnPaintBackground(PaintEventArgs e)", 1)[1].split(
+            "protected override void OnPaint(PaintEventArgs e)", 1
+        )[0]
+
+        # CheckBox/ButtonBase defaults to Opaque, which prevents OnPaintBackground
+        # from clearing previous glyphs when this control performs custom painting.
+        self.assertIn("SetStyle(ControlStyles.Opaque, false);", constructor)
+        self.assertRegex(
+            background,
+            r"if \(BackColor\.A < 255\)\s*\{\s*base\.OnPaintBackground\(e\);\s*return;\s*\}",
+        )
+
     def test_dpi_manifest_and_rounded_control_accessibility_contracts(self):
         manifest_path = NATIVE_DIR / "app.manifest"
         self.assertTrue(manifest_path.is_file())
@@ -319,8 +339,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("Из кэша:", batch_cs)
         self.assertIn("RuntimeProfile.RequireValid()", batch_cs)
 
-        # Версия 4.9.12 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
-        self.assertIn('Version = "4.9.12"', models_cs)
+        # Версия 4.9.13 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
+        self.assertIn('Version = "4.9.13"', models_cs)
         self.assertIn("WordComSession", word_cs)
         self.assertIn("PdfiumLock", pdf_cs)
         self.assertIn("SplitPdfLossless", pdf_cs)

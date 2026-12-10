@@ -1229,8 +1229,13 @@ namespace ConverterUnified
             FlatStyle = FlatStyle.Flat;
             UseVisualStyleBackColor = false;
             if (CornerRadiusTokens.Enabled)
+            {
                 SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint
                     | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+                // ButtonBase sets Opaque, which skips OnPaintBackground. Clear it so each
+                // repaint erases the previous glyphs and caption before our custom paint.
+                SetStyle(ControlStyles.Opaque, false);
+            }
             MouseEnter += delegate { _hovered = true; Invalidate(); };
             MouseLeave += delegate { _hovered = false; _pressed = false; Invalidate(); };
             MouseDown += delegate { _pressed = true; Invalidate(); };
@@ -1264,7 +1269,11 @@ namespace ConverterUnified
         protected override void OnPaintBackground(PaintEventArgs e)
         {
             if (!CornerRadiusTokens.Enabled) { base.OnPaintBackground(e); return; }
-            if (BackColor.A == 0) return;
+            if (BackColor.A < 255)
+            {
+                base.OnPaintBackground(e);
+                return;
+            }
             using (SolidBrush brush = new SolidBrush(BackColor)) e.Graphics.FillRectangle(brush, ClientRectangle);
         }
 
