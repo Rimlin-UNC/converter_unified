@@ -146,7 +146,7 @@ namespace ConverterUnified
         {
             ProcessStartInfo psi = new ProcessStartInfo();
             psi.FileName = exe;
-            psi.Arguments = "\"" + png + "\" stdout " + (string.IsNullOrEmpty(tessdata) ? "" : "--tessdata-dir \"" + tessdata + "\" ") + "-l " + language + " --psm 3 tsv";
+            psi.Arguments = "\"" + png + "\" stdout " + (string.IsNullOrEmpty(tessdata) ? "" : "--tessdata-dir \"" + tessdata + "\" ") + "-l " + language + " --psm 3 -c tessedit_create_tsv=1";
             psi.UseShellExecute = false; psi.CreateNoWindow = true;
             psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
             psi.EnvironmentVariables["OMP_THREAD_LIMIT"] = "2";
