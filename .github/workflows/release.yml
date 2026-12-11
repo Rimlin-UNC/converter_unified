@@ -145,9 +145,22 @@ jobs:
           CONVERTER_SIGN_PFX: ${{ secrets.CONVERTER_SIGN_PFX }}
           CONVERTER_SIGN_PFX_PASSWORD: ${{ secrets.CONVERTER_SIGN_PFX_PASSWORD }}
         run: |
-          $tag = if ($env:REF_TYPE -eq 'tag') { $env:REF_NAME } else { $env:INPUT_TAG }
-          if (-not $tag) { throw 'Release tag is empty' }
-          .\installer\build-installer.ps1 -Version ($tag -replace '^v', '')
+          Write-Host "::notice::REF_TYPE=[$($env:REF_TYPE)] REF_NAME=[$($env:REF_NAME)] INPUT_TAG=[$($env:INPUT_TAG)]"
+          $tag = "$($env:INPUT_TAG)"
+          if ($env:REF_TYPE -eq 'tag') { $tag = "$($env:REF_NAME)" }
+          if ([string]::IsNullOrWhiteSpace($tag)) { Write-Host '::error::Release tag is empty'; exit 1 }
+          $ver = $tag -replace '^v', ''
+          Write-Host "::notice::build-installer -Version $ver (start)"
+          try {
+            & .\installer\build-installer.ps1 -Version $ver
+            $code = $LASTEXITCODE
+          } catch {
+            Write-Host "::error::build-installer exception: $($_.Exception.Message) @ line $($_.InvocationInfo.ScriptLineNumber)"
+            exit 1
+          }
+          Write-Host "::notice::build-installer returned: $code"
+          if ($code -ne 0) { Write-Host "::error::build-installer exit code $code"; exit $code }
+          exit 0
 
       - name: Package release assets and checksums
         shell: pwsh
