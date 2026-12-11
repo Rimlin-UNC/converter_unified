@@ -119,8 +119,20 @@ jobs:
           CONVERTER_SIGN_PFX: ${{ secrets.CONVERTER_SIGN_PFX }}
           CONVERTER_SIGN_PFX_PASSWORD: ${{ secrets.CONVERTER_SIGN_PFX_PASSWORD }}
         run: |
-          & .\scripts\sign.ps1 -Paths 'dist_native\ConverterUnified-native.exe','dist_onefile\ConverterUnified.exe','dist_onedir\ConverterUnified\ConverterUnified.exe' -Description 'Converter Unified'
-          if ($LASTEXITCODE -gt 1) { exit $LASTEXITCODE }
+          $hasCertCfg = -not [string]::IsNullOrWhiteSpace($env:CONVERTER_SIGN_THUMBPRINT) -or -not [string]::IsNullOrWhiteSpace($env:CONVERTER_SIGN_PFX)
+          Write-Host "::notice::Сертификат подписи настроен: $hasCertCfg"
+          if (-not $hasCertCfg) {
+            Write-Host '::notice::Подпись пропущена — сертификат не настроен (по ТЗ подпись опциональна).'
+            exit 0
+          }
+          try {
+            & .\scripts\sign.ps1 -Paths 'dist_native\ConverterUnified-native.exe','dist_onefile\ConverterUnified.exe','dist_onedir\ConverterUnified\ConverterUnified.exe' -Description 'Converter Unified' -Required
+            $code = $LASTEXITCODE
+          } catch {
+            Write-Host "::error::sign.ps1 threw: $($_.Exception.Message)"
+            exit 1
+          }
+          if ($code -ne 0) { Write-Host "::error::sign.ps1 failed: $code"; exit $code }
           exit 0
 
       - name: Build MSI installer and native portable bundle

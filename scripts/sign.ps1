@@ -73,30 +73,40 @@ if ($resolved.Count -eq 0) {
 }
 
 # Аргументы сертификата (пароль не попадает в логи: передаётся аргументом без эха)
-$certArgs = @()
+$certArgSets = @()
 if (-not [string]::IsNullOrWhiteSpace($PfxPath)) {
     if (-not (Test-Path -LiteralPath $PfxPath)) { throw "PFX-сертификат не найден: $PfxPath" }
-    $certArgs = @("/f", $PfxPath)
+    $one = @("/f", $PfxPath)
     if (-not [string]::IsNullOrWhiteSpace($PfxPassword)) {
-        $certArgs += @("/p", $PfxPassword)
+        $one += @("/p", $PfxPassword)
     }
+    $certArgSets = @($one)
 } else {
-    $certArgs = @("/sha1", $Thumbprint, "/sm")
+    # Отпечаток ищем в LocalMachine\My, затем в CurrentUser\My (сертификат Заказчика может быть в любом).
+    $certArgSets = @(
+        @("/sha1", $Thumbprint, "/sm"),
+        @("/sha1", $Thumbprint, "/s", "My")
+    )
 }
 
 foreach ($file in $resolved) {
     Write-Host "Подпись: $file" -ForegroundColor Cyan
-    $signArgs = @(
-        "sign",
-        "/fd", "SHA256",
-        "/td", "SHA256",
-        "/tr", $TimestampUrl,
-        "/d", $Description,
-        "/du", $DescriptionUrl
-    ) + $certArgs + @($file)
-    & $signtool @signArgs
-    if ($LASTEXITCODE -ne 0) {
-        throw "signtool sign завершился с ошибкой (код $LASTEXITCODE): $file"
+    $signed = $false
+    foreach ($certArgs in $certArgSets) {
+        $signArgs = @(
+            "sign",
+            "/fd", "SHA256",
+            "/td", "SHA256",
+            "/tr", $TimestampUrl,
+            "/d", $Description,
+            "/du", $DescriptionUrl
+        ) + $certArgs + @($file)
+        & $signtool @signArgs
+        if ($LASTEXITCODE -eq 0) { $signed = $true; break }
+        Write-Host "signtool (хранилище $($certArgs -join ' ')): код $LASTEXITCODE — пробую следующее хранилище." -ForegroundColor Yellow
+    }
+    if (-not $signed) {
+        throw "signtool sign завершился с ошибкой во всех хранилищах: $file (отпечаток $($Thumbprint.Substring(0, [Math]::Min(8, $Thumbprint.Length)))...)"
     }
     & $signtool verify /pa /all $file
     if ($LASTEXITCODE -ne 0) {
