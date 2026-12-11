@@ -554,7 +554,7 @@ namespace ConverterUnified
             // 2. Полоса 6 режимов
             RoundedPanel modeBar = new RoundedPanel();
             modeBar.Dock = DockStyle.Top;
-            modeBar.Height = 60;
+            modeBar.Height = 76;
             modeBar.Width = 1090;
             modeBar.BackColor = _surface;
             modeBar.BorderColor = _border;

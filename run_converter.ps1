@@ -215,8 +215,8 @@ try {
     $pyArgs = @($pythonScript, "--filelist", $listFile)
 
     if ($Mode) {
-        if ($Mode -notin @('word', 'pdf', 'md', 'compress')) {
-            throw "Неизвестный режим -Mode '$Mode' (ожидается: word, pdf, md, compress)"
+        if ($Mode -notin @('word', 'pdf', 'md', 'compress', 'pdfdocx', 'pdfxlsx')) {
+            throw "Неизвестный режим -Mode '$Mode' (ожидается: word, pdf, md, compress, pdfdocx, pdfxlsx)"
         }
         $pyArgs += @("--mode", $Mode)
     }

@@ -114,7 +114,10 @@ object PdfOfficeExporter {
                 emit("<row r=\"${rowIndex + 1}\">")
                 val cells = sortedMapOf<Int, String>()
                 row.forEach { cell ->
-                    val col = columns.indices.minByOrNull { kotlin.math.abs(columns[it] - cell.x) } ?: 0
+                    val found = columns.binarySearch(cell.x)
+                    val pos = if (found >= 0) found else -found - 1
+                    val upper = pos.coerceAtMost(columns.lastIndex)
+                    val col = if (pos > 0 && kotlin.math.abs(columns[pos - 1] - cell.x) <= kotlin.math.abs(columns[upper] - cell.x)) pos - 1 else upper
                     cells[col] = listOfNotNull(cells[col], cell.text).joinToString(" ")
                     require(cells.getValue(col).length <= 32767) { "Текст ячейки превышает ограничение Excel (32767 символов)" }
                 }

@@ -141,8 +141,10 @@ namespace ConverterUnified
                         SortedDictionary<int, string> values = new SortedDictionary<int, string>();
                         foreach (OfficeCell cell in pages[p][r])
                         {
-                            int best = 0; double distance = double.MaxValue;
-                            for (int c = 0; c < cols.Count; c++) if (Math.Abs(cols[c] - cell.X) < distance) { best = c; distance = Math.Abs(cols[c] - cell.X); }
+                            int pos = cols.BinarySearch(cell.X);
+                            if (pos < 0) pos = ~pos;
+                            int best = Math.Min(pos, cols.Count - 1);
+                            if (pos > 0 && Math.Abs(cols[pos - 1] - cell.X) <= Math.Abs(cols[best] - cell.X)) best = pos - 1;
                             string old; values.TryGetValue(best, out old);
                             values[best] = old == null ? cell.Text : old + " " + cell.Text;
                             if (values[best].Length > 32767) throw new InvalidOperationException("Ячейка превышает ограничение Excel");

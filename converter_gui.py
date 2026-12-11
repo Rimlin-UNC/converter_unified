@@ -50,6 +50,8 @@ MODE_ITEMS = [
         "Конвертировать в Markdown",
         "Word, PDF (текст + OCR сканов), HTML, TXT, EPUB",
     ),
+    ("pdfdocx", "PDF → Word", "Только текстовые PDF; DOCX без точной вёрстки"),
+    ("pdfxlsx", "PDF → Excel", "Только текстовые PDF; таблицы приблизительные"),
 ]
 
 MODE_TITLES = {key: title for key, title, _ in MODE_ITEMS}
@@ -246,6 +248,8 @@ def is_entry_compatible(entry, mode):
     """Проверяет, подходит ли файл под выбранный режим обработки."""
     if mode == "word":
         return entry.category == "word"
+    if mode in ("pdfdocx", "pdfxlsx"):
+        return entry.category == "pdf"
     if mode == "pdf":
         return entry.category == "pdf" and (entry.explicit or not entry.is_scan_artifact)
     if mode == "compress":
@@ -1759,6 +1763,11 @@ class ConverterApp:
                 style="Card.TCheckbutton",
             ).grid(row=6, column=0, columnspan=4, sticky="w", pady=2)
 
+        elif mode in ("pdfdocx", "pdfxlsx"):
+            ttk.Label(self.params_col,
+                      text="Только текстовые PDF. Изображения и оформление не сохраняются; таблицы определяются приблизительно. Сканы и зашифрованные PDF не поддерживаются.",
+                      style="Card.TLabel", justify="left", wraplength=520).grid(row=1, column=0, columnspan=4, sticky="nw", pady=4)
+
         elif mode == "compress":
             info_text = (
                 "Режим структурной оптимизации PDF без пересжатия страниц:\n\n"
@@ -2628,6 +2637,27 @@ class ConverterApp:
                 self._ui_queue.put(("done", (0, 0, 0, False, 0.0)))
                 return
 
+            if mode in ("pdfdocx", "pdfxlsx"):
+                started = time.monotonic()
+                success = 0
+                for index, source in enumerate(existing_files):
+                    if self._cancel_event.is_set():
+                        break
+                    try:
+                        output = cu.pdf_to_office(source, excel=mode == "pdfxlsx", cancel_event=self._cancel_event)
+                        success += 1
+                        log(f"✅ {source.name} → {output.name}")
+                        ok, message = True, "успешно"
+                    except InterruptedError:
+                        break
+                    except Exception as exc:
+                        log(f"❌ {source.name}: {exc}")
+                        ok, message = False, str(exc)
+                    on_progress(index + 1, len(existing_files), ok, source.name, message, False)
+                self._ui_queue.put(("done", (len(existing_files), success, 0,
+                                           self._cancel_event.is_set(), time.monotonic() - started)))
+                return
+
             if mode == "compress":
                 started = time.monotonic()
                 rc = cu.compress_batch(
@@ -2879,7 +2909,7 @@ def launch_gui(initial_paths=None, smoke_test=False):
             app._update_summary_and_button()
             assert len(app.model.get_runnable_files("word")) == 1
             app._append_log("💾 Проверка non-BMP 📄 📁 🔄")
-        for mode in ("word", "pdf", "compress", "md"):
+        for mode in ("word", "pdf", "compress", "md", "pdfdocx", "pdfxlsx"):
             app.mode_var.set(mode)
             app._on_mode_change()
             if mode == "word":

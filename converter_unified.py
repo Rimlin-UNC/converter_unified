@@ -89,6 +89,7 @@ if sys.stderr is not None and hasattr(sys.stderr, 'reconfigure'):
     except Exception:
         pass
 
+import bisect
 import csv
 import html as html_lib
 from html.parser import HTMLParser
@@ -654,7 +655,7 @@ def reserve_markdown_path(source):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "4.9.14"
+VERSION = "5.9.15"
 WORD_SESSION_RECYCLE_EVERY = 50
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
@@ -3999,6 +4000,145 @@ def ask_source_mode_interactive():
 
 
 # ============================================================
+# PDF text layer -> lightweight OOXML (no Office or extra libraries).
+# ============================================================
+def _office_xml(text):
+    text = ''.join(c for c in str(text)
+                   if ord(c) in (9, 10, 13) or 32 <= ord(c) <= 0xD7FF
+                   or 0xE000 <= ord(c) <= 0xFFFD or 0x10000 <= ord(c) <= 0x10FFFF)
+    return html_lib.escape(text, quote=True)
+
+
+def _office_column(index):
+    value = ''
+    index += 1
+    while index:
+        index, remainder = divmod(index - 1, 26)
+        value = chr(65 + remainder) + value
+    return value
+
+
+def _office_rows(words):
+    # Merge neighbouring words; wide gaps are treated as tentative table columns.
+    lines = []
+    for word in sorted(words, key=lambda w: ((w[1] + w[3]) / 2, w[0])):
+        center = (word[1] + word[3]) / 2
+        if not lines or abs(lines[-1][0][1] - center) > max(2, (word[3] - word[1]) * .5):
+            lines.append([(word, center)])
+        else:
+            lines[-1].append((word, center))
+    rows = []
+    for line in lines:
+        cells = []
+        for word, _ in sorted(line, key=lambda v: v[0][0]):
+            x0, y0, x1, y1, text = word[:5]
+            if not text.strip():
+                continue
+            if cells and x0 - cells[-1][2] <= max(9, (y1 - y0) * .9):
+                cells[-1][1] += ' ' + text
+                cells[-1][2] = x1
+            else:
+                cells.append([x0, text, x1])
+        if cells:
+            rows.append([(x, text) for x, text, _ in cells])
+    return rows
+
+
+def _write_office_zip(archive, pages, excel, cancelled):
+    ns = 'http://schemas.openxmlformats.org/'
+    package = 'http://schemas.openxmlformats.org/package/2006/'
+    defaults = ('<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                '<Default Extension="xml" ContentType="application/xml"/>')
+    if not excel:
+        types = '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        target = 'word/document.xml'
+    else:
+        types = '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' + ''.join(
+            f'<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            for i in range(1, len(pages) + 1))
+        target = 'xl/workbook.xml'
+    archive.writestr('[Content_Types].xml', f'<Types xmlns="{package}content-types">{defaults}{types}</Types>')
+    archive.writestr('_rels/.rels', f'<Relationships xmlns="{package}relationships"><Relationship Id="rId1" Type="{ns}officeDocument/2006/relationships/officeDocument" Target="{target}"/></Relationships>')
+    if not excel:
+        with archive.open('word/document.xml', 'w') as out:
+            def emit(s): out.write(s.encode('utf-8'))
+            emit(f'<w:document xmlns:w="{ns}wordprocessingml/2006/main"><w:body>')
+            for i, rows in enumerate(pages):
+                if cancelled(): raise InterruptedError('Обработка отменена')
+                if i: emit('<w:p><w:r><w:br w:type="page"/></w:r></w:p>')
+                for row in rows:
+                    if cancelled(): raise InterruptedError('Обработка отменена')
+                    emit('<w:p><w:r><w:t xml:space="preserve">' + _office_xml('  '.join(cell[1] for cell in row)) + '</w:t></w:r></w:p>')
+            emit('<w:sectPr/></w:body></w:document>')
+        return
+    sheets = ''.join(f'<sheet name="Страница {i}" sheetId="{i}" r:id="rId{i}"/>' for i in range(1, len(pages) + 1))
+    relationships = ''.join(f'<Relationship Id="rId{i}" Type="{ns}officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{i}.xml"/>' for i in range(1, len(pages) + 1))
+    archive.writestr('xl/workbook.xml', f'<workbook xmlns="{ns}spreadsheetml/2006/main" xmlns:r="{ns}officeDocument/2006/relationships"><sheets>{sheets}</sheets></workbook>')
+    archive.writestr('xl/_rels/workbook.xml.rels', f'<Relationships xmlns="{package}relationships">{relationships}</Relationships>')
+    for i, rows in enumerate(pages, 1):
+        if cancelled(): raise InterruptedError('Обработка отменена')
+        columns = []
+        for x in sorted(cell[0] for row in rows for cell in row):
+            if not columns or x - columns[-1] >= 8: columns.append(x)
+        if len(columns) > 16384 or len(rows) > 1048576:
+            raise ValueError('Таблица превышает ограничения Excel')
+        with archive.open(f'xl/worksheets/sheet{i}.xml', 'w') as out:
+            def emit(s): out.write(s.encode('utf-8'))
+            emit(f'<worksheet xmlns="{ns}spreadsheetml/2006/main"><sheetData>')
+            for r, row in enumerate(rows, 1):
+                if cancelled(): raise InterruptedError('Обработка отменена')
+                values = {}
+                for x, text in row:
+                    pos = bisect.bisect_left(columns, x)
+                    col = min((c for c in (pos - 1, pos) if 0 <= c < len(columns)), key=lambda c: abs(columns[c] - x))
+                    values[col] = (values[col] + ' ' if col in values else '') + text
+                    if len(values[col]) > 32767: raise ValueError('Ячейка превышает ограничение Excel')
+                emit(f'<row r="{r}">')
+                for col, text in sorted(values.items()):
+                    emit(f'<c r="{_office_column(col)}{r}" t="inlineStr"><is><t xml:space="preserve">{_office_xml(text)}</t></is></c>')
+                emit('</row>')
+            emit('</sheetData></worksheet>')
+
+
+def pdf_to_office(source, excel=False, output_dir=None, cancel_event=None):
+    """Create DOCX/XLSX from text pages. Preserve the input and existing outputs."""
+    pdf = _ensure_fitz()
+    source = Path(source)
+    cancelled = lambda: cancel_event is not None and cancel_event.is_set()
+    pages = []
+    with pdf.open(str(source)) as doc:
+        if doc.needs_pass or doc.is_encrypted or (doc.metadata and doc.metadata.get('encryption')):
+            raise ValueError('Зашифрованный PDF не поддерживается')
+        if not doc.permissions & pdf.PDF_PERM_COPY:
+            raise ValueError('Извлечение текста из PDF запрещено')
+        if not doc.page_count: raise ValueError('PDF не содержит страниц')
+        for i, page in enumerate(doc):
+            if cancelled(): raise InterruptedError('Обработка отменена')
+            rows = _office_rows(page.get_text('words', sort=True))
+            if not rows:
+                raise ValueError(f'На странице {i + 1} нет текстового слоя; сканы не поддерживаются')
+            pages.append(rows)
+    directory = Path(output_dir) if output_dir else source.parent
+    directory.mkdir(parents=True, exist_ok=True)
+    target = reserve_output_path(directory, source.stem, '.xlsx' if excel else '.docx')
+    temp = None
+    try:
+        fd, name = tempfile.mkstemp(prefix='.cu_office_', suffix='.tmp', dir=str(directory))
+        temp = Path(name)
+        with os.fdopen(fd, 'w+b') as output:
+            with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED) as archive:
+                _write_office_zip(archive, pages, excel, cancelled)
+        if cancelled(): raise InterruptedError('Обработка отменена')
+        os.replace(str(temp), str(target))
+        return target
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    finally:
+        if temp is not None: temp.unlink(missing_ok=True)
+
+
+# ============================================================
 # Многопоточная обработка
 # ============================================================
 def process_single_task(task, dpi, quality, grayscale, ocr_engine,
@@ -4426,9 +4566,9 @@ def main(argv=None):
     parser.add_argument('files', nargs='*',
                         help='Файлы и/или папки для обработки')
     parser.add_argument('--mode',
-                        choices=['word', 'pdf', 'md', 'compress', 'merge', 'split'],
+                        choices=['word', 'pdf', 'md', 'compress', 'merge', 'split', 'pdfdocx', 'pdfxlsx'],
                         default=None,
-                        help='word | pdf | md | compress | merge (склеить PDF) | split (разделить PDF)')
+                        help='word | pdf | md | compress | merge | split | pdfdocx | pdfxlsx')
     parser.add_argument('--word-mode',
                         choices=['normal', 'scan', 'safe-flatten',
                                  'safe-asis', 'safe-transparent'],
@@ -4619,6 +4759,21 @@ def main(argv=None):
         paths = [folder_input if folder_input else "."]
 
     scan_result = scan_paths(paths, compress=(args.mode in ('compress', 'merge', 'split')))
+    if args.mode in ('pdfdocx', 'pdfxlsx'):
+        pdfs = scan_result['pdf']
+        if not pdfs:
+            print("❌ PDF-файлы не найдены.")
+            return 1
+        failed = 0
+        for source in pdfs:
+            try:
+                output = pdf_to_office(source, excel=args.mode == 'pdfxlsx', output_dir=args.output)
+                print(f"✅ {source.name} → {output}")
+            except Exception as exc:
+                failed += 1
+                print(f"❌ {source.name}: {exc}")
+        return 1 if failed else 0
+
     if args.mode == 'compress':
         try:
             return compress_batch(scan_result['pdf'])

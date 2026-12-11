@@ -1,6 +1,6 @@
-# Конвертер документов для Windows (`Converter Unified v4.9.14`)
+# Конвертер документов для Windows (`Converter Unified v5.9.15`)
 
-> **Android 4.9.14:** отдельный нативный проект доступен в [`android/`](android/). Android-приложение и [`руководство Android 4.9.14`](android/README.md) синхронизированы с основной версией Converter Unified; клиент сохраняет основные сценарии (PDF, Markdown, OCR, пакетная обработка), но не заменяет Windows-версию полностью: в частности, он не использует Microsoft Word COM и не читает бинарный `.doc`.
+> **Android 5.9.15:** отдельный нативный проект доступен в [`android/`](android/). Android-приложение и [`руководство Android 5.9.15`](android/README.md) синхронизированы с основной версией Converter Unified; клиент сохраняет основные сценарии (PDF, Markdown, OCR, пакетная обработка), но не заменяет Windows-версию полностью: в частности, он не использует Microsoft Word COM и не читает бинарный `.doc`.
 
 **Готовый `.exe` (Python не нужен):** доступны три варианта сборки:
 - **`ConverterUnified-native.exe`** *(**~4.0–4.3 МБ** один файл, старт **~0.1 с**, рекомендуется)* — нативное Windows-приложение на C# (`.NET Framework 4.8` WinForms + CLI, исходники в `native/`) со встроенным Google Chrome `pdfium.dll`, нативными галочками и **перетаскиванием (Drag-and-Drop)** файлов/папок прямо в окно. Собирается за 3 секунды встроенным в Windows `csc.exe` (без Visual Studio и Python): `.\native\build-native.ps1`. Вариант `-SkipPdfium` весит **~120 КБ**.
@@ -19,7 +19,7 @@
 - **Для OCR (распознавания сканов)** при необходимости запустите `.\setup-ocr.ps1` (приложен в релизе). Для текстовых документов Tesseract не нужен.
 - **Локальная сборка `.exe` на Windows** (если не используется GitHub Actions):
   - только нативный ~4 МБ C# `.exe` (Python не нужен): `.\native\build-native.ps1` или `.\scripts\build-windows.ps1 -Mode native`
-  - все 3 сборки + тесты + бенчмарк: `.\scripts\build-windows.ps1 -Benchmark` (добавьте `-PublishTag v4.9.14` для публикации в Releases)
+  - все 3 сборки + тесты + бенчмарк: `.\scripts\build-windows.ps1 -Benchmark` (добавьте `-PublishTag v5.9.15` для публикации в Releases)
   - опциональные тяжёлые Python-пакеты (`numpy`, `opencv-python-headless`, `markitdown`, `python-docx`): `pip install -r requirements-extra.txt` (и `-IncludeExtras` для PyInstaller).
 - **Бенчмарк качества OCR (CER / WER / мс на страницу):** `python benchmarks/ocr_benchmark.py` (подробнее — `benchmarks/README.md`).
 
@@ -38,6 +38,10 @@ $LASTEXITCODE
 Для распознавания сканов дополнительно запустите `.\setup-ocr.ps1` из PowerShell. Если Tesseract не установлен, сценарию нужен Chocolatey и права администратора для установки движка. При уже установленном Tesseract достаточно обычного PowerShell: сценарий скачает модели `rus` и `eng` в `%LOCALAPPDATA%\ConverterUnified\tessdata`. Нужен интернет. Используйте ту же учётную запись, из которой запускаете конвертер. Существующий `TESSDATA_PREFIX` имеет приоритет. Для текстовых документов этот шаг не нужен. Для экспорта Word в PDF отдельно требуется настольный Microsoft Word: установщик его не скачивает.
 
 Чтобы отделить сбой запуска от сбоя конвертации, повторите команду без PowerShell-лаунчера: `python converter_unified.py --auto --mode md "C:\Документы\Пример.txt"`. Ненулевой код означает ошибку. Начинайте с копии одного документа в доступной для записи папке.
+
+## PDF → Word / Excel
+
+Выберите **PDF → Word** или **PDF → Excel** в Windows или Android. В CLI Windows используйте `--mode pdfdocx` либо `--mode pdfxlsx`. Обрабатываются только PDF с текстовым слоем; на Android и в нативной версии используются уже встроенные PDFBox/PDFium, в Python — уже используемый PyMuPDF. Новых тяжёлых зависимостей нет. На каждую страницу PDF создаётся отдельный лист XLSX; столбцы определяются приблизительно по положению текста. Сложная вёрстка, изображения и форматирование не сохраняются; сканы и шифрованные файлы не поддерживаются. Сверяйте результат с оригиналом.
 
 ## План дальнейшей разработки
 
