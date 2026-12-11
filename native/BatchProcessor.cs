@@ -474,7 +474,7 @@ namespace ConverterUnified
                     }
                     return outPdf;
                 }
-                string tempPdf = Path.Combine(Path.GetTempPath(), "cu_w_" + Guid.NewGuid().ToString("N") + ".pdf");
+                string tempPdf = TempWorkspace.CreateFile("cu_w_", ".pdf");
                 try
                 {
                     log("   [ИНФО] Экспорт Word -> временный PDF...");
@@ -661,8 +661,7 @@ namespace ConverterUnified
                 ? Path.GetFileNameWithoutExtension(opts.MergeName)
                 : (opts.WordMode == "merge_scan" ? "Документы_объединённый_скан" : "Документы_объединённый");
 
-            string tempDir = Path.Combine(Path.GetTempPath(), "cu_merge_" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(tempDir);
+            string tempDir = TempWorkspace.CreateDir("cu_merge_");
             List<string> tempPdfs = new List<string>();
             List<FileItem> okItems = new List<FileItem>();
             try

@@ -73,6 +73,10 @@
 | `.github/workflows/windows.yml` | CI на `windows-latest`: тесты, OCR, `run_converter.ps1`, `SendTo`, сборка и smoke-тест `.exe` |
 | `.github/workflows/release.yml` | Автосборка, проверка и публикация `ConverterUnified.exe` + ZIP + `SHA256SUMS.txt` в GitHub Releases |
 | `tests/` | Автотесты: `test_batch.py`, `test_compress.py`, `test_core_fixes.py`, `test_ocr.py`, `test_pdf.py`, `test_resilience.py`, `test_sendto.ps1`, `smoke_exe.py` |
+| `installer/` | Установщик MSI (WiX v4/v5): `ConverterUnified.wxs`, `loc/` (ru/en), `build-installer.ps1` (сборка+подпись), `verify-install.ps1` (приёмочные проверки VM), `README.md` (сборка/подпись/установка), `TESTPLAN.md` (12 проверок ТЗ) |
+| `scripts/sign.ps1` | Подпись Authenticode (signtool, SHA-256 + RFC 3161 timestamp; сертификат — только из переменных `CONVERTER_SIGN_*`) |
+| `docs/installer/AUDIT.md` | Аудит сборки к ТЗ: зависимости, разрядность, загрузка pdfium.dll, пути данных |
+| `docs/THIRD-PARTY-LICENSES.md` | Лицензионные уведомления сторонних компонентов (PDFium BSD-3-Clause и др.) |
 | `README.md` | Пользовательская документация и описание контрактов режимов |
 
 ---
@@ -155,6 +159,19 @@
 - [x] **Перенести основные режимы**: DOCX/RTF → PDF, PDF scan/compress/merge/split, Markdown для документных и текстовых форматов, OCR Tesseract `rus+eng`, пакетный прогресс/отмена, уникальные результаты и защита исходников.
 - [x] **Добавить инструкции, unit-тесты, Gradle Wrapper и Android CI** для сборки debug APK и запуска JVM-тестов.
 - [ ] **Собрать и проверить APK на Android 8.0+ (эмулятор/устройство)** — в текущем окружении отсутствуют Java/JDK и Android SDK; Gradle-сборка и device smoke-test не выполнялись. Android-порт имеет описанные в `android/README.md` отличия: без Windows Word COM, бинарного `.doc`, точного Word-layout, EasyOCR/RapidOCR.
+
+### Этап 6 (P0 — Установочная версия MSI для Windows 11, ТЗ от 2026-12-11)
+- [x] **Аудит сборки (`docs/installer/AUDIT.md`):** x64 / C# 5.0 / .NET 4.8, C++/CLI-обёртки нет (P/Invoke) и VC++ Redistributable не требуется (подтвердить `dumpbin /dependents` на VM); пути настроек/кэша/временных файлов/логов зафиксированы.
+- [x] **Защита от DLL Hijacking (`native/PdfEngine.cs`):** удалён поиск `pdfium.dll` в cwd и `PATH`; загрузка только по полному пути из папки приложения/кэша извлечённого ресурса (`LoadLibraryExW` + `SetDefaultDllDirectories` в начале `Main`); контроль целостности SHA-256 (встроенный эталон `pdfium.dll.sha256`).
+- [x] **Работа из Program Files:** манифест `asInvoker` + `longPathAware`; временные файлы `%TEMP%\ConverterUnified\` (`TempWorkspace`, автоочистка), логи ошибок `%LOCALAPPDATA%\ConverterUnified\Logs\` (`AppLog`, без содержимого PDF) — `native/AppSupport.cs`; настройки остаются `%LOCALAPPDATA%\ConverterUnified\settings_native.json` (общие с portable → импорт не требуется).
+- [x] **Установщик MSI (WiX v4/v5, `installer/`):** per-machine `%ProgramFiles%\ConverterUnified\`, стабильный UpgradeCode + GUID компонентов, `MajorUpgrade` (установка поверх, `AllowSameVersionUpgrades`), Repair, удаление через «Параметры → Приложения»; ярлык «Пуск» обязателен, рабочий стол — опция; контекстное меню для `.pdf` — опция ПО УМОЛЧАНИЮ ВЫКЛЮЧЕНА (без ProgID/обработчика по умолчанию); настройки сохраняются при удалении (`REMOVEUSERDATA=1` — только по явному согласию); UI ru/en, лицензия в UI.
+- [x] **Обновления (ТЗ п. 5.5):** установленная версия обновляется только подписанным MSI (кнопка открывает страницу загрузки); портативная — самозамена после проверки SHA-256 + Authenticode (`WinVerifyTrust`).
+- [x] **Сборка/подпись/CI:** `installer/build-installer.ps1` (порядок: подпись pdfium.dll → пересборка exe с эталонным хэшем → подпись exe → MSI → подпись MSI → portable ZIP + SHA256SUMS), `scripts/sign.ps1` (сертификат из `CONVERTER_SIGN_*`), job `build-installer` в `windows.yml` (сборка MSI + install/uninstall smoke на runner), MSI + native-portable + `installer`/`installerSha256` в `update.json` релиза.
+- [x] **Статические контракты:** `tests/test_installer.py` (19 проверок: безопасная загрузка, manifest, GUID, контекстное меню off-by-default, скрипты, CI, документация); все существующие тесты native не сломаны.
+- [x] **Документация:** `installer/README.md` (сборка/подпись/установка/обновление/удаление/ограничения), `installer/TESTPLAN.md` (12 обязательных проверок + критерии приёмки), `docs/THIRD-PARTY-LICENSES.md`.
+- [ ] **Прогон на чистых Windows 11 VM (исполнитель, вне Linux-среды):** `installer/verify-install.ps1 -All` + ручные шаги (ProcMon, Windows Defender, старт ≤ 0.3 с) по `installer/TESTPLAN.md`; заполнить отчёт о прогоне.
+- [ ] **Выпуск с реальным сертификатом Authenticode:** `installer/build-installer.ps1 -RequireSign` (сертификат — в secrets CI / хранилище); подтвердить `signtool verify /pa`.
+- [ ] **Проверить зависимости pdfium.dll** (`dumpbin /dependents` — нет VCRUNTIME140) и антивирусную нейтральность на VM (тесты №11–12 ТЗ).
 
 ---
 

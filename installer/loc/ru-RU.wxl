@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="ru-RU">
+  <String Id="Manufacturer" Value="ООО &quot;Ямастер&quot;" />
+  <String Id="PackageDescription" Value="Converter Unified — пакетная конвертация, оптимизация и OCR-распознавание документов" />
+  <String Id="DowngradeError" Value="Установлена более новая версия Converter Unified. Сначала удалите её через «Параметры → Приложения»." />
+  <String Id="FeatureMainName" Value="Converter Unified (основные компоненты)" />
+  <String Id="FeatureMainDesc" Value="Программа, движок PDF, лицензии и ярлык в меню «Пуск»." />
+  <String Id="FeatureDesktopName" Value="Ярлык на рабочем столе" />
+  <String Id="FeatureDesktopDesc" Value="Создать ярлык Converter Unified на рабочем столе." />
+  <String Id="FeatureContextMenuName" Value="Пункт контекстного меню для PDF" />
+  <String Id="FeatureContextMenuDesc" Value="Добавить пункт «Конвертировать с ConverterUnified» в контекстное меню файлов .pdf. Файл не будет назначен открываться в программе по умолчанию." />
+  <String Id="ContextMenuLabel" Value="Конвертировать с ConverterUnified" />
+  <String Id="ShortcutDescription" Value="Converter Unified — конвертация документов" />
+</WixLocalization>

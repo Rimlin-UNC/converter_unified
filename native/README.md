@@ -38,6 +38,32 @@
 .\scripts\build-windows.ps1 -Mode all   # native + slim Python onefile + onedir
 ```
 
+## Установочная версия (MSI, Windows 11)
+
+Для распространения в `Program Files` используется **подписанный MSI-установщик**
+(WiX Toolset v4/v5, per-machine) — проект и инструкции в [`../installer/`](../installer/README.md):
+
+```powershell
+.\installer\build-installer.ps1              # MSI (ru/en) + портативный ZIP + SHA256SUMS
+.\installer\build-installer.ps1 -RequireSign # выпускная сборка с подписью Authenticode
+.\installer\verify-install.ps1 -All          # приёмочные проверки на Windows 11 VM
+```
+
+Установленная версия отличается от портативной только способом развёртывания:
+
+- **Безопасная загрузка `pdfium.dll`:** только из папки установки (или извлечённый
+  встроенный ресурс), загрузка по полному пути с `LoadLibraryExW`, поиск в текущем
+  каталоге и `PATH` не выполняется; действует `SetDefaultDllDirectories`
+  (приложение/`System32`); контроль целостности по встроенному эталонному SHA-256
+  (`pdfium.dll.sha256`).
+- **`asInvoker`:** приложение запускается от обычного пользователя, UAC — только при
+  установке/обновлении/удалении; в папку установки во время работы не пишется.
+- **Пути данных:** настройки — `%LOCALAPPDATA%\ConverterUnified\settings_native.json`
+  (общие с портативной версией), логи ошибок — `%LOCALAPPDATA%\ConverterUnified\Logs\`,
+  временные файлы — `%TEMP%\ConverterUnified\` (очищаются автоматически).
+- **Обновления:** только через подписанный MSI (кнопка «Обновиться» открывает страницу
+  загрузки); портативная сборка обновляется самозаменой после проверки подписи Authenticode.
+
 ## Возможности
 
 - **Режим по умолчанию:** `Word → PDF с эффектом скана` (`.doc`, `.docx`, `.rtf` через изолированный Microsoft Word COM).

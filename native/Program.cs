@@ -42,6 +42,8 @@ namespace ConverterUnified
         [STAThread]
         public static int Main(string[] args)
         {
+            // Первым делом: сужение поиска DLL, очистка временных файлов, журнал ошибок.
+            AppSupport.Init();
             TryEnableDpiAwareness();
 
             bool forceGui = false;

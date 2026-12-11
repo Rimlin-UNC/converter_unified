@@ -756,8 +756,7 @@ namespace ConverterUnified
                         kind, opts.OcrLang, opts.OcrDpi));
                 }
 
-                string tempDir = Path.Combine(Path.GetTempPath(), "cu_ocr_" + Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(tempDir);
+                string tempDir = TempWorkspace.CreateDir("cu_ocr_");
                 try
                 {
                     PdfEngine.RenderPdfPages(

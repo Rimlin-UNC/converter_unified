@@ -110,6 +110,25 @@ jobs:
           CONVERTER_TEST_OCR: "1"
           PYTHONUTF8: "1"
 
+      - name: Sign release binaries (Authenticode, if certificate configured)
+        shell: pwsh
+        env:
+          CONVERTER_SIGN_THUMBPRINT: ${{ secrets.CONVERTER_SIGN_THUMBPRINT }}
+          CONVERTER_SIGN_PFX: ${{ secrets.CONVERTER_SIGN_PFX }}
+          CONVERTER_SIGN_PFX_PASSWORD: ${{ secrets.CONVERTER_SIGN_PFX_PASSWORD }}
+        run: |
+          & .\scripts\sign.ps1 -Paths 'dist_native\ConverterUnified-native.exe','dist_onefile\ConverterUnified.exe','dist_onedir\ConverterUnified\ConverterUnified.exe' -Description 'Converter Unified'
+          if ($LASTEXITCODE -gt 1) { exit $LASTEXITCODE }
+          exit 0
+
+      - name: Build MSI installer and native portable bundle
+        shell: pwsh
+        env:
+          CONVERTER_SIGN_THUMBPRINT: ${{ secrets.CONVERTER_SIGN_THUMBPRINT }}
+          CONVERTER_SIGN_PFX: ${{ secrets.CONVERTER_SIGN_PFX }}
+          CONVERTER_SIGN_PFX_PASSWORD: ${{ secrets.CONVERTER_SIGN_PFX_PASSWORD }}
+        run: .\installer\build-installer.ps1
+
       - name: Package release assets and checksums
         shell: pwsh
         env:
@@ -127,6 +146,8 @@ jobs:
           Copy-Item -LiteralPath 'dist_native\ConverterUnified-native.exe' -Destination $out
           Copy-Item -LiteralPath 'setup-ocr.ps1' -Destination $out
           Copy-Item -LiteralPath 'ocr-benchmark-windows.json' -Destination $out
+          Copy-Item -LiteralPath 'dist\installer\ConverterUnified-native-portable-*.zip' -Destination $out
+          Copy-Item -LiteralPath 'dist\installer\ConverterUnified-Setup-*.msi' -Destination $out
           Compress-Archive -Path $portableDir -DestinationPath "$out\ConverterUnified-portable-windows-x64.zip" -Force
           Get-ChildItem -LiteralPath $out -File | Sort-Object Name | ForEach-Object {
             $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash.ToLower()
@@ -136,12 +157,19 @@ jobs:
           $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { $env:INPUT_TAG }
           if (-not $tag) { throw 'Release tag is empty; cannot create update manifest.' }
           $nativeExe = Join-Path $out 'ConverterUnified-native.exe'
+          $msiFile = Get-ChildItem -LiteralPath $out -Filter 'ConverterUnified-Setup-*.msi' |
+            Where-Object { $_.Name -notlike '*-en.msi' } | Select-Object -First 1
           $manifest = @{
             schema = 1
             version = ($tag -replace '^v', '')
             file = 'ConverterUnified-native.exe'
             url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/ConverterUnified-native.exe"
             sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $nativeExe).Hash.ToLowerInvariant()
+          }
+          if ($msiFile) {
+            # Установленная (Program Files) версия обновляется только через подписанный MSI
+            $manifest.installer = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$($msiFile.Name)"
+            $manifest.installerSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $msiFile.FullName).Hash.ToLowerInvariant()
           }
           $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $out 'update.json') -Encoding utf8
           Get-ChildItem -LiteralPath $out -File | Format-Table Name, Length -AutoSize
@@ -188,7 +216,9 @@ jobs:
           - **`setup-ocr.ps1`** — опциональная установка Tesseract OCR и языковых моделей `rus` + `eng` в `%LOCALAPPDATA%\ConverterUnified\tessdata`.
           - **`ocr-benchmark-windows.json`** — полный машиночитаемый отчёт замера OCR (CER/WER/время) на Windows CI.
           - **`SHA256SUMS.txt`** — контрольные суммы SHA-256.
-          - **`update.json`** — публичный манифест для кнопки автообновления: версия, ссылка на native EXE и SHA-256.
+          - **`update.json`** — публичный манифест для кнопки автообновления: версия, ссылки на native EXE / MSI и SHA-256.
+          - **`ConverterUnified-Setup-x.y.z.msi`** — установщик для Windows 11 x64 (per-machine, `%ProgramFiles%`, WiX/MSI; см. `installer/README.md`).
+          - **`ConverterUnified-native-portable-x.y.z.zip`** — портативная папка native (exe + приватная `pdfium.dll` + лицензии).
 
           ### Что нового в v4.9.14
           - Исправлен контраст текста чекбоксов: цвет подписи берётся из активной палитры (чёрный в светлой теме, белый в тёмной).
@@ -214,6 +244,8 @@ jobs:
             'release_assets\ocr-benchmark-windows.json',
             'release_assets\SHA256SUMS.txt'
           )
+          $assets += @(Get-ChildItem -LiteralPath 'release_assets' -Filter 'ConverterUnified-Setup-*.msi' | ForEach-Object { $_.FullName })
+          $assets += @(Get-ChildItem -LiteralPath 'release_assets' -Filter 'ConverterUnified-native-portable-*.zip' | ForEach-Object { $_.FullName })
 
           $exists = $false
           try {

@@ -2288,11 +2288,19 @@ namespace ConverterUnified
                                 MessageBoxButtons.OK, MessageBoxIcon.Information);
                             return;
                         }
-                        DialogResult answer = MessageBox.Show(this,
-                            "Доступна новая версия " + update.Version + " (установлена " + AppConstants.Version + ").\n\n" +
-                            "Скачать и установить обновление сейчас? Программа перезапустится.",
+                        bool selfUpdate = Updater.SupportsSelfUpdate(Application.ExecutablePath);
+                        string prompt = "Доступна новая версия " + update.Version + " (установлена " + AppConstants.Version + ").\n\n" +
+                            (selfUpdate
+                                ? "Скачать и установить обновление сейчас? Программа перезапустится."
+                                : "Установленная версия обновляется только через подписанный установщик.\nОткрыть страницу загрузки в браузере?");
+                        DialogResult answer = MessageBox.Show(this, prompt,
                             AppConstants.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                         if (answer != DialogResult.Yes) return;
+                        if (!selfUpdate)
+                        {
+                            Updater.OpenDownloadPage(update);
+                            return;
+                        }
                         _btnUpdate.Enabled = false;
                         _btnUpdate.Text = "Загрузка…";
                         ThreadPool.QueueUserWorkItem(delegate

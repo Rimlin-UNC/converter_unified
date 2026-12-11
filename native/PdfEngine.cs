@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace ConverterUnified
@@ -14,6 +16,8 @@ namespace ConverterUnified
     /// Обёртка над Google Chrome PDFium (pdfium.dll) через P/Invoke:
     ///   • поддерживает встроенный сжатый ресурс pdfium.dll.deflate (один ~4 МБ .exe)
     ///     или pdfium.dll рядом с .exe;
+    ///   • загружает pdfium.dll ТОЛЬКО из доверенных папок (папка приложения / пользовательский
+    ///     кэш извлечённого ресурса) с контролем целостности SHA-256 — защита от DLL Hijacking;
     ///   • открывает файлы через FPDF_LoadMemDocument (100% безопасность для кириллицы, пробелов и [1]);
     ///   • рендерит страницы, извлекает UTF-16 текст, объединяет PDF и пересохраняет без инкрементов.
     /// </summary>
@@ -35,12 +39,22 @@ namespace ConverterUnified
         private static string _loadedPath = string.Empty;
         private static string _lastError = string.Empty;
         private static IntPtr _moduleHandle = IntPtr.Zero;
+        private static string _expectedSha256; // null — ресурс не читался; "" — ресурса нет (контроль суммы не применяется)
+        private static bool _hashMismatch;
+
+        // Флаги безопасного поиска DLL (Windows 7+ с KB2533623 / Windows 8+ / 10 / 11).
+        private const uint LoadLibrarySearchDllLoadDir = 0x00000100;
+        private const uint LoadLibrarySearchApplicationDir = 0x00000200;
+        private const uint LoadLibrarySearchSystem32 = 0x00000400;
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr LoadLibraryW(string lpLibFileName);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern bool SetDllDirectoryW(string lpPathName);
+        private static extern IntPtr LoadLibraryExW(string lpLibFileName, IntPtr hFile, uint dwFlags);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetDefaultDllDirectories(uint directoryFlags);
 
         [DllImport("pdfium.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern void FPDF_InitLibrary();
@@ -157,6 +171,26 @@ namespace ConverterUnified
             return false;
         }
 
+        /// <summary>
+        /// Сужает стандартный поиск DLL процесса до папки приложения и System32.
+        /// Вызывается ПЕРВЫМ в Main до любых P/Invoke к pdfium.dll — защита от DLL Hijacking
+        /// (подбрасывание pdfium.dll в рабочий каталог, Downloads, PATH и т.п.).
+        /// </summary>
+        public static void HardenDllSearchPath()
+        {
+            try
+            {
+                SetDefaultDllDirectories(LoadLibrarySearchApplicationDir | LoadLibrarySearchSystem32);
+            }
+            catch (EntryPointNotFoundException)
+            {
+                // Старая Windows без KB2533623: загрузка всё равно идёт по полному доверенному пути.
+            }
+            catch (DllNotFoundException)
+            {
+            }
+        }
+
         public static void EnsureInitialized()
         {
             lock (InitLock)
@@ -168,16 +202,21 @@ namespace ConverterUnified
                     string candidate = FindOrExtractPdfium();
                     if (string.IsNullOrEmpty(candidate))
                     {
-                        _lastError = "Файл pdfium.dll не найден рядом с программой и не встроен в .exe.";
+                        _lastError = _hashMismatch
+                            ? "Контрольная сумма pdfium.dll не совпала с эталонной (файл повреждён или подменён)."
+                            : "Файл pdfium.dll не найден в папке программы и не встроен в .exe.";
                         _available = false;
                         return;
                     }
-                    string dir = Path.GetDirectoryName(candidate);
-                    if (!string.IsNullOrEmpty(dir))
+                    // Загрузка только по полному пути из доверенной папки (папка приложения или
+                    // пользовательский кэш извлечённого ресурса). Поиск по cwd/PATH не выполняется.
+                    _moduleHandle = LoadLibraryExW(
+                        candidate, IntPtr.Zero, LoadLibrarySearchDllLoadDir | LoadLibrarySearchSystem32);
+                    if (_moduleHandle == IntPtr.Zero)
                     {
-                        SetDllDirectoryW(dir);
+                        // Резервный путь для нестандартных сред: полный путь гарантирует загрузку именно этого файла.
+                        _moduleHandle = LoadLibraryW(candidate);
                     }
-                    _moduleHandle = LoadLibraryW(candidate);
                     if (_moduleHandle == IntPtr.Zero)
                     {
                         int err = Marshal.GetLastWin32Error();
@@ -218,11 +257,14 @@ namespace ConverterUnified
 
         private static string FindOrExtractPdfium()
         {
+            // Доверенные источники ТОЛЬКО: папка приложения (Program Files / папка портативной сборки)
+            // либо извлечённый встроенный ресурс в пользовательский кэш. Поиск в текущем каталоге,
+            // Downloads и переменной PATH запрещён — это векторы DLL Hijacking.
             string exeDir = AppDomain.CurrentDomain.BaseDirectory;
             string besideExe = Path.Combine(exeDir, "pdfium.dll");
-            if (File.Exists(besideExe) && new FileInfo(besideExe).Length > 100000)
+            if (IsPlausiblePdfium(besideExe))
             {
-                return besideExe;
+                if (VerifyPdfiumCandidate(besideExe)) return besideExe;
             }
 
             string extracted = TryExtractEmbeddedPdfium();
@@ -231,26 +273,99 @@ namespace ConverterUnified
                 return extracted;
             }
 
-            string inCwd = Path.Combine(Environment.CurrentDirectory, "pdfium.dll");
-            if (File.Exists(inCwd) && new FileInfo(inCwd).Length > 100000)
-            {
-                return inCwd;
-            }
-
-            string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? string.Empty;
-            string[] parts = pathEnv.Split(new char[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
-            for (int i = 0; i < parts.Length; i++)
-            {
-                try
-                {
-                    string p = Path.Combine(parts[i].Trim(), "pdfium.dll");
-                    if (File.Exists(p) && new FileInfo(p).Length > 100000) return p;
-                }
-                catch
-                {
-                }
-            }
             return null;
+        }
+
+        private static bool IsPlausiblePdfium(string path)
+        {
+            try
+            {
+                return File.Exists(path) && new FileInfo(path).Length > 100000;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Контроль целостности pdfium.dll по эталонному SHA-256 (встраивается сборкой как ресурс
+        /// pdfium.dll.sha256). Если ресурс отсутствует (старые сборки) — проверка не применяется.
+        /// </summary>
+        private static bool VerifyPdfiumCandidate(string path)
+        {
+            string expected = TryGetExpectedPdfiumSha256();
+            if (string.IsNullOrEmpty(expected)) return true;
+            try
+            {
+                string actual = ComputeFileSha256(path);
+                if (string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase)) return true;
+                _hashMismatch = true;
+                return false;
+            }
+            catch
+            {
+                _hashMismatch = true;
+                return false;
+            }
+        }
+
+        private static string TryGetExpectedPdfiumSha256()
+        {
+            if (_expectedSha256 != null)
+            {
+                return _expectedSha256.Length == 0 ? null : _expectedSha256;
+            }
+            _expectedSha256 = string.Empty;
+            try
+            {
+                Assembly asm = Assembly.GetExecutingAssembly();
+                Stream resStream = asm.GetManifestResourceStream("pdfium.dll.sha256");
+                if (resStream != null)
+                {
+                    using (resStream)
+                    using (StreamReader reader = new StreamReader(resStream, Encoding.ASCII))
+                    {
+                        string text = reader.ReadToEnd();
+                        if (text != null) text = text.Trim();
+                        if (IsSha256Hex(text))
+                        {
+                            _expectedSha256 = text.ToLowerInvariant();
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return _expectedSha256.Length == 0 ? null : _expectedSha256;
+        }
+
+        private static bool IsSha256Hex(string value)
+        {
+            if (string.IsNullOrEmpty(value) || value.Length != 64) return false;
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!hex) return false;
+            }
+            return true;
+        }
+
+        private static string ComputeFileSha256(string path)
+        {
+            using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(fs);
+                StringBuilder sb = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++)
+                {
+                    sb.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
+                }
+                return sb.ToString();
+            }
         }
 
         private static string TryExtractEmbeddedPdfium()
@@ -269,7 +384,10 @@ namespace ConverterUnified
                 string marker = target + ".ok";
                 if (File.Exists(target) && File.Exists(marker) && new FileInfo(target).Length > 1000000)
                 {
-                    return target;
+                    // Кэш в %LOCALAPPDATA% доступен на запись пользователю — проверяем контрольную сумму.
+                    if (VerifyPdfiumCandidate(target)) return target;
+                    AtomicFile.TryDelete(target);
+                    AtomicFile.TryDelete(marker);
                 }
 
                 string tmp = target + ".tmp_" + Guid.NewGuid().ToString("N");
@@ -281,6 +399,11 @@ namespace ConverterUnified
                         ds.CopyTo(fs);
                         fs.Flush(true);
                     }
+                    if (!VerifyPdfiumCandidate(tmp))
+                    {
+                        AtomicFile.TryDelete(tmp);
+                        return null;
+                    }
                     AtomicFile.ReplaceFile(tmp, target);
                     File.WriteAllText(marker, AppConstants.Version);
                     return target;
@@ -288,7 +411,7 @@ namespace ConverterUnified
                 catch
                 {
                     AtomicFile.TryDelete(tmp);
-                    if (File.Exists(target) && new FileInfo(target).Length > 1000000)
+                    if (File.Exists(target) && new FileInfo(target).Length > 1000000 && VerifyPdfiumCandidate(target))
                     {
                         return target;
                     }

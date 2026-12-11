@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="en-US">
+  <String Id="Manufacturer" Value="OOO Yamaster" />
+  <String Id="PackageDescription" Value="Converter Unified — batch document conversion, optimization and OCR" />
+  <String Id="DowngradeError" Value="A newer version of Converter Unified is installed. Remove it via Settings &gt; Apps first." />
+  <String Id="FeatureMainName" Value="Converter Unified (core components)" />
+  <String Id="FeatureMainDesc" Value="Application, PDF engine, license notices and Start menu shortcut." />
+  <String Id="FeatureDesktopName" Value="Desktop shortcut" />
+  <String Id="FeatureDesktopDesc" Value="Create a Converter Unified shortcut on the desktop." />
+  <String Id="FeatureContextMenuName" Value="PDF context menu item" />
+  <String Id="FeatureContextMenuDesc" Value="Add a &quot;Convert with ConverterUnified&quot; item to the .pdf file context menu. The app will NOT become the default PDF handler." />
+  <String Id="ContextMenuLabel" Value="Convert with ConverterUnified" />
+  <String Id="ShortcutDescription" Value="Converter Unified — document conversion" />
+</WixLocalization>

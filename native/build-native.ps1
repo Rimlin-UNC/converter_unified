@@ -135,8 +135,15 @@ if (-not $SkipPdfium.IsPresent) {
     }
 }
 
-# 3. Сжатие pdfium.dll в Deflate-ресурс (если -EmbedPdfium)
+# 3. Сжатие pdfium.dll в Deflate-ресурс (если -EmbedPdfium) + эталонный SHA-256 для контроля целостности
 $deflateRes = ""
+$shaRes = ""
+if (-not [string]::IsNullOrWhiteSpace($resolvedPdfium)) {
+    $shaHex = (Get-FileHash -Algorithm SHA256 -LiteralPath $resolvedPdfium).Hash.ToLowerInvariant()
+    $shaRes = Join-Path $cacheDir "pdfium.dll.sha256"
+    Set-Content -LiteralPath $shaRes -Value $shaHex -Encoding ascii -NoNewline
+    Write-Host "Эталонный SHA-256 pdfium.dll: $shaHex" -ForegroundColor Green
+}
 if ($doEmbed -and -not [string]::IsNullOrWhiteSpace($resolvedPdfium)) {
     Add-Type -AssemblyName System.IO.Compression
     $deflateRes = Join-Path $cacheDir "pdfium.dll.deflate"
@@ -179,6 +186,7 @@ $outExe = Join-Path $targetDir $ExeName
 
 $csFiles = @(
     "AssemblyInfo.cs",
+    "AppSupport.cs",
     "RuntimeProfile.cs",
     "RoundedControls.cs",
     "Models.cs",
@@ -223,6 +231,9 @@ if (-not [string]::IsNullOrWhiteSpace($IconPath) -and (Test-Path $IconPath)) {
 }
 if (-not [string]::IsNullOrWhiteSpace($deflateRes) -and (Test-Path $deflateRes)) {
     $cscArgs += "/resource:$deflateRes,pdfium.dll.deflate"
+}
+if (-not [string]::IsNullOrWhiteSpace($shaRes) -and (Test-Path $shaRes)) {
+    $cscArgs += "/resource:$shaRes,pdfium.dll.sha256"
 }
 $logoRes = Join-Path $RepoRoot "assets\brand_logo.png"
 if (Test-Path $logoRes) {
