@@ -35,6 +35,12 @@ param(
 $ErrorActionPreference = "Stop"
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 
+# Любая необработанная ошибка — в аннотации CI, а не только в недоступный stdout
+trap {
+    Write-Host "::error::verify-install: $($_.Exception.Message) @ line $($_.InvocationInfo.ScriptLineNumber)"
+    exit 1
+}
+
 if ($All.IsPresent) {
     $HijackTest = $true; $AclTest = $true; $SignTest = $true
     $SettingsTest = $true; $ContextMenuTest = $true
@@ -45,6 +51,7 @@ if ([string]::IsNullOrWhiteSpace($InstallDir)) {
 
 $script:passed = 0
 $script:failed = 0
+$script:isCi = -not [string]::IsNullOrWhiteSpace($env:GITHUB_ACTIONS)
 
 function Report([string]$Name, [bool]$Ok, [string]$Detail) {
     if ($Ok) {
@@ -53,6 +60,7 @@ function Report([string]$Name, [bool]$Ok, [string]$Detail) {
     } else {
         $script:failed++
         Write-Host "[FAIL] $Name — $Detail" -ForegroundColor Red
+        if ($script:isCi) { Write-Host "::error::[FAIL] $Name — $Detail" }
     }
 }
 function Report-Info([string]$Name, [string]$Detail) {
@@ -69,7 +77,7 @@ if ($Install.IsPresent) {
     }
     Report-Info "Установка MSI" $MsiPath
     $p = Start-Process msiexec.exe -ArgumentList "/i", "`"$MsiPath`"", "/qn", "/norestart" -Wait -PassThru
-    Report "Установка MSI (exit=$($p.ExitCode))" ($p.ExitCode -eq 0) "msiexec вернул $($p.ExitCode)"
+    Report "Установка MSI (exit=$($p.ExitCode))" (@(0, 3010) -contains $p.ExitCode) "msiexec вернул $($p.ExitCode)"
 }
 
 # ---- 0. Базовая проверка установки ----
@@ -103,7 +111,9 @@ if ($AclTest.IsPresent -and (Test-Path -LiteralPath $InstallDir)) {
     $writeAllowed = $false
     foreach ($rule in $acl.Access) {
         if ($rule.AccessControlType -ne "Allow") { continue }
-        if ($rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]) -ne $usersSid) { continue }
+        try {
+            if ($rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]) -ne $usersSid) { continue }
+        } catch { continue }
         $rights = [int]$rule.FileSystemRights
         $writeMask = [int][System.Security.AccessControl.FileSystemRights]::Write
         if (($rights -band $writeMask) -ne 0) { $writeAllowed = $true }
@@ -213,7 +223,7 @@ if ($UninstallTest.IsPresent) {
     if ($PurgeUserData.IsPresent) { $argList += "REMOVEUSERDATA=1" }
     Report-Info "Удаление" "msiexec $($argList -join ' ')"
     $p = Start-Process msiexec.exe -ArgumentList $argList -Wait -PassThru
-    Report "Удаление (exit=$($p.ExitCode))" ($p.ExitCode -eq 0) "msiexec вернул $($p.ExitCode)"
+    Report "Удаление (exit=$($p.ExitCode))" (@(0, 3010) -contains $p.ExitCode) "msiexec вернул $($p.ExitCode)"
     Report "Файлы и папка установки удалены" (-not (Test-Path -LiteralPath $InstallDir)) "осталась $InstallDir"
     $startLnk = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Converter Unified"
     Report "Ярлык меню «Пуск» удалён" (-not (Test-Path -LiteralPath $startLnk)) "остался $startLnk"

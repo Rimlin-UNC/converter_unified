@@ -156,11 +156,11 @@ jobs:
         shell: pwsh
         run: |
           $msi = Get-Item 'dist\installer\ConverterUnified-Setup-*.msi' | Where-Object { $_.Name -notlike '*-en.msi' } | Select-Object -First 1
-          if (-not $msi) { throw 'MSI not found' }
+          if (-not $msi) { Write-Host '::error::MSI not found in dist\installer'; throw 'MSI not found' }
           .\installer\verify-install.ps1 -Install -MsiPath $msi.FullName -HijackTest -AclTest -SettingsTest -ContextMenuTest
-          if ($LASTEXITCODE -ne 0) { throw "verify-install failed: $LASTEXITCODE" }
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::verify-install failed: $LASTEXITCODE"; throw "verify-install failed: $LASTEXITCODE" }
           .\installer\verify-install.ps1 -UninstallTest
-          if ($LASTEXITCODE -ne 0) { throw "uninstall checks failed: $LASTEXITCODE" }
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::uninstall checks failed: $LASTEXITCODE"; throw "uninstall checks failed: $LASTEXITCODE" }
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
         with:
