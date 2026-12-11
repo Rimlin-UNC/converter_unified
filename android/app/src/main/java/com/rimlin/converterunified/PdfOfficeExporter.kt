@@ -12,7 +12,7 @@ import kotlin.math.max
 object PdfOfficeExporter {
     data class Cell(val x: Float, val text: String)
 
-    fun export(input: File, output: File, excel: Boolean, cancelled: () -> Boolean, progress: (String) -> Unit) {
+    fun export(input: File, output: File, excel: Boolean, ocr: OcrEngine, language: String, cancelled: () -> Boolean, progress: (String) -> Unit) {
         val pages = mutableListOf<List<List<Cell>>>()
         PDDocument.load(input).use { pdf ->
             require(!pdf.isEncrypted) { "Зашифрованный PDF не поддерживается" }
@@ -23,9 +23,18 @@ object PdfOfficeExporter {
                 progress("Чтение страницы $page из ${pdf.numberOfPages}")
                 val reader = PositionedText().apply { startPage = page; endPage = page; sortByPosition = true }
                 reader.getText(pdf)
-                val rows = reader.rows()
-                require(rows.any { row -> row.any { it.text.isNotBlank() } }) {
-                    "На странице $page нет текстового слоя. Сканы не поддерживаются; результат не сохранён."
+                var rows = reader.rows()
+                if (rows.isEmpty()) {
+                    progress("OCR: страница $page из ${pdf.numberOfPages}; языки $language")
+                    PdfPageRenderer(input).use { renderer ->
+                        val (width, height) = renderer.dimensions(page - 1)
+                        val bitmap = renderer.render(page - 1, 300, cancelled)
+                        try {
+                            rows = rowsFromOcr(ocr.recognizeWords(bitmap, language, cancelled),
+                                width.toFloat() / bitmap.width, height.toFloat() / bitmap.height)
+                        } finally { if (!bitmap.isRecycled) bitmap.recycle() }
+                    }
+                    require(rows.isNotEmpty()) { "OCR не нашёл текст на странице $page; результат не сохранён" }
                 }
                 pages.add(rows)
             }
@@ -35,6 +44,32 @@ object PdfOfficeExporter {
                 if (excel) writeExcel(zip, pages, cancelled) else writeWord(zip, pages, cancelled)
             }
         } catch (e: Exception) { output.delete(); throw e }
+    }
+
+    internal fun rowsFromOcr(words: List<OcrEngine.WordBox>, scaleX: Float, scaleY: Float): List<List<Cell>> {
+        val lines = mutableListOf<MutableList<OcrEngine.WordBox>>()
+        for (word in words.sortedWith(compareBy<OcrEngine.WordBox> { it.top + it.bottom }.thenBy { it.left })) {
+            val line = lines.lastOrNull()
+            val center = (word.top + word.bottom) / 2f
+            val height = (word.bottom - word.top).coerceAtLeast(1)
+            if (line == null || kotlin.math.abs((line.first().top + line.first().bottom) / 2f - center) > max(2f, height * .5f)) lines.add(mutableListOf(word))
+            else line.add(word)
+        }
+        return lines.map { line ->
+            val row = mutableListOf<Cell>()
+            var right = 0f
+            line.sortedBy { it.left }.forEach { word ->
+                val left = word.left * scaleX
+                val gap = left - right
+                val threshold = max(9f, (word.bottom - word.top) * scaleY * .9f)
+                if (row.isNotEmpty() && gap <= threshold) {
+                    val last = row.removeAt(row.lastIndex)
+                    row.add(last.copy(text = last.text + " " + word.text))
+                } else row.add(Cell(left, word.text))
+                right = word.right * scaleX
+            }
+            row
+        }.filter { it.isNotEmpty() }
     }
 
     private class PositionedText : PDFTextStripper() {

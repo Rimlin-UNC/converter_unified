@@ -9,8 +9,8 @@ val ANDROID_APP_VERSION: String
 /** Android-native modes corresponding to the supported document workflows. */
 enum class ConversionMode(val title: String, val description: String) {
     WORD("Word / RTF → PDF", "DOCX и RTF; обычный PDF или вариант скана"),
-    PDF_WORD("PDF → Word", "Текстовый PDF → DOCX"),
-    PDF_EXCEL("PDF → Excel", "Текстовый PDF → XLSX"),
+    PDF_WORD("PDF → Word", "PDF и сканы → DOCX (локальный OCR)"),
+    PDF_EXCEL("PDF → Excel", "PDF и сканы → XLSX (локальный OCR)"),
     PDF_SCAN("PDF → скан-PDF", "Растеризация, DPI, поворот и эффекты сканера"),
     COMPRESS("Сжать PDF", "Пересохранение без ухудшения страниц; результат только при экономии"),
     MARKDOWN("В Markdown", "Документы, таблицы, EPUB и текст PDF с OCR сканов"),
@@ -31,7 +31,8 @@ data class SelectedFile(
     val name: String,
     val sizeBytes: Long,
     val sourceTree: String? = null,
-    var selected: Boolean = true
+    var selected: Boolean = true,
+    var pdfAssessment: String = ""
 ) {
     val extension: String get() = name.substringAfterLast('.', "").lowercase()
     val id: String get() = uri.toString()

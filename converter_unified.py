@@ -4100,8 +4100,96 @@ def _write_office_zip(archive, pages, excel, cancelled):
             emit('</sheetData></worksheet>')
 
 
-def pdf_to_office(source, excel=False, output_dir=None, cancel_event=None):
-    """Create DOCX/XLSX from text pages. Preserve the input and existing outputs."""
+def _office_image_metrics(page):
+    """Resolution of the largest visible image, not the rendered page DPI."""
+    width, height = abs(page.rect.width), abs(page.rect.height)
+    if width <= 0 or height <= 0:
+        return None
+    candidates = []
+    for info in page.get_image_info():
+        x0, y0, x1, y1 = info['bbox']
+        w, h = abs(x1 - x0), abs(y1 - y0)
+        if w <= 0 or h <= 0:
+            continue
+        coverage = min(1.0, w * h / (width * height))
+        dpi = min(info['width'] * 72.0 / w, info['height'] * 72.0 / h)
+        candidates.append((coverage, dpi))
+    return max(candidates, default=None)
+
+
+def inspect_pdf_for_office(source, max_pages=3):
+    """Cheap first/last-page sampling; flags are diagnostic, not probabilities."""
+    pdf = _ensure_fitz()
+    with pdf.open(str(source)) as doc:
+        if doc.needs_pass or doc.is_encrypted or (doc.metadata and doc.metadata.get('encryption')):
+            return 'Защищённый PDF: анализ недоступен'
+        total = doc.page_count
+        if not total:
+            return 'Пустой PDF'
+        sample_count = min(total, max(1, max_pages))
+        indices = sorted({round(i * (total - 1) / max(sample_count - 1, 1)) for i in range(sample_count)})
+        text, scans, unknown, dpis = 0, 0, 0, []
+        for index in indices:
+            page = doc[index]
+            words = page.get_text('words', sort=True)
+            metric = _office_image_metrics(page)
+            if metric and metric[0] >= .5 and len(words) < 5:
+                scans += 1
+                dpis.append(round(metric[1]))
+            elif words:
+                text += 1
+                if metric and metric[0] >= .5:
+                    unknown += 1  # text and an image may coexist on one page
+            elif metric:
+                scans += 1
+                dpis.append(round(metric[1]))
+            else:
+                unknown += 1
+        if scans and text: kind = 'смешанный PDF'
+        elif scans: kind = 'сканированный PDF — нужен OCR'
+        elif text: kind = 'PDF с текстовым слоем'
+        else: kind = 'тип определить не удалось'
+        result = f'{kind}; проверено страниц: {len(indices)} из {total}'
+        if dpis:
+            low = min(dpis)
+            result += f'; разрешение крупнейшего изображения ≈ {low} DPI'
+            if low < 150: result += ' (низкое; возможны ошибки)'
+            elif low < 250: result += ' (возможно мелкий текст распознается хуже)'
+        if unknown: result += '; возможны пустые или смешанные страницы'
+        return result + '. Это предварительные признаки, не вероятность правильного OCR.'
+
+
+def _office_ocr_words(page, language, cancelled):
+    if cancelled(): raise InterruptedError('Обработка отменена')
+    pt = _ensure_tesseract_ready()
+    pil = _ensure_pil()
+    fz = _ensure_fitz()
+    # 300 DPI where possible, but cap bitmap at 10 MP and process one page at a time.
+    rect = page.rect
+    if rect.width <= 0 or rect.height <= 0:
+        raise ValueError('Некорректный размер страницы PDF')
+    zoom = min(300 / 72.0, math.sqrt(10_000_000 / (rect.width * rect.height)))
+    pix = page.get_pixmap(matrix=fz.Matrix(zoom, zoom), colorspace=fz.csRGB, alpha=False)
+    image = pil.frombytes('RGB', (pix.width, pix.height), pix.samples)
+    try:
+        data = pt.image_to_data(image, lang=language, config='--psm 3', output_type=pt.Output.DICT, timeout=120)
+    except Exception as exc:
+        raise OcrEngineError(f'OCR не выполнен ({language}): {exc}') from exc
+    finally:
+        image.close()
+    if cancelled(): raise InterruptedError('Обработка отменена')
+    words = []
+    for i, raw in enumerate(data['text']):
+        text = raw.strip()
+        if not text: continue
+        x, y = data['left'][i] / zoom, data['top'][i] / zoom
+        w, h = data['width'][i] / zoom, data['height'][i] / zoom
+        words.append((x, y, x + w, y + h, text))
+    return words
+
+
+def pdf_to_office(source, excel=False, output_dir=None, cancel_event=None, ocr_lang=OCR_LANG_DEFAULT, log_callback=print):
+    """Create DOCX/XLSX using text or local OCR, preserving existing outputs."""
     pdf = _ensure_fitz()
     source = Path(source)
     cancelled = lambda: cancel_event is not None and cancel_event.is_set()
@@ -4114,9 +4202,16 @@ def pdf_to_office(source, excel=False, output_dir=None, cancel_event=None):
         if not doc.page_count: raise ValueError('PDF не содержит страниц')
         for i, page in enumerate(doc):
             if cancelled(): raise InterruptedError('Обработка отменена')
-            rows = _office_rows(page.get_text('words', sort=True))
-            if not rows:
-                raise ValueError(f'На странице {i + 1} нет текстового слоя; сканы не поддерживаются')
+            words = page.get_text('words', sort=True)
+            metric = _office_image_metrics(page)
+            if metric and (not words or (metric[0] >= .5 and len(words) < 5)):
+                log_callback(f'   [OCR] Страница {i + 1}/{doc.page_count} — локальный Tesseract ({ocr_lang})')
+                words = _office_ocr_words(page, ocr_lang, cancelled)
+                if not words:
+                    raise ValueError(f'На странице {i + 1} OCR не нашёл текста; результат не сохранён')
+            rows = _office_rows(words)
+            if not rows and not metric:
+                raise ValueError(f'На странице {i + 1} нет текстового слоя или изображения для OCR')
             pages.append(rows)
     directory = Path(output_dir) if output_dir else source.parent
     directory.mkdir(parents=True, exist_ok=True)
@@ -4767,7 +4862,7 @@ def main(argv=None):
         failed = 0
         for source in pdfs:
             try:
-                output = pdf_to_office(source, excel=args.mode == 'pdfxlsx', output_dir=args.output)
+                output = pdf_to_office(source, excel=args.mode == 'pdfxlsx', output_dir=args.output, ocr_lang=args.ocr_lang)
                 print(f"✅ {source.name} → {output}")
             except Exception as exc:
                 failed += 1

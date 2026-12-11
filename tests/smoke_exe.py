@@ -323,6 +323,19 @@ def main():
             ocr_text = scan_pdf.with_suffix(".md").read_text(encoding="utf-8").lower()
             for word in ("проверка", "документа", "invoice"):
                 assert word in ocr_text, ocr_text
+            # Office export uses direct text for digital pages and Tesseract word boxes for scans.
+            for mode, ext, part in (("pdfdocx", ".docx", "word/document.xml"),
+                                    ("pdfxlsx", ".xlsx", "xl/worksheets/sheet1.xml")):
+                run_exe(exe, root, "--auto", "--no-cache", "--mode", mode, scan_pdf)
+                with zipfile.ZipFile(scan_pdf.with_suffix(ext)) as z:
+                    text = z.read(part).decode("utf-8").lower()
+                    assert "invoice" in text, text
+                before = len(list(root.glob("*" + ext)))
+                bad_office = run_exe(exe, root, "--auto", "--no-cache", "--mode", mode,
+                                     "--ocr-lang", "missing_model", scan_pdf, expect_code=None)
+                assert bad_office.returncode != 0
+                assert len(list(root.glob("*" + ext))) == before
+            print("  [OK] scanned PDF -> DOCX/XLSX + missing model failure")
             # Missing OCR language must fail without leaving an extra .md
             md_before = len(list(root.glob("*.md")))
             bad_ocr = run_exe(
@@ -347,6 +360,14 @@ def main():
             assert mixed_text.count(exact) == 3, mixed_text
             assert "invoice" in mixed_text.split("## Страница 4")[1].lower(), mixed_text
             print("  [OK] mixed PDF -> MD (native + selective OCR)")
+            for mode, ext, part in (("pdfdocx", ".docx", "word/document.xml"),
+                                    ("pdfxlsx", ".xlsx", "xl/worksheets/sheet4.xml")):
+                run_exe(exe, root, "--auto", "--no-cache", "--mode", mode, mixed_pdf)
+                with zipfile.ZipFile(mixed_pdf.with_suffix(ext)) as z:
+                    assert "invoice" in z.read(part).decode("utf-8").lower()
+                    native_part = "word/document.xml" if ext == ".docx" else "xl/worksheets/sheet1.xml"
+                    assert "2026" in z.read(native_part).decode("utf-8")
+            print("  [OK] mixed PDF -> Office")
 
         # 8. Real Windows SendTo shortcut round-trip (--install-sendto / COM inspect / --remove-sendto)
         if os.name == "nt":

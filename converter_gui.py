@@ -50,8 +50,8 @@ MODE_ITEMS = [
         "Конвертировать в Markdown",
         "Word, PDF (текст + OCR сканов), HTML, TXT, EPUB",
     ),
-    ("pdfdocx", "PDF → Word", "Только текстовые PDF; DOCX без точной вёрстки"),
-    ("pdfxlsx", "PDF → Excel", "Только текстовые PDF; таблицы приблизительные"),
+    ("pdfdocx", "PDF → Word", "Текстовые PDF и сканы через локальный OCR"),
+    ("pdfxlsx", "PDF → Excel", "Текстовые PDF и сканы; таблицы приблизительные"),
 ]
 
 MODE_TITLES = {key: title for key, title, _ in MODE_ITEMS}
@@ -238,6 +238,7 @@ class FileEntry:
     is_compressed_artifact: bool = False
     is_scan_artifact: bool = False
     checked: bool = True
+    pdf_assessment: str = ""
 
     @property
     def name(self):
@@ -266,7 +267,10 @@ def is_entry_compatible(entry, mode):
 def entry_status_label(entry, mode):
     """Короткая подпись статуса файла в таблице для активного режима."""
     if is_entry_compatible(entry, mode):
-        return "К обработке" if entry.checked else "Не отмечен"
+        status = "К обработке" if entry.checked else "Не отмечен"
+        if mode in ("pdfdocx", "pdfxlsx") and entry.pdf_assessment:
+            status += " · " + entry.pdf_assessment.split(';', 1)[0]
+        return status
     if mode == "compress" and entry.is_compressed_artifact and not entry.explicit:
         return "Уже сжатый"
     if entry.category == "word" and mode in ("pdf", "compress"):
@@ -1765,8 +1769,10 @@ class ConverterApp:
 
         elif mode in ("pdfdocx", "pdfxlsx"):
             ttk.Label(self.params_col,
-                      text="Только текстовые PDF. Изображения и оформление не сохраняются; таблицы определяются приблизительно. Сканы и зашифрованные PDF не поддерживаются.",
+                      text="Текстовые страницы читаются напрямую; сканы распознаются локально через Tesseract. Таблицы приблизительные, изображения и сложная вёрстка не сохраняются. Зашифрованные PDF не поддерживаются.",
                       style="Card.TLabel", justify="left", wraplength=520).grid(row=1, column=0, columnspan=4, sticky="nw", pady=4)
+            ttk.Label(self.params_col, text="Языки OCR:", style="Card.TLabel").grid(row=2, column=0, sticky="w", pady=4)
+            ttk.Entry(self.params_col, textvariable=self.ocr_lang_var, width=16).grid(row=2, column=1, sticky="w", pady=4)
 
         elif mode == "compress":
             info_text = (
@@ -2190,6 +2196,23 @@ class ConverterApp:
                     "Снимите «Только подходящие для режима» или переключите режим."
                 )
         self._refresh_tree()
+        # Limited, sequential background sampling avoids freezing the UI on large batches.
+        pdfs = [e for e in scanned if e.category == "pdf"]
+        epoch = self._clear_epoch
+        def inspect_worker():
+            for entry in pdfs[:20]:
+                try:
+                    if entry.size_bytes <= 0 or entry.size_bytes > 30 * 1024 * 1024:
+                        summary = "Анализ пропущен: неизвестный размер или более 30 МБ"
+                    else:
+                        summary = cu.inspect_pdf_for_office(entry.path)
+                except Exception as exc:
+                    summary = f"Предварительный анализ недоступен: {exc}"
+                self._ui_queue.put(("pdf_assessment", (epoch, entry.key, summary)))
+            if len(pdfs) > 20:
+                self._ui_queue.put(("log", "[ИНФО] Автоматически проверены первые 20 PDF; остальные не оценены."))
+        if pdfs:
+            threading.Thread(target=inspect_worker, daemon=True).start()
 
     def _pick_files(self):
         from tkinter import filedialog
@@ -2644,7 +2667,7 @@ class ConverterApp:
                     if self._cancel_event.is_set():
                         break
                     try:
-                        output = cu.pdf_to_office(source, excel=mode == "pdfxlsx", cancel_event=self._cancel_event)
+                        output = cu.pdf_to_office(source, excel=mode == "pdfxlsx", cancel_event=self._cancel_event, ocr_lang=params["ocr_lang"], log_callback=log)
                         success += 1
                         log(f"✅ {source.name} → {output.name}")
                         ok, message = True, "успешно"
@@ -2798,6 +2821,13 @@ class ConverterApp:
                     if epoch == self._clear_epoch:
                         self._active_scans = max(0, self._active_scans - 1)
                         self._apply_scan_batch(scanned, warnings)
+                elif kind == "pdf_assessment":
+                    epoch, key, summary = payload
+                    entry = self.model.get(key) if epoch == self._clear_epoch else None
+                    if entry is not None:
+                        entry.pdf_assessment = summary
+                        self._update_single_row(key)
+                        self._append_log(f"[АНАЛИЗ] {entry.name}: {summary}")
                 elif kind == "progress":
                     done, total, ok, _fname, _msg, from_cache = payload
                     if not ok:

@@ -147,7 +147,7 @@ namespace ConverterUnified
             string paramsHash = opts.ComputeParamsHash();
 
             bool isWordMode = (opts.Mode == "word");
-            int workerCount = isWordMode
+            int workerCount = (isWordMode || opts.Mode == "pdfdocx" || opts.Mode == "pdfxlsx")
                 ? 1
                 : Math.Max(1, Math.Min(Math.Min(8, compatible.Count), Math.Max(1, opts.Threads)));
 
@@ -523,9 +523,9 @@ namespace ConverterUnified
             if (opts.Mode == "pdfdocx" || opts.Mode == "pdfxlsx")
             {
                 bool excel = opts.Mode == "pdfxlsx";
-                log("   [ИНФО] Экспорт текстового слоя; сложная вёрстка и таблицы восстанавливаются приблизительно.");
+                log("   [ИНФО] Текст извлекается напрямую, сканы распознаются локально. Сложная вёрстка и таблицы восстанавливаются приблизительно.");
                 string output = Path.Combine(outDir, stem + (excel ? ".xlsx" : ".docx"));
-                return PdfOfficeExporter.Convert(item.FullPath, output, excel, isCancelled, out pagesProcessed);
+                return PdfOfficeExporter.Convert(item.FullPath, output, excel, opts.OcrLang, opts.OcrDpi, isCancelled, log, out pagesProcessed);
             }
 
             if (opts.Mode == "md")

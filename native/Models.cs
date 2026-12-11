@@ -199,6 +199,7 @@ namespace ConverterUnified
         public bool Checked { get; set; }
         public string Status { get; set; }
         public string LastError { get; set; }
+        public string PdfAssessment { get; set; }
         public bool MetaProbed { get; set; }
         public int PageCount { get; set; }
         public bool PageCountExact { get; set; }

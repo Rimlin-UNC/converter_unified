@@ -32,7 +32,7 @@ class ConversionEngine(context: Context) {
                 val excel = settings.mode == ConversionMode.PDF_EXCEL
                 val ext = if (excel) "xlsx" else "docx"
                 val output = File(workDirectory, "office_${UUID.randomUUID()}.$ext")
-                PdfOfficeExporter.export(input, output, excel, isCancelled, onProgress)
+                PdfOfficeExporter.export(input, output, excel, markdownConverter.ocrEngine(), settings.ocrLanguage, isCancelled, onProgress)
                 listOf(GeneratedDocument(output, "$stem.$ext", FileSupport.outputMime("file.$ext")))
             }
             ConversionMode.PDF_SCAN -> scanPdf(input, originalName, stem, settings, workDirectory, isCancelled, onProgress)

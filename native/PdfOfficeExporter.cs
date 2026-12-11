@@ -1,5 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Text.RegularExpressions;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
@@ -68,10 +72,12 @@ namespace ConverterUnified
             }
             return rows;
         }
-        internal static string Convert(string source, string destination, bool excel, Func<bool> cancelled, out int pageCount)
+        internal static string Convert(string source, string destination, bool excel, string language, int dpi, Func<bool> cancelled, Action<string> log, out int pageCount)
         {
             List<List<OfficeGlyph>> glyphs = PdfEngine.ExtractOfficeGlyphs(source, cancelled);
             pageCount = glyphs.Count;
+            bool needsOcr = glyphs.Exists(delegate(List<OfficeGlyph> page) { return page.Count == 0; });
+            if (needsOcr) AddOcrPages(source, glyphs, language, dpi, cancelled, log);
             List<List<List<OfficeCell>>> pages = new List<List<List<OfficeCell>>>();
             foreach (List<OfficeGlyph> page in glyphs) { Check(cancelled); pages.Add(Layout(page)); }
             string temp = Path.Combine(Path.GetDirectoryName(destination), ".cu_office_" + Guid.NewGuid().ToString("N") + ".tmp");
@@ -87,6 +93,88 @@ namespace ConverterUnified
             }
             finally { AtomicFile.TryDelete(temp); }
         }
+        private static void AddOcrPages(string source, List<List<OfficeGlyph>> glyphs, string language, int dpi, Func<bool> cancelled, Action<string> log)
+        {
+            string exe = MarkdownConverters.FindTesseractExe();
+            if (string.IsNullOrEmpty(exe)) throw new InvalidOperationException("Для сканов нужен Tesseract и языковые модели; запустите setup-ocr.ps1");
+            if (string.IsNullOrEmpty(language) || !Regex.IsMatch(language, @"^[A-Za-z0-9_+.-]+$")) throw new ArgumentException("Некорректный язык OCR");
+            string tessdata = MarkdownConverters.FindTessdataDir(exe);
+            string work = TempWorkspace.CreateDir("cu_office_ocr_");
+            try
+            {
+                PdfEngine.RenderPdfPages(source, Math.Min(300, dpi), delegate(int index) { return glyphs[index].Count == 0; },
+                    delegate(int index, int total, Bitmap image, double widthPt, double heightPt)
+                    {
+                        Check(cancelled);
+                        string png = Path.Combine(work, "page.png");
+                        try
+                        {
+                            if (log != null) log(string.Format("   [OCR] Страница {0}/{1}, локальный Tesseract ({2})", index + 1, total, language));
+                            image.Save(png, ImageFormat.Png);
+                            string tsv = RunTsv(exe, tessdata, png, language, cancelled);
+                            List<OfficeGlyph> result = new List<OfficeGlyph>();
+                            using (StringReader reader = new StringReader(tsv))
+                            {
+                                string line;
+                                while ((line = reader.ReadLine()) != null)
+                                {
+                                    Check(cancelled);
+                                    string[] parts = line.Split(new char[] { '\t' }, 12);
+                                    int left, top, width, height;
+                                    if (parts.Length < 12 || parts[0] != "5" || string.IsNullOrWhiteSpace(parts[11]) ||
+                                        !int.TryParse(parts[6], out left) || !int.TryParse(parts[7], out top) ||
+                                        !int.TryParse(parts[8], out width) || !int.TryParse(parts[9], out height)) continue;
+                                    double sx = widthPt / image.Width, sy = heightPt / image.Height;
+                                    result.Add(new OfficeGlyph { Text = parts[11].Trim(), X = left * sx, Right = (left + width) * sx,
+                                        Y = heightPt - top * sy, Height = height * sy });
+                                }
+                            }
+                            if (result.Count == 0) throw new InvalidOperationException("OCR не нашёл текст на странице " + (index + 1) + "; результат не сохранён");
+                            glyphs[index] = result;
+                            return true;
+                        }
+                        finally { AtomicFile.TryDelete(png); }
+                    }, 10000000);
+                Check(cancelled);
+                for (int i = 0; i < glyphs.Count; i++)
+                    if (glyphs[i].Count == 0) throw new InvalidOperationException("Не удалось распознать страницу " + (i + 1));
+            }
+            finally { AtomicFile.TryDeleteDirectory(work); }
+        }
+
+        private static string RunTsv(string exe, string tessdata, string png, string language, Func<bool> cancelled)
+        {
+            ProcessStartInfo psi = new ProcessStartInfo();
+            psi.FileName = exe;
+            psi.Arguments = "\"" + png + "\" stdout " + (string.IsNullOrEmpty(tessdata) ? "" : "--tessdata-dir \"" + tessdata + "\" ") + "-l " + language + " --psm 3 tsv";
+            psi.UseShellExecute = false; psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
+            psi.EnvironmentVariables["OMP_THREAD_LIMIT"] = "2";
+            psi.StandardOutputEncoding = Encoding.UTF8; psi.StandardErrorEncoding = Encoding.UTF8;
+            StringBuilder output = new StringBuilder(), errors = new StringBuilder();
+            using (Process process = new Process())
+            {
+                process.StartInfo = psi;
+                process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) { if (e.Data != null) output.AppendLine(e.Data); };
+                process.ErrorDataReceived += delegate(object sender, DataReceivedEventArgs e) { if (e.Data != null) errors.AppendLine(e.Data); };
+                if (!process.Start()) throw new InvalidOperationException("Не удалось запустить Tesseract");
+                process.BeginOutputReadLine(); process.BeginErrorReadLine();
+                Stopwatch watch = Stopwatch.StartNew();
+                while (!process.WaitForExit(100))
+                {
+                    if (cancelled() || watch.ElapsedMilliseconds > 180000)
+                    {
+                        try { process.Kill(); } catch { }
+                        if (cancelled()) throw new OperationCanceledException();
+                        throw new TimeoutException("Превышено время ожидания Tesseract");
+                    }
+                }
+                process.WaitForExit(); Check(cancelled);
+                if (process.ExitCode != 0) throw new InvalidOperationException("Ошибка Tesseract: " + errors.ToString().Trim());
+                return output.ToString();
+            }
+        }
+
         internal static void WriteWord(ZipArchive zip, List<List<List<OfficeCell>>> pages, Func<bool> cancelled)
         {
             Entry(zip, "[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>");

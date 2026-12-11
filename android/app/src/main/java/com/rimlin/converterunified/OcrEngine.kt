@@ -110,6 +110,38 @@ class OcrEngine(private val context: Context) {
         }
     }
 
+    data class WordBox(val text: String, val left: Int, val top: Int, val right: Int, val bottom: Int)
+
+    /** Word coordinates are in bitmap pixels. Tesseract remains local and runs once per page. */
+    fun recognizeWords(bitmap: Bitmap, language: String, isCancelled: () -> Boolean): List<WordBox> {
+        requireModels(language)
+        val api = TessBaseAPI()
+        try {
+            if (!api.init(context.filesDir.absolutePath, language)) {
+                throw IllegalStateException("Не удалось инициализировать Tesseract ($language)")
+            }
+            if (isCancelled()) throw InterruptedException("Обработка отменена")
+            api.setImage(bitmap)
+            api.getUTF8Text() // Triggers recognition before requesting the iterator.
+            if (isCancelled()) throw InterruptedException("Обработка отменена")
+            val iterator = api.resultIterator ?: return emptyList()
+            try {
+                val result = mutableListOf<WordBox>()
+                val level = TessBaseAPI.PageIteratorLevel.RIL_WORD
+                iterator.begin()
+                do {
+                    if (isCancelled()) throw InterruptedException("Обработка отменена")
+                    val text = iterator.getUTF8Text(level)?.trim().orEmpty()
+                    if (text.isNotEmpty()) {
+                        val box = iterator.getBoundingRect(level)
+                        result.add(WordBox(text, box.left, box.top, box.right, box.bottom))
+                    }
+                } while (iterator.next(level))
+                return result
+            } finally { iterator.delete() }
+        } finally { api.recycle() }
+    }
+
     fun recognize(bitmap: Bitmap, language: String, preprocess: Boolean): String {
         requireModels(language)
         val image = if (preprocess) preprocess(bitmap) else bitmap
