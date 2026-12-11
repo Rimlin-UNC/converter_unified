@@ -231,3 +231,7 @@ Write-Host ""
 Write-Host "ГОТОВО. Артефакты в $OutDir :" -ForegroundColor Green
 Get-ChildItem -LiteralPath $OutDir -File | Format-Table Name, Length -AutoSize
 Get-Content -LiteralPath $sumsPath
+
+# Явный код выхода: успех. Иначе $LASTEXITCODE «унаследуется» от последнего
+# дочернего вызова (например sign.ps1 с кодом 2 = «подпись пропущена») и собьёт CI.
+exit 0
