@@ -38,10 +38,11 @@
     <Property Id="ARPCOMMENTS" Value="!(loc.PackageDescription)" />
 
     <!-- Удаление пользовательских настроек только при явном запросе: msiexec /x {ProductCode} REMOVEUSERDATA=1.
-         По умолчанию настройки, логи и кэш в %LOCALAPPDATA%\ConverterUnified сохраняются. -->
+         По умолчанию настройки, логи и кэш в %LOCALAPPDATA%\ConverterUnified сохраняются.
+         Свойство должно быть выставлено ДО CostInitialize (требование util:RemoveFolderEx). -->
     <SetProperty Id="CONVERTER_USERDATA_DIR"
                  Value="[LocalAppDataFolder]ConverterUnified"
-                 After="InstallInitialize"
+                 Before="CostInitialize"
                  Sequence="execute"
                  Condition="REMOVEUSERDATA" />
 

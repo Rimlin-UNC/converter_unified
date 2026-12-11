@@ -184,8 +184,8 @@ foreach ($culture in $Cultures) {
         "-arch", "x64",
         "-culture", $culture,
         "-loc", $locFile,
-        "-ext", "WixToolset.UI.wixext",
-        "-ext", "WixToolset.Util.wixext",
+        "-ext", "WixToolset.UI.wixext/5.0.2",
+        "-ext", "WixToolset.Util.wixext/5.0.2",
         "-d", "AppVersion=$Version",
         "-d", "SourceDir=$stageDir",
         "-d", "IconPath=$IconPath",
@@ -193,8 +193,10 @@ foreach ($culture in $Cultures) {
         "-d", "CultureId=$($cultureMap[$culture])",
         "-o", $msiPath
     )
-    & $wix @wixArgs
+    $wixOut = & $wix @wixArgs 2>&1 | Out-String
+    Write-Host $wixOut
     if ($LASTEXITCODE -ne 0) {
+        Write-CiError "wix build failed (code $LASTEXITCODE) for ${culture}: $wixOut"
         throw "wix build завершился с ошибкой (код $LASTEXITCODE) для культуры $culture."
     }
     $msiFiles += $msiPath
