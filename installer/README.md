@@ -23,9 +23,10 @@
 
 1. Windows 10/11 x64 (или windows-latest в GitHub Actions).
 2. .NET Framework 4.8 (встроен в Windows — для `csc.exe`).
-3. **WiX Toolset v4/v5**: `dotnet tool install --global wix` (нужен .NET SDK 6+);
-   расширения `WixToolset.UI.wixext` и `WixToolset.Util.wixext` ставятся скриптом
-   автоматически.
+3. **WiX Toolset v5 (закреплён 5.0.2)**: `dotnet tool install --global wix --version 5.0.2`
+   (нужен .NET SDK 6+; новые WiX v6/v7 намеренно не используются — EULA-гейт ломает
+   неконтекстный CI); расширения `WixToolset.UI.wixext/5.0.2` и `WixToolset.Util.wixext/5.0.2`
+   ставятся скриптом автоматически.
 4. Python 3.x — только для генерации иконки (`scripts/make_icon.py`), можно
    указать готовую `-IconPath`.
 5. Windows SDK (Sign Tool) — только для подписи.

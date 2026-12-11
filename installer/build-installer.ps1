@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Сборка установочной версии Converter Unified: MSI (WiX Toolset v4/v5, per-machine, x64)
     + портативная папка native-portable + контрольные суммы. Опционально — подпись Authenticode.
@@ -141,23 +141,29 @@ $licenseText = Get-Content -LiteralPath $licenseSrc -Raw -Encoding UTF8
 [System.IO.File]::WriteAllText($rtfPath, (ConvertTo-Rtf $licenseText), (New-Object System.Text.UTF8Encoding($false)))
 Write-Host "Лицензионный RTF: $rtfPath" -ForegroundColor Cyan
 
-# ---- 7. WiX Toolset v4/v5 ----
+# ---- 7. WiX Toolset v4/v5 (пин 5.0.2: более новые WiX v6/v7 имеют EULA-гейт и ломают CI) ----
 function Resolve-WixExe {
     $cmd = Get-Command wix -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
+    $userTool = Join-Path $env:USERPROFILE ".dotnet\tools\wix.exe"
+    if (Test-Path -LiteralPath $userTool) { return $userTool }
     $dotnet = Get-Command dotnet -ErrorAction SilentlyContinue
     if ($dotnet) {
-        Write-Host "wix не найден — устанавливаю через dotnet tool ..." -ForegroundColor Cyan
-        & $dotnet.Source tool install --global wix 2>&1 | Out-Null
-        $userTool = Join-Path $env:USERPROFILE ".dotnet\tools\wix.exe"
-        if (Test-Path -LiteralPath $userTool) { return $userTool }
+        Write-Host "wix не найден — устанавливаю через dotnet tool (pinned 5.0.2) ..." -ForegroundColor Cyan
+        & $dotnet.Source tool install --global wix --version 5.0.2 2>&1 | Out-Null
+        if (Test-Path -LiteralPath $userTool) {
+            # Обновляем PATH текущего процесса: dotnet tool install не обновляет его на лету
+            $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
+                [Environment]::GetEnvironmentVariable("Path", "User")
+            return $userTool
+        }
     }
-    throw "WiX Toolset v4/v5 не найден. Установите: dotnet tool install --global wix (либо добавьте wix.exe в PATH)."
+    throw "WiX Toolset v5 (5.0.2) не найден. Установите: dotnet tool install --global wix --version 5.0.2 (либо добавьте wix.exe в PATH)."
 }
 $wix = Resolve-WixExe
 Write-Host "WiX: $wix" -ForegroundColor Cyan
-& $wix extension add -g WixToolset.UI.wixext 2>&1 | Out-Null
-& $wix extension add -g WixToolset.Util.wixext 2>&1 | Out-Null
+& $wix extension add -g WixToolset.UI.wixext/5.0.2 2>&1 | Out-Null
+& $wix extension add -g WixToolset.Util.wixext/5.0.2 2>&1 | Out-Null
 
 # ---- 8. Сборка MSI по культурам ----
 $cultureMap = @{ "ru-RU" = "1049"; "en-US" = "1033" }
@@ -175,7 +181,7 @@ foreach ($culture in $Cultures) {
     Write-Host "Сборка MSI ($culture) -> $msiName ..." -ForegroundColor Cyan
     $wixArgs = @(
         "build", $wxsPath,
-        "-platform", "x64",
+        "-arch", "x64",
         "-culture", $culture,
         "-loc", $locFile,
         "-ext", "WixToolset.UI.wixext",
