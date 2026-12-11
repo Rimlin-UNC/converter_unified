@@ -80,7 +80,7 @@ object PdfOfficeExporter {
         putNextEntry(ZipEntry(name)); write(contents.toByteArray(Charsets.UTF_8)); closeEntry()
     }
     private const val NS = "http://schemas.openxmlformats.org/"
-    private fun writeWord(zip: ZipOutputStream, pages: List<List<List<Cell>>>, cancelled: () -> Boolean) {
+    internal fun writeWord(zip: ZipOutputStream, pages: List<List<List<Cell>>>, cancelled: () -> Boolean) {
         zip.entry("[Content_Types].xml", """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>""")
         zip.entry("_rels/.rels", """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${NS}officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>""")
         zip.putNextEntry(ZipEntry("word/document.xml"))
@@ -93,7 +93,7 @@ object PdfOfficeExporter {
         }
         emit("<w:sectPr/></w:body></w:document>"); zip.closeEntry()
     }
-    private fun writeExcel(zip: ZipOutputStream, pages: List<List<List<Cell>>>, cancelled: () -> Boolean) {
+    internal fun writeExcel(zip: ZipOutputStream, pages: List<List<List<Cell>>>, cancelled: () -> Boolean) {
         zip.entry("[Content_Types].xml", """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${pages.indices.joinToString("") { "<Override PartName=\"/xl/worksheets/sheet${it + 1}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>" }}</Types>""")
         zip.entry("_rels/.rels", """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${NS}officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>""")
         zip.entry("xl/workbook.xml", """<workbook xmlns="${NS}spreadsheetml/2006/main" xmlns:r="${NS}officeDocument/2006/relationships"><sheets>${pages.indices.joinToString("") { "<sheet name=\"Страница ${it + 1}\" sheetId=\"${it + 1}\" r:id=\"rId${it + 1}\"/>" }}</sheets></workbook>""")
@@ -102,7 +102,9 @@ object PdfOfficeExporter {
             if (cancelled()) throw InterruptedException("Обработка отменена")
             // Cluster left edges into columns, so missing cells don't shift later columns.
             val columns = mutableListOf<Float>()
-            rows.flatten().sortedBy { it.x }.forEach { cell -> if (columns.none { kotlin.math.abs(it - cell.x) < 8f }) columns.add(cell.x) }
+            rows.flatten().sortedBy { it.x }.forEach { cell ->
+                if (columns.isEmpty() || cell.x - columns.last() >= 8f) columns.add(cell.x)
+            }
             require(columns.size <= 16384 && rows.size <= 1048576) { "Таблица превышает ограничения Excel" }
             zip.putNextEntry(ZipEntry("xl/worksheets/sheet${index + 1}.xml"))
             fun emit(s: String) { zip.write(s.toByteArray(Charsets.UTF_8)) }
@@ -114,6 +116,7 @@ object PdfOfficeExporter {
                 row.forEach { cell ->
                     val col = columns.indices.minByOrNull { kotlin.math.abs(columns[it] - cell.x) } ?: 0
                     cells[col] = listOfNotNull(cells[col], cell.text).joinToString(" ")
+                    require(cells.getValue(col).length <= 32767) { "Текст ячейки превышает ограничение Excel (32767 символов)" }
                 }
                 cells.forEach { (col, value) -> emit("<c r=\"${columnName(col)}${rowIndex + 1}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">${xml(value)}</t></is></c>") }
                 emit("</row>")
