@@ -26,10 +26,18 @@
 Дополнительно `SetDllDirectoryW(dir)` менял поиск DLL для всего процесса.
 
 **Доработка (выполнена):** источники 3 и 4 удалены; загрузка только по полному
-пути через `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)`
-после `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)`
-в начале `Main`; контроль целостности SHA-256 (встроенный эталон `pdfium.dll.sha256`);
-`SetDllDirectoryW` больше не используется.
+пути через `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)`;
+текущий каталог исключён из порядка поиска DLL (`SetDllDirectoryW("")`); контроль
+целостности SHA-256 (встроенный эталон `pdfium.dll.sha256`).
+
+**Важная находка Windows CI:** глобальный `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)`
+(первоначальный вариант по ТЗ, п. 5.1) **не применён** — он ломает загрузку сборок
+.NET Framework: `System.Web.Extensions` (JavaScriptSerializer) падает с
+`FileLoadException: A procedure imported by ... could not be loaded` при старте GUI
+(воспроизведено на `windows-latest`). ТЗ допускает альтернативу «либо `LoadLibraryEx`
+с полным путём» — она и реализована: доверенные источники + полный путь + SHA-256 +
+исключение cwd из поиска. Требование «pdfium.dll загружается только из папки
+установки» подтверждается тестом №4 (`verify-install.ps1 -HijackTest`).
 
 ## 3. Пути данных (до/после доработок)
 

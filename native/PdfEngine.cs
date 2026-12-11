@@ -44,7 +44,6 @@ namespace ConverterUnified
 
         // Флаги безопасного поиска DLL (Windows 7+ с KB2533623 / Windows 8+ / 10 / 11).
         private const uint LoadLibrarySearchDllLoadDir = 0x00000100;
-        private const uint LoadLibrarySearchApplicationDir = 0x00000200;
         private const uint LoadLibrarySearchSystem32 = 0x00000400;
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -53,8 +52,8 @@ namespace ConverterUnified
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr LoadLibraryExW(string lpLibFileName, IntPtr hFile, uint dwFlags);
 
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool SetDefaultDllDirectories(uint directoryFlags);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool SetDllDirectoryW(string lpPathName);
 
         [DllImport("pdfium.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern void FPDF_InitLibrary();
@@ -172,19 +171,25 @@ namespace ConverterUnified
         }
 
         /// <summary>
-        /// Сужает стандартный поиск DLL процесса до папки приложения и System32.
-        /// Вызывается ПЕРВЫМ в Main до любых P/Invoke к pdfium.dll — защита от DLL Hijacking
-        /// (подбрасывание pdfium.dll в рабочий каталог, Downloads, PATH и т.п.).
+        /// Ужесточает поиск DLL процесса: текущий рабочий каталог исключается из стандартного
+        /// порядка поиска (подбрасывание pdfium.dll в cwd/Downloads перестаёт работать).
+        /// Вызывается ПЕРВЫМ в Main до любых P/Invoke к pdfium.dll.
+        /// ВАЖНО: глобальный вызов SetDefaultDllDirectories здесь НЕ применяется — он ломает
+        /// загрузку сборок .NET Framework (System.Web.Extensions -> FileLoadException
+        /// "A procedure imported by ... could not be loaded", подтверждено Windows CI).
+        /// Требование ТЗ закрывается альтернативой: загрузка pdfium.dll строго по полному
+        /// пути из доверенной папки через LoadLibraryExW + контроль SHA-256 (см. FindOrExtractPdfium).
         /// </summary>
         public static void HardenDllSearchPath()
         {
             try
             {
-                SetDefaultDllDirectories(LoadLibrarySearchApplicationDir | LoadLibrarySearchSystem32);
+                // Пустая строка убирает текущий каталог из порядка поиска DLL (символически:
+                // Set Default Dll Directories не нужен — защита обеспечивается полным путём загрузки).
+                SetDllDirectoryW(string.Empty);
             }
             catch (EntryPointNotFoundException)
             {
-                // Старая Windows без KB2533623: загрузка всё равно идёт по полному доверенному пути.
             }
             catch (DllNotFoundException)
             {

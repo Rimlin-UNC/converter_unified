@@ -38,15 +38,18 @@ class TestSecurePdfiumLoading(unittest.TestCase):
         # Векторы DLL Hijacking удалены: никакого поиска в cwd и PATH
         self.assertNotIn("Environment.CurrentDirectory", pdf)
         self.assertNotIn('GetEnvironmentVariable("PATH")', pdf)
-        self.assertNotIn("SetDllDirectoryW", pdf)
 
-        # Загрузка по полному пути с безопасными флагами поиска
+        # Загрузка по полному пути с безопасными флагами поиска (альернатива ТЗ: LoadLibraryEx)
         self.assertIn("LoadLibraryExW", pdf)
         self.assertIn("LoadLibrarySearchDllLoadDir", pdf)
-        self.assertIn("LoadLibrarySearchApplicationDir", pdf)
         self.assertIn("LoadLibrarySearchSystem32", pdf)
-        self.assertIn("SetDefaultDllDirectories", pdf)
+        # Текущий каталог исключён из порядка поиска DLL
+        self.assertIn("SetDllDirectoryW(string.Empty)", pdf)
         self.assertIn("public static void HardenDllSearchPath()", pdf)
+        # Глобальный SetDefaultDllDirectories НЕ используется: он ломает загрузку сборок
+        # .NET Framework (System.Web.Extensions -> FileLoadException, подтверждено Windows CI)
+        self.assertNotIn("extern bool SetDefaultDllDirectories", pdf)
+        self.assertNotRegex(pdf, r"SetDefaultDllDirectories\s*\(")
 
         # Доверенные источники: папка приложения и извлечённый встроенный ресурс
         self.assertIn("AppDomain.CurrentDomain.BaseDirectory", pdf)

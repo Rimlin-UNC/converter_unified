@@ -23,7 +23,8 @@ namespace ConverterUnified
             if (_initialized) return;
             _initialized = true;
 
-            // 1. Безопасный поиск DLL — до первого P/Invoke к pdfium.dll.
+            // 1. Безопасный поиск DLL — до первого P/Invoke к pdfium.dll (текущий каталог
+            //    исключён из поиска; сама pdfium.dll загружается только по полному доверенному пути).
             PdfEngine.HardenDllSearchPath();
 
             // 2. Очистка устаревших временных файлов прошлых запусков.

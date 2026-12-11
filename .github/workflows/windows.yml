@@ -130,6 +130,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Install Pillow for icon generation
+        run: python -m pip install pillow
       - name: Generate icon
         run: python scripts/make_icon.py ConverterUnified.ico
       - name: Install WiX Toolset v5
