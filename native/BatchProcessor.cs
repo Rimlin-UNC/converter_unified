@@ -523,7 +523,7 @@ namespace ConverterUnified
             if (opts.Mode == "pdfdocx" || opts.Mode == "pdfxlsx")
             {
                 bool excel = opts.Mode == "pdfxlsx";
-                log("   [ИНФО] Текст извлекается напрямую, сканы распознаются локально. Сложная вёрстка и таблицы восстанавливаются приблизительно.");
+                log("   [ИНФО] Текст извлекается напрямую, страницы без текста распознаются локально. Скан на странице с текстом может быть пропущен; проверьте результат. Таблицы приблизительные.");
                 string output = Path.Combine(outDir, stem + (excel ? ".xlsx" : ".docx"));
                 return PdfOfficeExporter.Convert(item.FullPath, output, excel, opts.OcrLang, opts.OcrDpi, isCancelled, log, out pagesProcessed);
             }

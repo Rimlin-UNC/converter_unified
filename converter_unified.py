@@ -655,7 +655,7 @@ def reserve_markdown_path(source):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "5.9.15"
+VERSION = "6.9.16"
 WORD_SESSION_RECYCLE_EVERY = 50
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
@@ -4204,6 +4204,8 @@ def pdf_to_office(source, excel=False, output_dir=None, cancel_event=None, ocr_l
             if cancelled(): raise InterruptedError('Обработка отменена')
             words = page.get_text('words', sort=True)
             metric = _office_image_metrics(page)
+            if metric and words and metric[0] >= .5 and len(words) >= 5:
+                log_callback(f'   ⚠️ Страница {i + 1}: вместе с текстовым слоем есть крупное изображение; содержащийся в нём текст может не попасть в результат.')
             if metric and (not words or (metric[0] >= .5 and len(words) < 5)):
                 log_callback(f'   [OCR] Страница {i + 1}/{doc.page_count} — локальный Tesseract ({ocr_lang})')
                 words = _office_ocr_words(page, ocr_lang, cancelled)

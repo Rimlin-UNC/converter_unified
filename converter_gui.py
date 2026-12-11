@@ -811,6 +811,7 @@ class ConverterApp:
         self._active_scans = 0
         self._clear_epoch = 0
         self._ui_queue = queue.Queue()
+        self._assessment_lock = threading.Lock()
         self._running = False
         self._cancel_event = threading.Event()
         self._worker = None
@@ -2200,17 +2201,20 @@ class ConverterApp:
         pdfs = [e for e in scanned if e.category == "pdf"]
         epoch = self._clear_epoch
         def inspect_worker():
-            for entry in pdfs[:20]:
-                try:
-                    if entry.size_bytes <= 0 or entry.size_bytes > 30 * 1024 * 1024:
-                        summary = "Анализ пропущен: неизвестный размер или более 30 МБ"
-                    else:
-                        summary = cu.inspect_pdf_for_office(entry.path)
-                except Exception as exc:
-                    summary = f"Предварительный анализ недоступен: {exc}"
-                self._ui_queue.put(("pdf_assessment", (epoch, entry.key, summary)))
-            if len(pdfs) > 20:
-                self._ui_queue.put(("log", "[ИНФО] Автоматически проверены первые 20 PDF; остальные не оценены."))
+            with self._assessment_lock:
+                for entry in pdfs[:20]:
+                    if epoch != self._clear_epoch:
+                        return
+                    try:
+                        if entry.size_bytes <= 0 or entry.size_bytes > 30 * 1024 * 1024:
+                            summary = "Анализ пропущен: неизвестный размер или более 30 МБ"
+                        else:
+                            summary = cu.inspect_pdf_for_office(entry.path)
+                    except Exception as exc:
+                        summary = f"Предварительный анализ недоступен: {exc}"
+                    self._ui_queue.put(("pdf_assessment", (epoch, entry.key, summary)))
+                if len(pdfs) > 20:
+                    self._ui_queue.put(("log", "[ИНФО] Автоматически проверены первые 20 PDF; остальные не оценены."))
         if pdfs:
             threading.Thread(target=inspect_worker, daemon=True).start()
 

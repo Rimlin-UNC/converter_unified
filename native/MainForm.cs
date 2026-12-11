@@ -34,6 +34,7 @@ namespace ConverterUnified
 
         private readonly List<FileItem> _items = new List<FileItem>();
         private readonly HashSet<string> _pathSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly object _assessmentLock = new object();
         private readonly Dictionary<string, ListViewItem> _lviByPath = new Dictionary<string, ListViewItem>(StringComparer.OrdinalIgnoreCase);
 
         // Потокобезопасные очереди для батч-обновления UI при 300–1000+ файлах
@@ -1585,6 +1586,8 @@ namespace ConverterUnified
             if (pdfs.Count > 20) AppendLogLine("Предварительно анализируются первые 20 PDF в пакете.");
             ThreadPool.QueueUserWorkItem(delegate
             {
+                lock (_assessmentLock)
+                {
                 int limit = Math.Min(20, pdfs.Count);
                 for (int i = 0; i < limit; i++)
                 {
@@ -1611,6 +1614,7 @@ namespace ConverterUnified
                         });
                     }
                     catch (InvalidOperationException) { return; }
+                }
                 }
             });
         }

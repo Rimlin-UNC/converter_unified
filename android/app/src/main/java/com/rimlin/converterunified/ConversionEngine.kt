@@ -32,6 +32,7 @@ class ConversionEngine(context: Context) {
                 val excel = settings.mode == ConversionMode.PDF_EXCEL
                 val ext = if (excel) "xlsx" else "docx"
                 val output = File(workDirectory, "office_${UUID.randomUUID()}.$ext")
+                onProgress("Страницы без текста распознаются через OCR. Скан, встроенный в страницу с текстом, может быть пропущен; проверьте результат.")
                 PdfOfficeExporter.export(input, output, excel, markdownConverter.ocrEngine(), settings.ocrLanguage, isCancelled, onProgress)
                 listOf(GeneratedDocument(output, "$stem.$ext", FileSupport.outputMime("file.$ext")))
             }
