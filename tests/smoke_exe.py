@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from xml.sax.saxutils import escape as _xml_escape
 
@@ -155,6 +156,33 @@ def main():
             for i in range(60):
                 page.insert_text((30, 20 + 12 * i), "Contract sample line 12345")
             doc.save(pdf)
+
+        if is_native:
+            office_pdf = root / "Office sample.pdf"
+            with pymupdf.open() as doc:
+                page = doc.new_page()
+                page.insert_text((40, 50), "Name")
+                page.insert_text((200, 50), "Value")
+                page.insert_text((40, 80), "Alpha")
+                page.insert_text((200, 80), "42")
+                doc.save(office_pdf)
+            original = office_pdf.read_bytes()
+            for mode, ext, part in (("pdfdocx", ".docx", "word/document.xml"),
+                                     ("pdfxlsx", ".xlsx", "xl/worksheets/sheet1.xml")):
+                run_exe(exe, root, "--auto", "--no-cache", "--mode", mode, office_pdf)
+                result = office_pdf.with_suffix(ext)
+                with zipfile.ZipFile(result) as archive:
+                    for name in archive.namelist():
+                        if name.endswith((".xml", ".rels")):
+                            ET.fromstring(archive.read(name))
+                    contents = archive.read(part).decode("utf-8")
+                    assert "Alpha" in contents and "42" in contents, contents
+                    if ext == ".xlsx":
+                        assert 'r="B1"' in contents and 't="inlineStr"' in contents, contents
+                run_exe(exe, root, "--auto", "--no-cache", "--mode", mode, office_pdf)
+                assert (root / (office_pdf.stem + "_1" + ext)).is_file()
+            assert office_pdf.read_bytes() == original
+            print("  [OK] native PDF -> DOCX/XLSX with unique names")
 
         run_exe(exe, root, "--auto", "--mode", "compress", pdf)
         compressed = pdf.with_stem(pdf.stem + "_сжатый")

@@ -38,6 +38,7 @@
     <Compile Include="MarkdownConverters.cs" />
     <Compile Include="Models.cs" />
     <Compile Include="PdfEngine.cs" />
+    <Compile Include="PdfOfficeExporter.cs" />
     <Compile Include="PdfWriter.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="RuntimeProfile.cs" />

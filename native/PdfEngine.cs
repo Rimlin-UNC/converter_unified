@@ -111,6 +111,12 @@ namespace ConverterUnified
         private static extern int FPDFText_GetText(IntPtr textPage, int startIndex, int count, byte[] result);
 
         [DllImport("pdfium.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern uint FPDFText_GetUnicode(IntPtr textPage, int index);
+
+        [DllImport("pdfium.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int FPDFText_GetCharBox(IntPtr textPage, int index, out double left, out double right, out double bottom, out double top);
+
+        [DllImport("pdfium.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern IntPtr FPDF_CreateNewDocument();
 
         [DllImport("pdfium.dll", CallingConvention = CallingConvention.Cdecl)]
@@ -573,6 +579,49 @@ namespace ConverterUnified
                 }
                 _buffer = null;
             }
+        }
+
+        public static List<List<OfficeGlyph>> ExtractOfficeGlyphs(string pdfPath, Func<bool> cancelled)
+        {
+            if (InspectRawPdfSafety(pdfPath).IsEncrypted)
+                throw new UnauthorizedAccessException("Зашифрованный PDF не поддерживается");
+            List<List<OfficeGlyph>> result = new List<List<OfficeGlyph>>();
+            lock (PdfiumLock)
+            using (PinnedPdfDocument doc = new PinnedPdfDocument(pdfPath))
+            {
+                if (doc.PageCount < 1) throw new InvalidOperationException("PDF не содержит страниц");
+                for (int pageIndex = 0; pageIndex < doc.PageCount; pageIndex++)
+                {
+                    if (cancelled()) throw new OperationCanceledException();
+                    IntPtr page = FPDF_LoadPage(doc.Handle, pageIndex);
+                    if (page == IntPtr.Zero) throw new InvalidOperationException("Не удалось открыть страницу PDF");
+                    try
+                    {
+                        IntPtr textPage = FPDFText_LoadPage(page);
+                        if (textPage == IntPtr.Zero) throw new InvalidOperationException("Не удалось прочитать текст PDF");
+                        try
+                        {
+                            int count = FPDFText_CountChars(textPage);
+                            List<OfficeGlyph> glyphs = new List<OfficeGlyph>();
+                            for (int i = 0; i < count; i++)
+                            {
+                                if ((i & 255) == 0 && cancelled()) throw new OperationCanceledException();
+                                uint c = FPDFText_GetUnicode(textPage, i);
+                                if (c <= 32 || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff)) continue;
+                                double left, right, bottom, top;
+                                if (FPDFText_GetCharBox(textPage, i, out left, out right, out bottom, out top) == 0) continue;
+                                if (double.IsNaN(left) || double.IsNaN(top) || double.IsInfinity(left) || double.IsInfinity(top)) continue;
+                                glyphs.Add(new OfficeGlyph { X = left, Right = right, Y = top, Height = Math.Abs(top - bottom), Text = char.ConvertFromUtf32((int)c) });
+                            }
+                            if (glyphs.Count == 0) throw new InvalidOperationException("Страница " + (pageIndex + 1) + " не содержит текстового слоя; сканы не поддерживаются");
+                            result.Add(glyphs);
+                        }
+                        finally { FPDFText_ClosePage(textPage); }
+                    }
+                    finally { FPDF_ClosePage(page); }
+                }
+            }
+            return result;
         }
 
         public static List<string> ExtractTextPages(string pdfPath)

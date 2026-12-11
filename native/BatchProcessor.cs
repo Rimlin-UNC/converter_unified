@@ -520,6 +520,14 @@ namespace ConverterUnified
                 return parts.Count > 0 ? splitFolder : null;
             }
 
+            if (opts.Mode == "pdfdocx" || opts.Mode == "pdfxlsx")
+            {
+                bool excel = opts.Mode == "pdfxlsx";
+                log("   [ИНФО] Экспорт текстового слоя; сложная вёрстка и таблицы восстанавливаются приблизительно.");
+                string output = Path.Combine(outDir, stem + (excel ? ".xlsx" : ".docx"));
+                return PdfOfficeExporter.Convert(item.FullPath, output, excel, isCancelled, out pagesProcessed);
+            }
+
             if (opts.Mode == "md")
             {
                 string outMd = AtomicFile.MakeUniquePathIfNeeded(Path.Combine(outDir, stem + ".md"), opts.NoOverwrite);

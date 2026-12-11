@@ -565,7 +565,7 @@ namespace ConverterUnified
             modeFlow.Dock = DockStyle.Fill;
             modeFlow.FlowDirection = FlowDirection.LeftToRight;
             modeFlow.WrapContents = false;
-            modeFlow.AutoScroll = false;
+            modeFlow.AutoScroll = true;
             modeFlow.BackColor = _surface;
 
             AddModeButton(modeFlow, "word", "Word → PDF", 118);
@@ -574,6 +574,8 @@ namespace ConverterUnified
             AddModeButton(modeFlow, "merge", "Склеить PDF", 116);
             AddModeButton(modeFlow, "split", "Разделить PDF", 126);
             AddModeButton(modeFlow, "md", "→ Markdown", 114);
+            AddModeButton(modeFlow, "pdfdocx", "PDF → Word", 118);
+            AddModeButton(modeFlow, "pdfxlsx", "PDF → Excel", 118);
             modeBar.Controls.Add(modeFlow);
 
             // 3. Нижняя строка авторства (footer)
