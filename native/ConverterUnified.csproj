@@ -32,6 +32,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="AssemblyInfo.cs" />
+    <Compile Include="AppSupport.cs" />
     <Compile Include="BatchProcessor.cs" />
     <Compile Include="MainForm.cs" />
     <Compile Include="MarkdownConverters.cs" />
@@ -68,6 +69,11 @@
   <ItemGroup Condition="Exists('.build-cache\pdfium.dll.deflate')">
     <EmbeddedResource Include=".build-cache\pdfium.dll.deflate">
       <LogicalName>pdfium.dll.deflate</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+  <ItemGroup Condition="Exists('.build-cache\pdfium.dll.sha256')">
+    <EmbeddedResource Include=".build-cache\pdfium.dll.sha256">
+      <LogicalName>pdfium.dll.sha256</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />

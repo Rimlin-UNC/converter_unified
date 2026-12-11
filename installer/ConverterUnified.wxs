@@ -1,0 +1,146 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Converter Unified — установочный пакет MSI для Windows 10/11 x64.
+
+  Технология: WiX Toolset v4/v5 (wix build). Сборка: installer\build-installer.ps1.
+  Ключевые свойства:
+    * per-machine установка в %ProgramFiles%\ConverterUnified\ (ALLUSERS=1);
+    * стабильный UpgradeCode, новый ProductCode на каждую сборку, стабильные GUID компонентов;
+    * MajorUpgrade: установка «поверх» предыдущей версии, AllowSameVersionUpgrades;
+    * ярлык в меню «Пуск» — всегда; ярлык на рабочем столе — опция (по умолчанию включена);
+    * пункт контекстного меню для .pdf — опция, ПО УМОЛЧАНИЮ ВЫКЛЮЧЕН
+      (приложение НЕ назначается обработчиком PDF по умолчанию);
+    * настройки пользователя (%LOCALAPPDATA%\ConverterUnified) при удалении сохраняются;
+      полное удаление настроек — только по явному согласию: msiexec /x {код} REMOVEUSERDATA=1.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="Converter Unified"
+           Manufacturer="!(loc.Manufacturer)"
+           Version="$(var.AppVersion)"
+           UpgradeCode="{E1A4A761-3F25-44A9-844F-DC6287E28B21}"
+           Scope="perMachine"
+           InstallerVersion="500"
+           Language="$(var.CultureId)">
+    <SummaryInformation Description="!(loc.PackageDescription)" />
+
+    <!-- Установка поверх предыдущей версии; повторная установка той же версии допустима (repair/upgrade).
+         Расписание afterInstallValidate: старая версия полностью удаляется до копирования новых файлов. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="!(loc.DowngradeError)"
+                  Schedule="afterInstallValidate" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="AppIcon" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/Rimlin-UNC/converter_unified" />
+    <Property Id="ARPCOMMENTS" Value="!(loc.PackageDescription)" />
+
+    <!-- Удаление пользовательских настроек только при явном запросе: msiexec /x {ProductCode} REMOVEUSERDATA=1.
+         По умолчанию настройки, логи и кэш в %LOCALAPPDATA%\ConverterUnified сохраняются.
+         Свойство должно быть выставлено ДО CostInitialize (требование util:RemoveFolderEx). -->
+    <SetProperty Id="CONVERTER_USERDATA_DIR"
+                 Value="[LocalAppDataFolder]ConverterUnified"
+                 Before="CostInitialize"
+                 Sequence="execute"
+                 Condition="REMOVEUSERDATA" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="ConverterUnified" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppStartMenuFolder" Name="Converter Unified" />
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder" />
+
+    <!-- ============ Основные файлы (запись в папку установки — только администраторами) ============ -->
+    <Component Id="CompExe" Guid="{824EF235-39EF-479A-ADD6-4867AA06E006}" Directory="INSTALLFOLDER">
+      <File Id="AppExe" Source="$(var.SourceDir)\ConverterUnified-native.exe" />
+    </Component>
+
+    <!-- pdfium.dll остаётся приватной библиотекой приложения: не регистрируется в GAC,
+         не копируется в System32, загружается только из папки установки. -->
+    <Component Id="CompPdfium" Guid="{DBFE1A42-244F-4899-A5F5-1A2BB1DCFA89}" Directory="INSTALLFOLDER">
+      <File Id="PdfiumDll" Source="$(var.SourceDir)\pdfium.dll" />
+    </Component>
+
+    <!-- Лицензионные уведомления (GPL-3.0 + сторонние компоненты, включая PDFium BSD-3-Clause). -->
+    <Component Id="CompLicense" Guid="{A8E20101-98FE-41CF-A067-9A2BD65B4571}" Directory="INSTALLFOLDER">
+      <File Id="LicenseFile" Source="$(var.SourceDir)\LICENSE" />
+      <File Id="ThirdPartyFile" Source="$(var.SourceDir)\THIRD-PARTY-LICENSES.txt" />
+    </Component>
+
+    <!-- ============ Ярлык в меню «Пуск» (обязательно) ============ -->
+    <Component Id="CompStartMenu" Guid="{C467FF5C-39C2-4582-A1E1-896B6C4358CD}" Directory="AppStartMenuFolder">
+      <Shortcut Id="StartMenuShortcut"
+                Name="Converter Unified"
+                Target="[#AppExe]"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="AppIcon"
+                Description="!(loc.ShortcutDescription)" />
+      <RemoveFolder Id="RemoveStartMenuFolder" On="uninstall" />
+      <RegistryValue Root="HKLM" Key="Software\ConverterUnified" Name="StartMenuShortcut" Type="integer" Value="1" />
+    </Component>
+
+    <!-- ============ Ярлык на рабочем столе (опция, по умолчанию включена) ============ -->
+    <Component Id="CompDesktop" Guid="{BF1E0678-9237-4959-95AB-2D2A466B00D1}" Directory="DesktopFolder">
+      <Shortcut Id="DesktopShortcut"
+                Name="Converter Unified"
+                Target="[#AppExe]"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="AppIcon"
+                Description="!(loc.ShortcutDescription)" />
+      <RegistryValue Root="HKLM" Key="Software\ConverterUnified" Name="DesktopShortcut" Type="integer" Value="1" />
+    </Component>
+
+    <!-- ============ Контекстное меню для .pdf (опция, ПО УМОЛЧАНИЮ ВЫКЛЮЧЕНА = нет) ============
+         Реестр HKLM\Software\Classes\SystemFileAssociations\.pdf\shell\... — статический verb в
+         контекстном меню (в Windows 11 — в «Показать дополнительные параметры»).
+         НЕ регистрирует ProgID и НЕ меняет обработчик PDF по умолчанию. -->
+    <Component Id="CompContextMenu" Guid="{DEE915F1-FD03-416B-AD7C-66EEA911FCF5}" Directory="INSTALLFOLDER">
+      <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\ConverterUnified">
+        <RegistryValue Type="string" Value="!(loc.ContextMenuLabel)" />
+        <RegistryValue Name="Icon" Type="string" Value="[#AppExe]" />
+      </RegistryKey>
+      <RegistryKey Root="HKLM" Key="Software\Classes\SystemFileAssociations\.pdf\shell\ConverterUnified\command">
+        <RegistryValue Type="string" Value="&quot;[#AppExe]&quot; &quot;%1&quot;" />
+      </RegistryKey>
+    </Component>
+
+    <!-- Служебный компонент: маркер установки + опциональное удаление пользовательских данных. -->
+    <Component Id="CompUserData" Guid="{81F52559-EFC5-44C2-8E32-56E5BBC291EF}" Directory="INSTALLFOLDER">
+      <RegistryValue Root="HKLM" Key="Software\ConverterUnified" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" />
+      <util:RemoveFolderEx Id="RemoveUserDataEx" On="uninstall" Property="CONVERTER_USERDATA_DIR" />
+    </Component>
+
+    <Feature Id="MainFeature"
+             Title="!(loc.FeatureMainName)"
+             Description="!(loc.FeatureMainDesc)"
+             Level="1"
+             ConfigurableDirectory="INSTALLFOLDER">
+      <ComponentRef Id="CompExe" />
+      <ComponentRef Id="CompPdfium" />
+      <ComponentRef Id="CompLicense" />
+      <ComponentRef Id="CompStartMenu" />
+      <ComponentRef Id="CompUserData" />
+    </Feature>
+
+    <Feature Id="DesktopShortcutFeature"
+             Title="!(loc.FeatureDesktopName)"
+             Description="!(loc.FeatureDesktopDesc)"
+             Level="3">
+      <ComponentRef Id="CompDesktop" />
+    </Feature>
+
+    <Feature Id="ContextMenuFeature"
+             Title="!(loc.FeatureContextMenuName)"
+             Description="!(loc.FeatureContextMenuDesc)"
+             Level="1000">
+      <ComponentRef Id="CompContextMenu" />
+    </Feature>
+
+    <ui:WixUI Id="WixUI_FeatureTree" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+  </Package>
+</Wix>

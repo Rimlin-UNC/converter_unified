@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Web.Script.Serialization;
@@ -15,12 +16,16 @@ namespace ConverterUnified
         public Version Version;
         public string DownloadUrl;
         public string Sha256;
+        // Опционально: подписанный установщик MSI (для установленной в Program Files версии).
+        public string InstallerUrl;
+        public string InstallerSha256;
     }
 
     internal static class Updater
     {
         private const string ManifestUrl = "https://github.com/Rimlin-UNC/converter_unified/releases/latest/download/update.json";
         private const string AssetName = "ConverterUnified-native.exe";
+        public const string ReleasesPageUrl = "https://github.com/Rimlin-UNC/converter_unified/releases/latest";
 
         public static UpdateInfo FindLatest()
         {
@@ -54,14 +59,61 @@ namespace ConverterUnified
                 throw new InvalidDataException("Файл сведений об обновлении содержит некорректные данные.");
             }
 
-            return new UpdateInfo { Version = version, DownloadUrl = downloadUrl, Sha256 = sha256 };
+            UpdateInfo info = new UpdateInfo();
+            info.Version = version;
+            info.DownloadUrl = downloadUrl;
+            info.Sha256 = sha256;
+
+            // Опциональные поля установщика MSI: используются установленной (Program Files) версией.
+            string installerUrl = GetString(manifest, "installer");
+            string installerSha256 = GetString(manifest, "installerSha256");
+            if (!string.IsNullOrEmpty(installerUrl))
+            {
+                Uri installerUri;
+                if (Uri.TryCreate(installerUrl, UriKind.Absolute, out installerUri)
+                    && string.Equals(installerUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(installerUri.Host, "github.com", StringComparison.OrdinalIgnoreCase)
+                    && installerUri.AbsolutePath.StartsWith("/Rimlin-UNC/converter_unified/releases/download/", StringComparison.OrdinalIgnoreCase)
+                    && IsSha256(installerSha256))
+                {
+                    info.InstallerUrl = installerUrl;
+                    info.InstallerSha256 = installerSha256;
+                }
+            }
+            return info;
+        }
+
+        /// <summary>
+        /// Самозамена .exe поддерживается только для портативной сборки.
+        /// Установленная в %ProgramFiles% версия обновляется только подписанным установщиком MSI
+        /// (обновление не должно подменять файлы, контролируемые Windows Installer).
+        /// </summary>
+        public static bool SupportsSelfUpdate(string executablePath)
+        {
+            return !IsProgramFilesInstallation(executablePath);
+        }
+
+        /// <summary>
+        /// Открывает страницу загрузки обновления в браузере: установщик MSI, если он указан
+        /// в манифесте, иначе страницу GitHub Releases. Только HTTPS.
+        /// </summary>
+        public static void OpenDownloadPage(UpdateInfo update)
+        {
+            string url = ReleasesPageUrl;
+            if (update != null && !string.IsNullOrEmpty(update.InstallerUrl))
+            {
+                url = update.InstallerUrl;
+            }
+            Process.Start(url);
         }
 
         public static void DownloadAndInstall(UpdateInfo update, string executablePath)
         {
             if (update == null) throw new ArgumentNullException("update");
             string fullExe = Path.GetFullPath(executablePath);
-            string tempExe = Path.Combine(Path.GetTempPath(), AssetName + "." + Guid.NewGuid().ToString("N") + ".update");
+            Directory.CreateDirectory(TempWorkspace.RootDir);
+            // Файл обновления НЕ входит в CleanupOwned(): он используется внешним скриптом после завершения процесса.
+            string tempExe = Path.Combine(TempWorkspace.RootDir, AssetName + "." + Guid.NewGuid().ToString("N") + ".update");
             ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
 
             try
@@ -85,12 +137,103 @@ namespace ConverterUnified
                 if (!string.Equals(actualHash, update.Sha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Контрольная сумма обновления не совпала. Файл не установлен.");
 
+                // Обновление устанавливается только после подтверждения подписи Authenticode
+                // (автообновление без подписи не допускается).
+                string trustError;
+                if (!VerifyAuthenticode(tempExe, out trustError))
+                {
+                    throw new InvalidDataException(
+                        "Подпись Authenticode файла обновления не подтверждена (" + trustError + "). Файл не установлен.");
+                }
+
                 StartInstaller(tempExe, fullExe);
             }
             catch
             {
                 try { if (File.Exists(tempExe)) File.Delete(tempExe); } catch { }
                 throw;
+            }
+        }
+
+        // ---- Проверка подписи Authenticode через WinVerifyTrust (без UI, без отзыва) ----
+
+        private static readonly Guid WinTrustActionGenericVerifyV2 =
+            new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
+
+        private const uint WtdUiNone = 2;
+        private const uint WtdRevokeNone = 0;
+        private const uint WtdChoiceFile = 1;
+        private const uint WtdStateActionVerify = 1;
+        private const uint WtdStateActionClose = 2;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WinTrustFileInfo
+        {
+            public uint StructSize;
+            public IntPtr FilePath;
+            public IntPtr FileHandle;
+            public IntPtr KnownSubject;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WinTrustData
+        {
+            public uint StructSize;
+            public IntPtr PolicyCallbackData;
+            public IntPtr SIPClientData;
+            public uint UIChoice;
+            public uint RevocationChecks;
+            public uint UnionChoice;
+            public IntPtr FileInfo;
+            public uint StateAction;
+            public IntPtr StateData;
+            public IntPtr URLReference;
+            public uint ProvFlags;
+            public uint UIContext;
+        }
+
+        [DllImport("wintrust.dll", ExactSpelling = true, SetLastError = false)]
+        private static extern uint WinVerifyTrust(IntPtr hwnd, ref Guid pgActionID, ref WinTrustData pWVTData);
+
+        private static bool VerifyAuthenticode(string filePath, out string error)
+        {
+            error = string.Empty;
+            IntPtr filePathPtr = Marshal.StringToHGlobalUni(filePath);
+            try
+            {
+                WinTrustFileInfo fileInfo = new WinTrustFileInfo();
+                fileInfo.StructSize = (uint)Marshal.SizeOf(typeof(WinTrustFileInfo));
+                fileInfo.FilePath = filePathPtr;
+                IntPtr fileInfoPtr = Marshal.AllocHGlobal((int)fileInfo.StructSize);
+                try
+                {
+                    Marshal.StructureToPtr(fileInfo, fileInfoPtr, false);
+                    WinTrustData trustData = new WinTrustData();
+                    trustData.StructSize = (uint)Marshal.SizeOf(typeof(WinTrustData));
+                    trustData.UIChoice = WtdUiNone;
+                    trustData.RevocationChecks = WtdRevokeNone;
+                    trustData.UnionChoice = WtdChoiceFile;
+                    trustData.FileInfo = fileInfoPtr;
+                    trustData.StateAction = WtdStateActionVerify;
+                    Guid action = WinTrustActionGenericVerifyV2;
+                    uint result = WinVerifyTrust(IntPtr.Zero, ref action, ref trustData);
+                    trustData.StateAction = WtdStateActionClose;
+                    WinVerifyTrust(IntPtr.Zero, ref action, ref trustData);
+                    if (result == 0)
+                    {
+                        return true;
+                    }
+                    error = string.Format(CultureInfo.InvariantCulture, "WinVerifyTrust код 0x{0:X8}", result);
+                    return false;
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(fileInfoPtr);
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(filePathPtr);
             }
         }
 

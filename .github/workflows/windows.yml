@@ -121,3 +121,50 @@ jobs:
           path: release_artifacts/*
           if-no-files-found: error
           retention-days: 90
+
+  build-installer:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Pillow for icon generation
+        run: python -m pip install pillow
+      - name: Generate icon
+        run: python scripts/make_icon.py ConverterUnified.ico
+      - name: Install WiX Toolset v5 (pinned 5.0.2)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $out = dotnet tool update --global wix --version 5.0.2 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { $out = dotnet tool install --global wix --version 5.0.2 2>&1 | Out-String }
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::dotnet tool install wix failed: $out"; exit 1 }
+          $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
+          $wix = Join-Path $env:USERPROFILE '.dotnet\tools\wix.exe'
+          if (-not (Test-Path -LiteralPath $wix)) { $wix = 'wix' }
+          $out = & $wix extension add -g WixToolset.UI.wixext/5.0.2 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::wix extension add UI failed: $out"; exit 1 }
+          $out = & $wix extension add -g WixToolset.Util.wixext/5.0.2 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::wix extension add Util failed: $out"; exit 1 }
+          & $wix --version
+      - name: Build MSI installer (CI build, unsigned)
+        shell: pwsh
+        run: .\installer\build-installer.ps1 -SkipSign
+      - name: Install MSI and run acceptance checks
+        shell: pwsh
+        run: |
+          $msi = Get-Item 'dist\installer\ConverterUnified-Setup-*.msi' | Where-Object { $_.Name -notlike '*-en.msi' } | Select-Object -First 1
+          if (-not $msi) { Write-Host '::error::MSI not found in dist\installer'; throw 'MSI not found' }
+          .\installer\verify-install.ps1 -Install -MsiPath $msi.FullName -HijackTest -AclTest -SettingsTest -ContextMenuTest
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::verify-install failed: $LASTEXITCODE"; throw "verify-install failed: $LASTEXITCODE" }
+          .\installer\verify-install.ps1 -UninstallTest
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::uninstall checks failed: $LASTEXITCODE"; throw "uninstall checks failed: $LASTEXITCODE" }
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: converter-unified-installer-4.9.14
+          path: dist/installer/*
+          if-no-files-found: error
+          retention-days: 90
