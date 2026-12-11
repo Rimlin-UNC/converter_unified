@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Сборка установочной версии Converter Unified: MSI (WiX Toolset v4/v5, per-machine, x64)
     + портативная папка native-portable + контрольные суммы. Опционально — подпись Authenticode.
