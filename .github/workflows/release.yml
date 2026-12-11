@@ -76,7 +76,9 @@ jobs:
           & "$env:GITHUB_WORKSPACE/tests/test_sendto.ps1"
 
       - name: Generate icon
-        run: python scripts/make_icon.py ConverterUnified.ico
+        run: |
+          python -m pip install pillow
+          python scripts/make_icon.py ConverterUnified.ico
 
       - name: Build slim onefile ConverterUnified.exe
         env:
@@ -124,10 +126,16 @@ jobs:
       - name: Build MSI installer and native portable bundle
         shell: pwsh
         env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
           CONVERTER_SIGN_THUMBPRINT: ${{ secrets.CONVERTER_SIGN_THUMBPRINT }}
           CONVERTER_SIGN_PFX: ${{ secrets.CONVERTER_SIGN_PFX }}
           CONVERTER_SIGN_PFX_PASSWORD: ${{ secrets.CONVERTER_SIGN_PFX_PASSWORD }}
-        run: .\installer\build-installer.ps1
+        run: |
+          $tag = if ($env:REF_TYPE -eq 'tag') { $env:REF_NAME } else { $env:INPUT_TAG }
+          if (-not $tag) { throw 'Release tag is empty' }
+          .\installer\build-installer.ps1 -Version ($tag -replace '^v', '')
 
       - name: Package release assets and checksums
         shell: pwsh
@@ -210,20 +218,21 @@ jobs:
           Автономная сборка **GUI + CLI** — Python не требуется. По умолчанию открывается режим **Word → PDF с эффектом скана**.
 
           ### Три варианта запуска (выберите удобный)
-          - **`ConverterUnified-native.exe`** (~__NAT_MB__ МБ, **самый лёгкий и быстрый, старт ~0.1 с**) — нативное Windows-приложение на C# (`.NET Framework 4.8` WinForms + CLI) со встроенным Google Chrome `pdfium.dll`, нативными галочками и drag-and-drop.
+          - **`ConverterUnified-Setup-__VER__.msi`** / **`ConverterUnified-Setup-__VER__-en.msi`** — **установочная версия для Windows 11 x64** (WiX/MSI, per-machine в `%ProgramFiles%`, UAC один раз при установке). Ярлык в меню «Пуск»; рабочий стол и пункт контекстного меню `.pdf` — опционально (выбираются в мастере, не по умолчанию). Настройки и логи — `%LOCALAPPDATA%\ConverterUnified\`; при удалении сохраняются (удалить вместе с данными: `msiexec /x {ProductCode} REMOVEUSERDATA=1`). Обновление установленной версии — только через новый подписанный MSI из релиза. Подробности: `installer/README.md`.
+          - **`ConverterUnified-native.exe`** (~__NAT_MB__ МБ, **самый лёгкий и быстрый, старт ~0.05 с**) — нативное Windows-приложение на C# (`.NET Framework 4.8` WinForms + CLI) со встроенным Google Chrome `pdfium.dll`, нативными галочками и drag-and-drop. Работает и как портативный файл (настройки — в `%LOCALAPPDATA%\ConverterUnified\`).
           - **`ConverterUnified.exe`** (~__EXE_MB__ МБ) — облегчённая одиночная Python-сборка (`--onefile`, без `opencv`/`onnxruntime`/`magika`/`numpy`, **−75%** по сравнению с `v3.5.0`).
           - **`ConverterUnified-portable-windows-x64.zip`** (~__ZIP_MB__ МБ) — быстрая `--onedir` Python-сборка (`ConverterUnified\ConverterUnified.exe` + `_internal\`) + `setup-ocr.ps1` + скрипты меню «Отправить».
+          - **`ConverterUnified-native-portable-__VER__.zip`** — портативная папка native (exe + приватная `pdfium.dll` + лицензии).
           - **`setup-ocr.ps1`** — опциональная установка Tesseract OCR и языковых моделей `rus` + `eng` в `%LOCALAPPDATA%\ConverterUnified\tessdata`.
           - **`ocr-benchmark-windows.json`** — полный машиночитаемый отчёт замера OCR (CER/WER/время) на Windows CI.
           - **`SHA256SUMS.txt`** — контрольные суммы SHA-256.
           - **`update.json`** — публичный манифест для кнопки автообновления: версия, ссылки на native EXE / MSI и SHA-256.
-          - **`ConverterUnified-Setup-x.y.z.msi`** — установщик для Windows 11 x64 (per-machine, `%ProgramFiles%`, WiX/MSI; см. `installer/README.md`).
-          - **`ConverterUnified-native-portable-x.y.z.zip`** — портативная папка native (exe + приватная `pdfium.dll` + лицензии).
 
           ### Что нового в v4.9.14
+          - **Установочная версия (MSI)**: per-machine установка в `Program Files`, ярлык «Пуск», опциональные рабочий стол и контекстное меню `.pdf`, честное удаление через «Параметры → Приложения» с сохранением настроек. Установка обновляет предыдущие версии автоматически.
+          - Нативный exe: безопасная загрузка `pdfium.dll` только из папки приложения (полный путь + проверка SHA-256), настройки/логи/временные файлы в `%LOCALAPPDATA%\ConverterUnified\` и `%TEMP%\ConverterUnified\`.
           - Исправлен контраст текста чекбоксов: цвет подписи берётся из активной палитры (чёрный в светлой теме, белый в тёмной).
           - Подписям настроек выделена полная доступная ширина; длинные строки больше не обрезаются преждевременно.
-          - **Рекомендуемая лёгкая сборка — `ConverterUnified-native.exe`** (~__NAT_MB__ МБ). Onefile и portable ZIP тоже включены.
 
           ### Метрики OCR на этом релизе (`windows-latest`, Tesseract `rus+eng`, 300 DPI)
           __BENCH_TABLE__
@@ -231,7 +240,7 @@ jobs:
           ### Примечания
           - Для распознавания сканов (OCR) выполните `.\setup-ocr.ps1`.
           - Для экспорта Word/RTF → PDF (`--mode word`) требуется установленный настольный Microsoft Word.
-          '@.Replace('__TAG__', $tag).Replace('__NAT_MB__', "$natMb").Replace('__EXE_MB__', "$exeMb").Replace('__ZIP_MB__', "$zipMb").Replace('__BENCH_TABLE__', $benchTable)
+          '@.Replace('__TAG__', $tag).Replace('__VER__', ($tag -replace '^v', '')).Replace('__NAT_MB__', "$natMb").Replace('__EXE_MB__', "$exeMb").Replace('__ZIP_MB__', "$zipMb").Replace('__BENCH_TABLE__', $benchTable)
           $notesFile = Join-Path $env:RUNNER_TEMP 'release_notes.md'
           $notes | Set-Content -LiteralPath $notesFile -Encoding utf8
 
