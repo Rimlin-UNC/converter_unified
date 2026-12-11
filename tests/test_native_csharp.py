@@ -4,6 +4,7 @@
 
 import re
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -104,29 +105,151 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
             self.assertIn(f'"{name}"', ps1_text, f"{name} missing in native/build-native.ps1")
             self.assertIn(f'Include="{name}"', csproj_text, f"{name} missing in native/ConverterUnified.csproj")
 
-    def test_rounded_controls_and_about_dialog_layout(self):
+    def test_rounded_ui_is_additive_to_v473_layout_and_registered_in_builds(self):
         main = (NATIVE_DIR / "MainForm.cs").read_text(encoding="utf-8")
+        guide = (NATIVE_DIR / "UserGuide.cs").read_text(encoding="utf-8")
+        project = (NATIVE_DIR / "ConverterUnified.csproj").read_text(encoding="utf-8")
+        build = (NATIVE_DIR / "build-native.ps1").read_text(encoding="utf-8-sig")
         rounded = (NATIVE_DIR / "RoundedControls.cs").read_text(encoding="utf-8")
-        self.assertIn("new RoundedButton()", main)
-        self.assertIn("new RoundedProgressBar()", main)
-        self.assertIn("new RoundedPanel()", main)
-        self.assertIn("new RoundedGroupBox()", main)
-        self.assertIn("dlg.MinimumSize", main)
-        self.assertIn("body.AutoScroll = true", main)
-        self.assertIn("TableLayoutPanel", main)
-        self.assertIn("GraphicsPath", rounded)
-        self.assertNotIn("Apply(form", rounded, "Do not clip native title bars using client-area coordinates")
+        readme = (NATIVE_DIR / "README.md").read_text(encoding="utf-8")
+        checklist = (NATIVE_DIR / "ROUNDED_UI_TEST_CHECKLIST.md").read_text(encoding="utf-8")
 
-    def test_rounded_inputs_keep_native_dropdown_arrows_and_no_region_clipping(self):
+        self.assertIn('Compile Include="RoundedControls.cs"', project)
+        self.assertIn('"RoundedControls.cs"', build)
+        self.assertIn('ApplicationManifest>app.manifest', project)
+        self.assertIn('/win32manifest:$manifestPath', build)
+        self.assertIn("RoundedPanel modeBar = new RoundedPanel();", main)
+        self.assertIn("RoundedPanel actionRow = new RoundedPanel();", main)
+        self.assertIn("_btnRun = new RoundedButton();", main)
+        self.assertIn("_progress = new RoundedProgressBar();", main)
+        self.assertIn("GroupBox g = new RoundedGroupBox();", main)
+        self.assertIn("_chkKeepTree = new RoundedCheckBox", main)
+        self.assertIn("RoundedUiTheme.Attach(this);", main)
+        self.assertIn("RoundedWindowHelper.Attach(this);", main)
+        self.assertIn("RoundedInputInstaller.Apply(this);", main)
+        self.assertIn("aboutTip.Dispose();", main)
+        self.assertIn("aboutFonts[i].Dispose();", main)
+        self.assertIn("dlg.FormBorderStyle = FormBorderStyle.FixedDialog;", main)
+        self.assertIn("dlg.ClientSize = new Size(560, 520);", main)
+        self.assertIn("RoundedPanel header = new RoundedPanel();", guide)
+        self.assertIn("RoundedPanel footer = new RoundedPanel();", guide)
+        self.assertIn("RoundedCard card = new RoundedCard();", guide)
+        self.assertIn("RoundedWindowHelper.Attach(dlg);", guide)
+        self.assertIn("MessageBox.Show", main)
+        self.assertIn("MessageBox.Show(owner", guide)
+        self.assertIn("v4.7.3", readme)
+        self.assertIn("CONVERTER_UNIFIED_ROUNDED_UI", readme)
+        self.assertIn("MessageBox", readme)
+        self.assertIn("ContextMenuStrip", readme)
+        self.assertIn("GetGuiResources", checklist)
+        self.assertIn("High Contrast", checklist)
+
+        self.assertIn("WindowDip = 8", rounded)
+        self.assertIn("ContainerDip = 6", rounded)
+        self.assertIn("ControlDip = 4", rounded)
+        self.assertIn("EnabledAtStartup = ReadEnabled()", rounded)
+        self.assertIn("internal static TextFormatFlags AlignmentFlags", rounded)
+        self.assertIn("RoundedButton.AlignmentFlags(TextAlign)", rounded)
+        self.assertIn("DeviceDpi", rounded)
+        self.assertIn("DwmwaWindowCornerPreference = 33", rounded)
+        self.assertIn("!enabled || square", rounded)
+        self.assertIn("SetWindowRgn", rounded)
+        self.assertIn("FormWindowState.Maximized", rounded)
+        self.assertIn("CornerRadiusTokens.ToDip", main)
+        self.assertIn("CornerRadiusTokens.ToDip", guide)
+
+    def test_checkbox_paints_caption_once_and_theme_switch_persists(self):
+        rounded = (NATIVE_DIR / "RoundedControls.cs").read_text(encoding="utf-8")
+        main = (NATIVE_DIR / "MainForm.cs").read_text(encoding="utf-8")
+        settings = (NATIVE_DIR / "RuntimeProfile.cs").read_text(encoding="utf-8")
+        checkbox = rounded.split("internal sealed class RoundedCheckBox", 1)[1].split(
+            "internal sealed class RoundedInputPanel", 1
+        )[0]
+
+        self.assertIn("base.OnPaint(e);\n                return;", checkbox)
+        self.assertEqual(checkbox.count("base.OnPaint(e);"), 1)
+        self.assertIn("Color textColor = Enabled ? palette.TextPrimary : palette.DisabledText;", checkbox)
+        self.assertIn("TextRenderer.DrawText(graphics, Text, Font, textBounds, textColor, flags);", checkbox)
+        self.assertIn('Text = "Тёмная тема"', main)
+        self.assertIn("CheckedChanged += OnDarkThemeCheckedChanged;", main)
+        self.assertIn("RoundedUiTheme.SetMode(savedSettings.ThemeMode);", main)
+        self.assertIn("s.ThemeMode = RoundedUiTheme.Mode;", main)
+        self.assertIn('ThemeMode = "system";', settings)
+        self.assertIn("if (IsHighContrast) return CreateHighContrastPalette();", rounded)
+        self.assertIn('if (_mode == "dark") return CreateDarkPalette();', rounded)
+        self.assertIn('if (_mode == "light") return CreateLightPalette();', rounded)
+        self.assertIn("Color.White, Color.FromArgb(174, 176, 184)", rounded)
+        self.assertIn("Color.Black, Color.FromArgb(110, 110, 115)", rounded)
+
+    def test_settings_checkbox_captions_use_full_group_width(self):
         main = (NATIVE_DIR / "MainForm.cs").read_text(encoding="utf-8")
         rounded = (NATIVE_DIR / "RoundedControls.cs").read_text(encoding="utf-8")
-        self.assertNotIn(".Region =", main + rounded)
-        self.assertNotIn("DrawMode = DrawMode.OwnerDraw", main)
-        self.assertIn("combo.FlatStyle = FlatStyle.Flat;", main)
-        self.assertIn("shell.CornerRadius = 10;", main)
-        self.assertIn("modeStrip.CornerRadius = 10;", main)
-        self.assertIn("actionRow).CornerRadius = 10;", main)
-        self.assertNotIn("RoundedControls.Apply(_listView", main)
+        checkbox = rounded.split("internal sealed class RoundedCheckBox", 1)[1].split(
+            "internal sealed class RoundedInputPanel", 1
+        )[0]
+
+        self.assertEqual(main.count("AutoSize = false, Size = new Size(grpW - 24, 20)"), 6)
+        self.assertIn("TextFormatFlags flags = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter;", checkbox)
+        self.assertNotIn("TextFormatFlags.EndEllipsis", checkbox)
+        self.assertNotIn("TextFormatFlags.WordBreak", checkbox)
+
+    def test_custom_checkbox_clears_opaque_background_between_paints(self):
+        rounded = (NATIVE_DIR / "RoundedControls.cs").read_text(encoding="utf-8")
+        checkbox = rounded.split("internal sealed class RoundedCheckBox", 1)[1].split(
+            "internal sealed class RoundedInputPanel", 1
+        )[0]
+        constructor = checkbox.split("public RoundedCheckBox()", 1)[1].split(
+            "protected override void OnKeyDown", 1
+        )[0]
+        background = checkbox.split("protected override void OnPaintBackground(PaintEventArgs e)", 1)[1].split(
+            "protected override void OnPaint(PaintEventArgs e)", 1
+        )[0]
+
+        # CheckBox/ButtonBase defaults to Opaque, which prevents OnPaintBackground
+        # from clearing previous glyphs when this control performs custom painting.
+        self.assertIn("SetStyle(ControlStyles.Opaque, false);", constructor)
+        self.assertRegex(
+            background,
+            r"if \(BackColor\.A < 255\)\s*\{\s*base\.OnPaintBackground\(e\);\s*return;\s*\}",
+        )
+
+    def test_dpi_manifest_and_rounded_control_accessibility_contracts(self):
+        manifest_path = NATIVE_DIR / "app.manifest"
+        self.assertTrue(manifest_path.is_file())
+        manifest = ET.parse(str(manifest_path)).getroot()
+        manifest_text = " ".join(manifest.itertext())
+        manifest_raw = manifest_path.read_text(encoding="utf-8")
+        self.assertIn("PerMonitorV2,PerMonitor", manifest_text)
+        self.assertIn("true/pm", manifest_text)
+        self.assertIn("{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}", manifest_raw)
+
+        rounded = (NATIVE_DIR / "RoundedControls.cs").read_text(encoding="utf-8")
+        self.assertIn("RoundedButton : Button", rounded)
+        self.assertIn("RoundedCheckBox : CheckBox", rounded)
+        self.assertIn("RoundedProgressBar : ProgressBar", rounded)
+        self.assertIn("RoundedInputPanel : Panel", rounded)
+        self.assertIn("TextBoxBase || control is ComboBox || control is NumericUpDown", rounded)
+        self.assertIn("control is DateTimePicker", rounded)
+        self.assertIn("TabStop = false", rounded)
+        self.assertIn("control.TabIndex = 0", rounded)
+        self.assertIn("control.Dock = DockStyle.Fill", rounded)
+        self.assertIn("IsHostedMultilineOutput", rounded)
+        self.assertIn("bool syncingVisibility = false", rounded)
+        self.assertIn("if (!shell.Visible) shell.Visible = true;", rounded)
+        self.assertIn("shell.Visible = control.Visible;", rounded)
+        self.assertIn("owner.VisibleChanged += syncVisibility", rounded)
+        self.assertIn("bool syncingEnabled = false", rounded)
+        self.assertIn("shell.Enabled = control.Enabled;", rounded)
+        self.assertIn("HasVisibleInput()", rounded)
+        input_panel = rounded.split("internal sealed class RoundedInputPanel", 1)[1].split(
+            "internal static class RoundedInputInstaller", 1
+        )[0]
+        self.assertNotIn("SetControlRegion", input_panel)
+        self.assertIn("UseMnemonic", rounded)
+        self.assertIn("Keys.Space", rounded)
+        self.assertIn("SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged", rounded)
+        self.assertIn("_path.Dispose()", rounded)
+        self.assertIn("DeleteObject(region)", rounded)
 
     def test_strict_csharp5_syntax_and_balanced_delimiters(self):
         # Конструкции C# 6+, которые НЕ компилируются встроенным Windows csc.exe (.NET 4.8)
@@ -203,7 +326,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
             self.assertIn(token, word_cs, f"Missing Word COM safeguard: {token}")
 
         guide_cs = (NATIVE_DIR / "UserGuide.cs").read_text(encoding="utf-8")
-        self.assertIn("Panel content = new Panel();", guide_cs)
+        self.assertIn("RoundedPanel content = new RoundedPanel();", guide_cs)
+        self.assertIn("content.Controls.Add(overview);", guide_cs)
         self.assertIn("content.Controls.Add(card);", guide_cs)
         self.assertIn("scrollHost.AutoScrollMinSize = new Size(content.Width, content.Bottom + 24);", guide_cs)
         self.assertIn("dlg.Shown += delegate", guide_cs)
@@ -228,8 +352,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("Из кэша:", batch_cs)
         self.assertIn("RuntimeProfile.RequireValid()", batch_cs)
 
-        # Версия 4.8.8 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
-        self.assertIn('Version = "4.8.8"', models_cs)
+        # Версия 4.9.14 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
+        self.assertIn('Version = "4.9.14"', models_cs)
         self.assertIn("WordComSession", word_cs)
         self.assertIn("PdfiumLock", pdf_cs)
         self.assertIn("SplitPdfLossless", pdf_cs)

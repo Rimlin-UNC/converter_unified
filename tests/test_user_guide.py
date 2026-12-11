@@ -22,17 +22,31 @@ class UserGuideTests(unittest.TestCase):
         self.assertNotIn("\n", guide["release_notes"])
         self.assertNotIn("\n", guide["next_steps"])
 
+    def test_python_gui_uses_v473_widget_and_about_layout(self):
+        python_gui = (ROOT / "converter_gui.py").read_text(encoding="utf-8")
+        self.assertIn("def _make_card(self, parent):", python_gui)
+        self.assertIn("highlightbackground=self.BORDER", python_gui)
+        self.assertIn("self.btn_start = tk.Button(", python_gui)
+        self.assertIn('win.geometry("620x560")', python_gui)
+        self.assertIn("win.resizable(False, False)", python_gui)
+        self.assertNotIn("_install_rounded_button_elements", python_gui)
+        self.assertNotIn("_make_rounded_surface", python_gui)
+        self.assertNotIn("CORNER_RADIUS", python_gui)
+
     def test_native_python_and_windows_metadata_share_app_version(self):
         guide = load_guide_data()
         models = (ROOT / "native" / "Models.cs").read_text(encoding="utf-8")
         assembly = (ROOT / "native" / "AssemblyInfo.cs").read_text(encoding="utf-8")
         spec = (ROOT / "converter_unified.spec").read_text(encoding="utf-8")
+        android = (ROOT / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
         self.assertIn('Version = "' + cu.VERSION + '"', models)
         major, minor, patch = (int(value) for value in cu.VERSION.split("."))
         self.assertIn(
             '[assembly: AssemblyVersion("%d.%d.%d.0")]' % (major, minor, patch), assembly
         )
         self.assertIn("filevers=(%d, %d, %d, 0)" % (major, minor, patch), spec)
+        self.assertIn('versionName = "%s"' % cu.VERSION, android)
+        self.assertIn("versionCode = %d" % (major * 10000 + minor * 100 + patch), android)
         self.assertEqual(guide["app_version"], cu.VERSION)
 
     def test_native_guide_illustration_includes_update_action(self):
