@@ -18,7 +18,7 @@ jobs:
       - run: python -m pip check
       - name: Install OCR engine and language models
         run: ./setup-ocr.ps1
-      - run: python scripts/run_tests_ci.py
+      - run: python -m unittest discover -s tests -v
         env:
           CONVERTER_TEST_OCR: "1"
       - name: Run OCR benchmark (CER / WER / ms per page)

@@ -85,7 +85,7 @@ class PdfOfficeTests(unittest.TestCase):
         for mode, ext in (('pdfdocx', '.docx'), ('pdfxlsx', '.xlsx')):
             result = subprocess.run([sys.executable, str(script), '--auto', '--mode', mode,
                                      '--output', str(output_dir), str(self.source)],
-                                    capture_output=True, text=True, timeout=30)
+                                    capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertTrue(zipfile.is_zipfile(output_dir / (self.source.stem + ext)))
 
