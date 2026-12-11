@@ -111,6 +111,12 @@ namespace ConverterUnified
         private static extern int FPDFText_GetText(IntPtr textPage, int startIndex, int count, byte[] result);
 
         [DllImport("pdfium.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern uint FPDFText_GetUnicode(IntPtr textPage, int index);
+
+        [DllImport("pdfium.dll", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int FPDFText_GetCharBox(IntPtr textPage, int index, out double left, out double right, out double bottom, out double top);
+
+        [DllImport("pdfium.dll", CallingConvention = CallingConvention.Cdecl)]
         private static extern IntPtr FPDF_CreateNewDocument();
 
         [DllImport("pdfium.dll", CallingConvention = CallingConvention.Cdecl)]
@@ -575,6 +581,76 @@ namespace ConverterUnified
             }
         }
 
+        public static List<List<OfficeGlyph>> ExtractOfficeGlyphs(string pdfPath, Func<bool> cancelled)
+        {
+            if (InspectRawPdfSafety(pdfPath).IsEncrypted)
+                throw new UnauthorizedAccessException("Зашифрованный PDF не поддерживается");
+            List<List<OfficeGlyph>> result = new List<List<OfficeGlyph>>();
+            lock (PdfiumLock)
+            using (PinnedPdfDocument doc = new PinnedPdfDocument(pdfPath))
+            {
+                if (doc.PageCount < 1) throw new InvalidOperationException("PDF не содержит страниц");
+                for (int pageIndex = 0; pageIndex < doc.PageCount; pageIndex++)
+                {
+                    if (cancelled()) throw new OperationCanceledException();
+                    IntPtr page = FPDF_LoadPage(doc.Handle, pageIndex);
+                    if (page == IntPtr.Zero) throw new InvalidOperationException("Не удалось открыть страницу PDF");
+                    try
+                    {
+                        IntPtr textPage = FPDFText_LoadPage(page);
+                        if (textPage == IntPtr.Zero) throw new InvalidOperationException("Не удалось прочитать текст PDF");
+                        try
+                        {
+                            int count = FPDFText_CountChars(textPage);
+                            List<OfficeGlyph> glyphs = new List<OfficeGlyph>();
+                            for (int i = 0; i < count; i++)
+                            {
+                                if ((i & 255) == 0 && cancelled()) throw new OperationCanceledException();
+                                uint c = FPDFText_GetUnicode(textPage, i);
+                                if (c <= 32 || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff)) continue;
+                                double left, right, bottom, top;
+                                if (FPDFText_GetCharBox(textPage, i, out left, out right, out bottom, out top) == 0) continue;
+                                if (double.IsNaN(left) || double.IsNaN(top) || double.IsInfinity(left) || double.IsInfinity(top)) continue;
+                                glyphs.Add(new OfficeGlyph { X = left, Right = right, Y = top, Height = Math.Abs(top - bottom), Text = char.ConvertFromUtf32((int)c) });
+                            }
+                            result.Add(glyphs);
+                        }
+                        finally { FPDFText_ClosePage(textPage); }
+                    }
+                    finally { FPDF_ClosePage(page); }
+                }
+            }
+            return result;
+        }
+
+        public static string AssessOfficePdf(string pdfPath)
+        {
+            if (InspectRawPdfSafety(pdfPath).IsEncrypted) return "Защищённый PDF: анализ недоступен";
+            lock (PdfiumLock)
+            using (PinnedPdfDocument doc = new PinnedPdfDocument(pdfPath))
+            {
+                if (doc.PageCount <= 0) return "Пустой PDF";
+                SortedSet<int> indices = new SortedSet<int>();
+                indices.Add(0); indices.Add((doc.PageCount - 1) / 2); indices.Add(doc.PageCount - 1);
+                int text = 0;
+                foreach (int index in indices)
+                {
+                    IntPtr page = FPDF_LoadPage(doc.Handle, index);
+                    if (page == IntPtr.Zero) throw new InvalidOperationException("Ошибка чтения страницы");
+                    try
+                    {
+                        IntPtr textPage = FPDFText_LoadPage(page);
+                        if (textPage == IntPtr.Zero) throw new InvalidOperationException("Ошибка чтения текста");
+                        try { if (FPDFText_CountChars(textPage) > 0) text++; }
+                        finally { FPDFText_ClosePage(textPage); }
+                    }
+                    finally { FPDF_ClosePage(page); }
+                }
+                string kind = text == indices.Count ? "найден текстовый слой" : text == 0 ? "текст не найден, возможно скан (OCR)" : "есть страницы без текста (OCR)";
+                return string.Format("{0}; проверено {1} из {2} стр. Смешанное содержимое возможно; вероятность и качество OCR неизвестны.", kind, indices.Count, doc.PageCount);
+            }
+        }
+
         public static List<string> ExtractTextPages(string pdfPath)
         {
             List<string> pages = new List<string>();
@@ -781,8 +857,16 @@ namespace ConverterUnified
             Func<int, bool> pageFilter,
             Func<int, int, Bitmap, double, double, bool> onPageRendered)
         {
+            RenderPdfPages(pdfPath, dpi, pageFilter, onPageRendered, MaxRenderPixels);
+        }
+
+        public static void RenderPdfPages(
+            string pdfPath, int dpi, Func<int, bool> pageFilter,
+            Func<int, int, Bitmap, double, double, bool> onPageRendered, long maxPixels)
+        {
             int safeDpi = Math.Max(48, Math.Min(600, dpi));
             double scale = safeDpi / 72.0;
+            maxPixels = Math.Max(1, Math.Min(MaxRenderPixels, maxPixels));
 
             PinnedPdfDocument doc = null;
             try
@@ -814,9 +898,9 @@ namespace ConverterUnified
 
                             double pageScale = scale;
                             double estPixels = (wPt * pageScale) * (hPt * pageScale);
-                            if (estPixels > MaxRenderPixels && estPixels > 0.0)
+                            if (estPixels > maxPixels && estPixels > 0.0)
                             {
-                                pageScale *= Math.Sqrt(MaxRenderPixels / estPixels);
+                                pageScale *= Math.Sqrt(maxPixels / estPixels);
                             }
                             int pxW = Math.Max(1, (int)Math.Round(wPt * pageScale));
                             int pxH = Math.Max(1, (int)Math.Round(hPt * pageScale));

@@ -48,6 +48,7 @@ import kotlin.math.roundToInt
 class MainActivity : Activity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
+    private val inspector = Executors.newSingleThreadExecutor()
     private val cancelled = AtomicBoolean(false)
     private val preferences by lazy { getSharedPreferences("converter_unified_android", MODE_PRIVATE) }
     private val corrections by lazy { CorrectionStore(applicationContext) }
@@ -127,6 +128,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         cancelled.set(true)
         worker.shutdownNow()
+        inspector.shutdownNow()
         super.onDestroy()
     }
 
@@ -150,6 +152,7 @@ class MainActivity : Activity() {
                 }
                 persistState()
                 renderFiles()
+                assessPdfs(selectedFiles.filter { it.uri in uris })
             }
             REQUEST_INPUT_FOLDER -> {
                 val tree = data.data ?: return
@@ -441,6 +444,14 @@ class MainActivity : Activity() {
                 })
                 if (wordMode == WordMode.SCAN || wordMode == WordMode.SAFE_FLATTEN) addScanOptions(optionsCard, includeRules = wordMode == WordMode.SCAN)
             }
+            ConversionMode.PDF_WORD, ConversionMode.PDF_EXCEL -> {
+                optionsCard.addView(bodyText("Текстовый слой читается напрямую, страницы-сканы распознаются локально. Заранее загрузите модели OCR. Excel определяет столбцы приблизительно; сложная вёрстка и изображения не сохраняются."), verticalGapParams(dp(8)))
+                optionsCard.addView(labelText("Языки OCR"), verticalGapParams(dp(8)))
+                val languages = listOf("rus+eng", "rus", "eng")
+                optionsCard.addView(spinner(languages, languages.indexOf(ocrLanguage).coerceAtLeast(0)) {
+                    ocrLanguage = languages[it]; saveOptions()
+                })
+            }
             ConversionMode.PDF_SCAN -> addScanOptions(optionsCard, includeRules = true)
             ConversionMode.COMPRESS -> optionsCard.addView(bodyText("Структурное пересохранение не растрирует страницы и не ухудшает изображение. Исходник сохраняется; копия создаётся только если она меньше."), verticalGapParams(dp(8)))
             ConversionMode.MARKDOWN -> {
@@ -577,6 +588,48 @@ class MainActivity : Activity() {
             "Файлов: ${selectedFiles.size} · отмечено: $selectedCount · подходит: $compatibleCount"
     }
 
+    private fun assessPdfs(files: List<SelectedFile>) {
+        val pdfs = files.filter { it.extension == "pdf" }
+        if (pdfs.size > 20) appendLog("Предварительно анализируются только первые 20 PDF в пакете.")
+        pdfs.take(20).forEach { item ->
+            inspector.execute {
+                val assessment = if (item.sizeBytes <= 0 || item.sizeBytes > 30L * 1024 * 1024) {
+                    "Предварительный анализ пропущен: неизвестен размер или более 30 МБ"
+                } else try {
+                    val file = DocumentIO.copyToCache(this, item.uri, item.name, null) { Thread.currentThread().isInterrupted }
+                    try {
+                        PdfBoxRuntime.initialize(applicationContext)
+                        com.tom_roush.pdfbox.pdmodel.PDDocument.load(file).use { pdf ->
+                            if (pdf.isEncrypted || !pdf.currentAccessPermission.canExtractContent()) {
+                                "Защищённый PDF: анализ недоступен"
+                            } else if (pdf.numberOfPages == 0) {
+                                "Пустой PDF"
+                            } else {
+                                val count = pdf.numberOfPages
+                                val indices = setOf(1, (count + 1) / 2, count)
+                                val textPages = indices.count { PdfOperations.textForPage(pdf, it).isNotBlank() }
+                                val kind = when {
+                                    textPages == indices.size -> "Найден текстовый слой"
+                                    textPages == 0 -> "Текстовый слой не найден; возможно скан, нужен OCR"
+                                    else -> "Смешанный PDF: есть страницы без текста, нужен OCR"
+                                }
+                                "$kind; проверено ${indices.size} из $count стр. Качество и вероятность OCR неизвестны."
+                            }
+                        }
+                    } finally { file.delete() }
+                } catch (error: Exception) { "Анализ недоступен: ${error.message ?: error.javaClass.simpleName}" }
+                mainHandler.post {
+                    val current = selectedFiles.firstOrNull { it.id == item.id }
+                    if (current != null && !isFinishing) {
+                        current.pdfAssessment = assessment
+                        renderFiles()
+                        appendLog("Анализ ${current.name}: $assessment")
+                    }
+                }
+            }
+        }
+    }
+
     private fun addFile(uri: Uri) {
         val key = uri.toString()
         if (selectedFiles.any { it.id == key }) return
@@ -637,6 +690,7 @@ class MainActivity : Activity() {
                     persistState()
                     renderFiles()
                     appendLog("Добавлено файлов из папки: ${found.size}")
+                    assessPdfs(found)
                 }
             } catch (error: Exception) {
                 postLog("Ошибка чтения папки: ${error.message ?: error.javaClass.simpleName}")
@@ -979,6 +1033,7 @@ class MainActivity : Activity() {
             Что умеет Android-версия
 
             • Word / RTF → PDF: DOCX и RTF; текст, заголовки, простые таблицы и форматирование. Режим «скан» растрирует готовый PDF.
+            • PDF → Word / Excel: текстовый слой или локальный OCR сканов в DOCX или XLSX. Сложная вёрстка и таблицы восстанавливаются приблизительно.
             • PDF → скан-PDF: DPI, JPEG-качество, серый режим, поворот, искусственные артефакты, правила страниц и штамп.
             • Сжатие: безопасное структурное пересохранение PDF. Копия сохраняется только при уменьшении размера.
             • Markdown: DOCX, RTF, PDF, HTML, TXT, CSV, JSON, XML, EPUB. Текстовые PDF читаются напрямую; сканы распознаются Tesseract.
@@ -1356,7 +1411,8 @@ class MainActivity : Activity() {
             holder.title.text = item.name
             val compatible = FileSupport.supports(item.extension, mode)
             val size = if (item.sizeBytes > 0) " · ${formatSize(item.sizeBytes)}" else ""
-            holder.detail.text = if (compatible) "Подходит$size" else "${FileSupport.compatibleSummary(item.extension, mode)}$size"
+            val assessment = if (mode in setOf(ConversionMode.PDF_WORD, ConversionMode.PDF_EXCEL) && item.pdfAssessment.isNotEmpty()) " · ${item.pdfAssessment.substringBefore(';')}" else ""
+            holder.detail.text = if (compatible) "Подходит$size$assessment" else "${FileSupport.compatibleSummary(item.extension, mode)}$size"
             holder.detail.setTextColor(if (compatible) Color.parseColor("#2F745D") else colorMuted)
             holder.check.setOnCheckedChangeListener { _, checked ->
                 item.selected = checked

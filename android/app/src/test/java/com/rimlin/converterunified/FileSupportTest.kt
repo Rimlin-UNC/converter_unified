@@ -12,6 +12,11 @@ class FileSupportTest {
         assertTrue(FileSupport.supports("rtf", ConversionMode.WORD))
         assertFalse(FileSupport.supports("doc", ConversionMode.WORD))
         assertTrue(FileSupport.supports("epub", ConversionMode.MARKDOWN))
+        assertTrue(FileSupport.supports("pdf", ConversionMode.PDF_WORD))
+        assertTrue(FileSupport.supports("PDF", ConversionMode.PDF_EXCEL))
+        assertFalse(FileSupport.supports("xlsx", ConversionMode.PDF_EXCEL))
+        assertEquals("application/vnd.openxmlformats-officedocument.wordprocessingml.document", FileSupport.outputMime("a.docx"))
+        assertEquals("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", FileSupport.outputMime("a.xlsx"))
         assertTrue(FileSupport.supports("pdf", ConversionMode.SPLIT))
         assertFalse(FileSupport.supports("csv", ConversionMode.COMPRESS))
     }

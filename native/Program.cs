@@ -494,6 +494,8 @@ namespace ConverterUnified
             Console.WriteLine("  merge      Объединить несколько PDF в один (без потерь)");
             Console.WriteLine("  split      Разделить PDF на части по N страниц (без потерь)");
             Console.WriteLine("  md         Документы -> Markdown (+ выборочный Tesseract OCR)");
+            Console.WriteLine("  pdfdocx    Текстовый PDF -> редактируемый DOCX");
+            Console.WriteLine("  pdfxlsx    Текстовый PDF -> XLSX (приблизительное восстановление столбцов)");
             Console.WriteLine();
             Console.WriteLine("Основные параметры:");
             Console.WriteLine("  --word-mode scan|simple|merge|merge_scan  Подрежим Word (по умолч.: scan)");

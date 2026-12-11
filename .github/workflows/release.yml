@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Тег релиза (например v4.9.14)'
+        description: 'Тег релиза (например v6.9.16)'
         required: true
-        default: 'v4.9.14'
+        default: 'v6.9.16'
       prerelease:
         description: 'Отметить как pre-release'
         type: boolean
@@ -162,6 +162,24 @@ jobs:
           if ($code -ne 0) { Write-Host "::error::build-installer exit code $code"; exit $code }
           exit 0
 
+      - name: Collect Android APKs from the matching release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { $env:INPUT_TAG }
+          $version = $tag -replace '^v', ''
+          New-Item -ItemType Directory -Force -Path android_release | Out-Null
+          gh release download "android-v$version" --dir android_release --pattern 'app-*.apk' --pattern 'BUILD-INFO.txt'
+          if ($LASTEXITCODE -ne 0) { throw "Could not download matching Android release android-v$version" }
+          $info = Get-Content -LiteralPath 'android_release/BUILD-INFO.txt' -Raw
+          if ($info -notmatch [regex]::Escape("Source commit: $env:GITHUB_SHA")) { throw 'Android and Windows source commits differ' }
+          foreach ($file in 'app-debug.apk', 'app-release-unsigned.apk') {
+            if (-not (Test-Path -LiteralPath "android_release/$file")) { throw "Missing Android asset $file" }
+          }
+
       - name: Package release assets and checksums
         shell: pwsh
         env:
@@ -179,6 +197,9 @@ jobs:
           Copy-Item -LiteralPath 'dist_native\ConverterUnified-native.exe' -Destination $out
           Copy-Item -LiteralPath 'setup-ocr.ps1' -Destination $out
           Copy-Item -LiteralPath 'ocr-benchmark-windows.json' -Destination $out
+          Copy-Item -LiteralPath 'android_release/app-debug.apk' -Destination "$out/ConverterUnified-android-debug.apk"
+          Copy-Item -LiteralPath 'android_release/app-release-unsigned.apk' -Destination "$out/ConverterUnified-android-release-unsigned.apk"
+          Copy-Item -LiteralPath 'android_release/BUILD-INFO.txt' -Destination "$out/Android-BUILD-INFO.txt"
           Copy-Item -Path 'dist\installer\ConverterUnified-native-portable-*.zip' -Destination $out
           Copy-Item -Path 'dist\installer\ConverterUnified-Setup-*.msi' -Destination $out
           Compress-Archive -Path $portableDir -DestinationPath "$out\ConverterUnified-portable-windows-x64.zip" -Force
@@ -248,12 +269,16 @@ jobs:
           - **`ConverterUnified.exe`** (~__EXE_MB__ МБ) — облегчённая одиночная Python-сборка (`--onefile`, без `opencv`/`onnxruntime`/`magika`/`numpy`, **−75%** по сравнению с `v3.5.0`).
           - **`ConverterUnified-portable-windows-x64.zip`** (~__ZIP_MB__ МБ) — быстрая `--onedir` Python-сборка (`ConverterUnified\ConverterUnified.exe` + `_internal\`) + `setup-ocr.ps1` + скрипты меню «Отправить».
           - **`ConverterUnified-native-portable-__VER__.zip`** — портативная папка native (exe + приватная `pdfium.dll` + лицензии).
+          - **`ConverterUnified-android-debug.apk`** — подписанная тестовым ключом устанавливаемая Android-сборка; при смене ключа CI может потребоваться удалить предыдущую debug-версию.
+          - **`ConverterUnified-android-release-unsigned.apk`** — оптимизированная Android-сборка без подписи; перед установкой требуется подписать своим релизным ключом.
+          - **`Android-BUILD-INFO.txt`** — исходный коммит и сведения о сборке Android.
           - **`setup-ocr.ps1`** — опциональная установка Tesseract OCR и языковых моделей `rus` + `eng` в `%LOCALAPPDATA%\ConverterUnified\tessdata`.
           - **`ocr-benchmark-windows.json`** — полный машиночитаемый отчёт замера OCR (CER/WER/время) на Windows CI.
           - **`SHA256SUMS.txt`** — контрольные суммы SHA-256.
           - **`update.json`** — публичный манифест для кнопки автообновления: версия, ссылки на native EXE / MSI и SHA-256.
 
-          ### Что нового в v4.9.14
+          ### Что нового в v6.9.16
+          - **PDF → Word / Excel**: преобразование текстового слоя и локальный OCR сканов в DOCX и XLSX. Таблицы и вёрстка восстанавливаются приблизительно; проверьте результат.
           - **Установочная версия (MSI)**: per-machine установка в `Program Files`, ярлык «Пуск», опциональные рабочий стол и контекстное меню `.pdf`, честное удаление через «Параметры → Приложения» с сохранением настроек. Установка обновляет предыдущие версии автоматически.
           - Нативный exe: безопасная загрузка `pdfium.dll` только из папки приложения (полный путь + проверка SHA-256), настройки/логи/временные файлы в `%LOCALAPPDATA%\ConverterUnified\` и `%TEMP%\ConverterUnified\`.
           - Исправлен контраст текста чекбоксов: цвет подписи берётся из активной палитры (чёрный в светлой теме, белый в тёмной).
@@ -271,6 +296,9 @@ jobs:
 
           $assets = @(
             'release_assets\ConverterUnified-native.exe',
+            'release_assets\ConverterUnified-android-debug.apk',
+            'release_assets\ConverterUnified-android-release-unsigned.apk',
+            'release_assets\Android-BUILD-INFO.txt',
             'release_assets\ConverterUnified.exe',
             'release_assets\ConverterUnified-portable-windows-x64.zip',
             'release_assets\setup-ocr.ps1',

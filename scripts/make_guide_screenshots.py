@@ -147,11 +147,13 @@ def draw_python(app_version: str):
         ("○  PDF → PDF с эффектами скана", False),
         ("○  Сжать PDF без потерь", False),
         ("○  Конвертировать в Markdown", False),
+        ("○  PDF → Word", False),
+        ("○  PDF → Excel", False),
     ]
-    y = 463
+    y = 458
     for text, selected in modes:
         label(d, (57, y), text, 14, ACCENT if selected else TEXT, selected)
-        y += 34
+        y += 25
     d.line((420, 432, 420, 612), fill=LINE, width=2)
     label(d, (448, 438), "ПАРАМЕТРЫ РЕЖИМА", 12, MUTED, True)
     label(d, (450, 469), "Подрежим", 13, MUTED)
@@ -191,7 +193,7 @@ def draw_native(app_version: str):
     button(d, (874, 37, 1004, 72), "Инструкция  F1", small=True)
     button(d, (1012, 37, 1142, 72), "О программе", small=True)
 
-    # Six processing modes
+    # Processing modes; the actual bar is horizontally scrollable
     mode_boxes = [
         (34, 115, 186, 150, "Word → PDF"),
         (194, 115, 334, 150, "PDF → Скан"),
@@ -199,6 +201,7 @@ def draw_native(app_version: str):
         (488, 115, 638, 150, "Склеить PDF"),
         (646, 115, 808, 150, "Разделить PDF"),
         (816, 115, 964, 150, "→ Markdown"),
+        (972, 115, 1138, 150, "PDF → Word  →"),
     ]
     for i, (x1, y1, x2, y2, text) in enumerate(mode_boxes):
         button(d, (x1, y1, x2, y2), text, filled=(i == 0), small=True)

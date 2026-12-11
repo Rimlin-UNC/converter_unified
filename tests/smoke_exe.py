@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from xml.sax.saxutils import escape as _xml_escape
 
@@ -104,7 +105,7 @@ def main():
         ver = run_exe(exe, root, "--version")
         cold_ms = (time.perf_counter() - t0) * 1000.0
         assert "Converter Unified" in ver.stdout, ver.stdout
-        assert "4.9.14" in ver.stdout, ver.stdout
+        assert "6.9.16" in ver.stdout, ver.stdout
         assert "https://ymaster.ru/" in ver.stdout, ver.stdout
         assert "2026" in ver.stdout, ver.stdout
         is_native = "(native)" in ver.stdout.lower()
@@ -155,6 +156,32 @@ def main():
             for i in range(60):
                 page.insert_text((30, 20 + 12 * i), "Contract sample line 12345")
             doc.save(pdf)
+
+        office_pdf = root / "Office sample.pdf"
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            page.insert_text((40, 50), "Name")
+            page.insert_text((200, 50), "Value")
+            page.insert_text((40, 80), "Alpha")
+            page.insert_text((200, 80), "42")
+            doc.save(office_pdf)
+        original = office_pdf.read_bytes()
+        for mode, ext, part in (("pdfdocx", ".docx", "word/document.xml"),
+                                 ("pdfxlsx", ".xlsx", "xl/worksheets/sheet1.xml")):
+            run_exe(exe, root, "--auto", "--no-cache", "--mode", mode, office_pdf)
+            result = office_pdf.with_suffix(ext)
+            with zipfile.ZipFile(result) as archive:
+                for name in archive.namelist():
+                    if name.endswith((".xml", ".rels")):
+                        ET.fromstring(archive.read(name))
+                contents = archive.read(part).decode("utf-8")
+                assert "Alpha" in contents and "42" in contents, contents
+                if ext == ".xlsx":
+                    assert 'r="B1"' in contents and 't="inlineStr"' in contents, contents
+            run_exe(exe, root, "--auto", "--no-cache", "--mode", mode, office_pdf)
+            assert (root / (office_pdf.stem + "_1" + ext)).is_file()
+        assert office_pdf.read_bytes() == original
+        print("  [OK] PDF -> DOCX/XLSX with unique names")
 
         run_exe(exe, root, "--auto", "--mode", "compress", pdf)
         compressed = pdf.with_stem(pdf.stem + "_сжатый")
@@ -296,6 +323,19 @@ def main():
             ocr_text = scan_pdf.with_suffix(".md").read_text(encoding="utf-8").lower()
             for word in ("проверка", "документа", "invoice"):
                 assert word in ocr_text, ocr_text
+            # Office export uses direct text for digital pages and Tesseract word boxes for scans.
+            for mode, ext, part in (("pdfdocx", ".docx", "word/document.xml"),
+                                    ("pdfxlsx", ".xlsx", "xl/worksheets/sheet1.xml")):
+                run_exe(exe, root, "--auto", "--no-cache", "--mode", mode, scan_pdf)
+                with zipfile.ZipFile(scan_pdf.with_suffix(ext)) as z:
+                    text = z.read(part).decode("utf-8").lower()
+                    assert "invoice" in text, text
+                before = len(list(root.glob("*" + ext)))
+                bad_office = run_exe(exe, root, "--auto", "--no-cache", "--mode", mode,
+                                     "--ocr-lang", "missing_model", scan_pdf, expect_code=None)
+                assert bad_office.returncode != 0
+                assert len(list(root.glob("*" + ext))) == before
+            print("  [OK] scanned PDF -> DOCX/XLSX + missing model failure")
             # Missing OCR language must fail without leaving an extra .md
             md_before = len(list(root.glob("*.md")))
             bad_ocr = run_exe(
@@ -320,6 +360,14 @@ def main():
             assert mixed_text.count(exact) == 3, mixed_text
             assert "invoice" in mixed_text.split("## Страница 4")[1].lower(), mixed_text
             print("  [OK] mixed PDF -> MD (native + selective OCR)")
+            for mode, ext, part in (("pdfdocx", ".docx", "word/document.xml"),
+                                    ("pdfxlsx", ".xlsx", "xl/worksheets/sheet4.xml")):
+                run_exe(exe, root, "--auto", "--no-cache", "--mode", mode, mixed_pdf)
+                with zipfile.ZipFile(mixed_pdf.with_suffix(ext)) as z:
+                    assert "invoice" in z.read(part).decode("utf-8").lower()
+                    native_part = "word/document.xml" if ext == ".docx" else "xl/worksheets/sheet1.xml"
+                    assert "2026" in z.read(native_part).decode("utf-8")
+            print("  [OK] mixed PDF -> Office")
 
         # 8. Real Windows SendTo shortcut round-trip (--install-sendto / COM inspect / --remove-sendto)
         if os.name == "nt":
@@ -530,4 +578,6 @@ if __name__ == "__main__":
         raw = f"{type(exc).__name__}: {exc}".replace("\r", " ").replace("\n", " | ")
         safe = raw.encode("ascii", "backslashreplace").decode("ascii")[:900]
         print(f"::error::{safe}", flush=True)
+        tail = raw.encode("ascii", "backslashreplace").decode("ascii")[-2500:]
+        print(f"::error title=Failure output tail::{tail}", flush=True)
         raise

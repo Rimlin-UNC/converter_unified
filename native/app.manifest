@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="4.9.14.0" processorArchitecture="amd64" name="ConverterUnified.native" type="win32" />
+  <assemblyIdentity version="6.9.16.0" processorArchitecture="amd64" name="ConverterUnified.native" type="win32" />
   <!-- Установка/обновление/удаление выполняются с повышением прав; сама программа всегда
        запускается от обычного пользователя (asInvoker), в том числе из %ProgramFiles%. -->
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">

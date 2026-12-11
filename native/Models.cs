@@ -11,7 +11,7 @@ namespace ConverterUnified
     internal static class AppConstants
     {
         public const string AppName = "Converter Unified";
-        public const string Version = "4.9.14";
+        public const string Version = "6.9.16";
         public const string DefaultMode = "word";
         public const string DefaultWordMode = "scan";
         public const int DefaultDpi = 150;
@@ -91,7 +91,7 @@ namespace ConverterUnified
         public static bool IsCategorySupportedInMode(string category, string mode)
         {
             if (mode == "word") return category == "word";
-            if (mode == "pdf" || mode == "compress" || mode == "merge" || mode == "split")
+            if (mode == "pdf" || mode == "compress" || mode == "merge" || mode == "split" || mode == "pdfdocx" || mode == "pdfxlsx")
             {
                 return category == "pdf";
             }
@@ -106,7 +106,7 @@ namespace ConverterUnified
         public static bool IsKnownMode(string mode)
         {
             return mode == "word" || mode == "pdf" || mode == "compress" ||
-                   mode == "merge" || mode == "split" || mode == "md";
+                   mode == "merge" || mode == "split" || mode == "md" || mode == "pdfdocx" || mode == "pdfxlsx";
         }
 
         public static string ModeDisplayName(string mode)
@@ -116,6 +116,8 @@ namespace ConverterUnified
             if (mode == "compress") return "Сжатие PDF (без потерь)";
             if (mode == "merge") return "Объединить PDF (без потерь)";
             if (mode == "split") return "Разделить PDF на части";
+            if (mode == "pdfdocx") return "PDF -> Word (текст)";
+            if (mode == "pdfxlsx") return "PDF -> Excel (текст)";
             if (mode == "md") return "Документы -> Markdown";
             return mode;
         }
@@ -197,6 +199,7 @@ namespace ConverterUnified
         public bool Checked { get; set; }
         public string Status { get; set; }
         public string LastError { get; set; }
+        public string PdfAssessment { get; set; }
         public bool MetaProbed { get; set; }
         public int PageCount { get; set; }
         public bool PageCountExact { get; set; }

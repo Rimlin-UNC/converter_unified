@@ -193,6 +193,7 @@ $csFiles = @(
     "PdfWriter.cs",
     "ScanEffects.cs",
     "PdfEngine.cs",
+    "PdfOfficeExporter.cs",
     "SizeEstimator.cs",
     "WordInterop.cs",
     "MarkdownConverters.cs",

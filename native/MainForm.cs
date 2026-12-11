@@ -34,6 +34,7 @@ namespace ConverterUnified
 
         private readonly List<FileItem> _items = new List<FileItem>();
         private readonly HashSet<string> _pathSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly object _assessmentLock = new object();
         private readonly Dictionary<string, ListViewItem> _lviByPath = new Dictionary<string, ListViewItem>(StringComparer.OrdinalIgnoreCase);
 
         // Потокобезопасные очереди для батч-обновления UI при 300–1000+ файлах
@@ -554,7 +555,7 @@ namespace ConverterUnified
             // 2. Полоса 6 режимов
             RoundedPanel modeBar = new RoundedPanel();
             modeBar.Dock = DockStyle.Top;
-            modeBar.Height = 60;
+            modeBar.Height = 76;
             modeBar.Width = 1090;
             modeBar.BackColor = _surface;
             modeBar.BorderColor = _border;
@@ -565,7 +566,7 @@ namespace ConverterUnified
             modeFlow.Dock = DockStyle.Fill;
             modeFlow.FlowDirection = FlowDirection.LeftToRight;
             modeFlow.WrapContents = false;
-            modeFlow.AutoScroll = false;
+            modeFlow.AutoScroll = true;
             modeFlow.BackColor = _surface;
 
             AddModeButton(modeFlow, "word", "Word → PDF", 118);
@@ -574,6 +575,8 @@ namespace ConverterUnified
             AddModeButton(modeFlow, "merge", "Склеить PDF", 116);
             AddModeButton(modeFlow, "split", "Разделить PDF", 126);
             AddModeButton(modeFlow, "md", "→ Markdown", 114);
+            AddModeButton(modeFlow, "pdfdocx", "PDF → Word", 118);
+            AddModeButton(modeFlow, "pdfxlsx", "PDF → Excel", 118);
             modeBar.Controls.Add(modeFlow);
 
             // 3. Нижняя строка авторства (footer)
@@ -1424,7 +1427,10 @@ namespace ConverterUnified
             }
             else _grpPdfRange.Height = 56;
 
-            _grpMd.Visible = isMd;
+            bool isOffice = _currentMode == "pdfdocx" || _currentMode == "pdfxlsx";
+            _grpMd.Visible = isMd || isOffice;
+            _grpMd.Text = isOffice ? "OCR для сканов PDF → Office" : "Параметры Markdown / OCR";
+            _chkForceOcr.Visible = isMd;
             _numThreads.Enabled = !isWord && !isMerge;
         }
 
@@ -1543,6 +1549,7 @@ namespace ConverterUnified
             int added = 0;
 
             _suppressItemCheck = true;
+            _listView.ShowItemToolTips = true;
             _listView.BeginUpdate();
             try
             {
@@ -1564,6 +1571,7 @@ namespace ConverterUnified
             }
 
             RefreshCompatibilityIndicators();
+            StartPdfAssessment(scanned);
             if (added > 0 || skippedUnsup > 0 || skippedGen > 0)
             {
                 AppendLogLine(string.Format("Добавлено файлов: {0} (всего в списке: {1}, пропущено неподдерж.: {2}, готовых результатов: {3}).",
@@ -1571,11 +1579,52 @@ namespace ConverterUnified
             }
         }
 
+        private void StartPdfAssessment(List<FileItem> scanned)
+        {
+            List<FileItem> pdfs = scanned.FindAll(delegate(FileItem f) { return f.Category == "pdf"; });
+            if (pdfs.Count == 0) return;
+            if (pdfs.Count > 20) AppendLogLine("Предварительно анализируются первые 20 PDF в пакете.");
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                lock (_assessmentLock)
+                {
+                int limit = Math.Min(20, pdfs.Count);
+                for (int i = 0; i < limit; i++)
+                {
+                    FileItem item = pdfs[i];
+                    string result;
+                    try
+                    {
+                        result = item.SizeBytes <= 0 || item.SizeBytes > 30L * 1024 * 1024
+                            ? "Анализ пропущен: неизвестный размер или более 30 МБ"
+                            : PdfEngine.AssessOfficePdf(item.FullPath);
+                    }
+                    catch (Exception ex) { result = "Анализ недоступен: " + ex.Message; }
+                    if (IsDisposed || Disposing) return;
+                    try
+                    {
+                        string summary = result;
+                        BeginInvoke((MethodInvoker)delegate
+                        {
+                            ListViewItem row;
+                            if (!_lviByPath.TryGetValue(item.FullPath, out row) || row.Tag != item) return;
+                            item.PdfAssessment = summary;
+                            row.ToolTipText = summary;
+                            AppendLogLine("[АНАЛИЗ] " + item.Name + ": " + summary);
+                        });
+                    }
+                    catch (InvalidOperationException) { return; }
+                }
+                }
+            });
+        }
+
         private ListViewItem CreateListViewItem(FileItem fi)
         {
             ListViewItem lvi = new ListViewItem(fi.Name);
             lvi.Checked = fi.Checked;
             lvi.Tag = fi;
+            lvi.ToolTipText = fi.PdfAssessment ?? string.Empty;
             lvi.SubItems.Add(AppConstants.CategoryLabel(fi.Category));
             lvi.SubItems.Add(AppConstants.FormatSize(fi.SizeBytes));
             lvi.SubItems.Add(fi.Status);

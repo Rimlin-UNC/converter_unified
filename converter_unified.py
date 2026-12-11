@@ -89,6 +89,7 @@ if sys.stderr is not None and hasattr(sys.stderr, 'reconfigure'):
     except Exception:
         pass
 
+import bisect
 import csv
 import html as html_lib
 from html.parser import HTMLParser
@@ -654,7 +655,7 @@ def reserve_markdown_path(source):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "4.9.14"
+VERSION = "6.9.16"
 WORD_SESSION_RECYCLE_EVERY = 50
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
@@ -3999,6 +4000,242 @@ def ask_source_mode_interactive():
 
 
 # ============================================================
+# PDF text layer -> lightweight OOXML (no Office or extra libraries).
+# ============================================================
+def _office_xml(text):
+    text = ''.join(c for c in str(text)
+                   if ord(c) in (9, 10, 13) or 32 <= ord(c) <= 0xD7FF
+                   or 0xE000 <= ord(c) <= 0xFFFD or 0x10000 <= ord(c) <= 0x10FFFF)
+    return html_lib.escape(text, quote=True)
+
+
+def _office_column(index):
+    value = ''
+    index += 1
+    while index:
+        index, remainder = divmod(index - 1, 26)
+        value = chr(65 + remainder) + value
+    return value
+
+
+def _office_rows(words):
+    # Merge neighbouring words; wide gaps are treated as tentative table columns.
+    lines = []
+    for word in sorted(words, key=lambda w: ((w[1] + w[3]) / 2, w[0])):
+        center = (word[1] + word[3]) / 2
+        if not lines or abs(lines[-1][0][1] - center) > max(2, (word[3] - word[1]) * .5):
+            lines.append([(word, center)])
+        else:
+            lines[-1].append((word, center))
+    rows = []
+    for line in lines:
+        cells = []
+        for word, _ in sorted(line, key=lambda v: v[0][0]):
+            x0, y0, x1, y1, text = word[:5]
+            if not text.strip():
+                continue
+            if cells and x0 - cells[-1][2] <= max(9, (y1 - y0) * .9):
+                cells[-1][1] += ' ' + text
+                cells[-1][2] = x1
+            else:
+                cells.append([x0, text, x1])
+        if cells:
+            rows.append([(x, text) for x, text, _ in cells])
+    return rows
+
+
+def _write_office_zip(archive, pages, excel, cancelled):
+    ns = 'http://schemas.openxmlformats.org/'
+    package = 'http://schemas.openxmlformats.org/package/2006/'
+    defaults = ('<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                '<Default Extension="xml" ContentType="application/xml"/>')
+    if not excel:
+        types = '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        target = 'word/document.xml'
+    else:
+        types = '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' + ''.join(
+            f'<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            for i in range(1, len(pages) + 1))
+        target = 'xl/workbook.xml'
+    archive.writestr('[Content_Types].xml', f'<Types xmlns="{package}content-types">{defaults}{types}</Types>')
+    archive.writestr('_rels/.rels', f'<Relationships xmlns="{package}relationships"><Relationship Id="rId1" Type="{ns}officeDocument/2006/relationships/officeDocument" Target="{target}"/></Relationships>')
+    if not excel:
+        with archive.open('word/document.xml', 'w') as out:
+            def emit(s): out.write(s.encode('utf-8'))
+            emit(f'<w:document xmlns:w="{ns}wordprocessingml/2006/main"><w:body>')
+            for i, rows in enumerate(pages):
+                if cancelled(): raise InterruptedError('Обработка отменена')
+                if i: emit('<w:p><w:r><w:br w:type="page"/></w:r></w:p>')
+                for row in rows:
+                    if cancelled(): raise InterruptedError('Обработка отменена')
+                    emit('<w:p><w:r><w:t xml:space="preserve">' + _office_xml('  '.join(cell[1] for cell in row)) + '</w:t></w:r></w:p>')
+            emit('<w:sectPr/></w:body></w:document>')
+        return
+    sheets = ''.join(f'<sheet name="Страница {i}" sheetId="{i}" r:id="rId{i}"/>' for i in range(1, len(pages) + 1))
+    relationships = ''.join(f'<Relationship Id="rId{i}" Type="{ns}officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{i}.xml"/>' for i in range(1, len(pages) + 1))
+    archive.writestr('xl/workbook.xml', f'<workbook xmlns="{ns}spreadsheetml/2006/main" xmlns:r="{ns}officeDocument/2006/relationships"><sheets>{sheets}</sheets></workbook>')
+    archive.writestr('xl/_rels/workbook.xml.rels', f'<Relationships xmlns="{package}relationships">{relationships}</Relationships>')
+    for i, rows in enumerate(pages, 1):
+        if cancelled(): raise InterruptedError('Обработка отменена')
+        columns = []
+        for x in sorted(cell[0] for row in rows for cell in row):
+            if not columns or x - columns[-1] >= 8: columns.append(x)
+        if len(columns) > 16384 or len(rows) > 1048576:
+            raise ValueError('Таблица превышает ограничения Excel')
+        with archive.open(f'xl/worksheets/sheet{i}.xml', 'w') as out:
+            def emit(s): out.write(s.encode('utf-8'))
+            emit(f'<worksheet xmlns="{ns}spreadsheetml/2006/main"><sheetData>')
+            for r, row in enumerate(rows, 1):
+                if cancelled(): raise InterruptedError('Обработка отменена')
+                values = {}
+                for x, text in row:
+                    pos = bisect.bisect_left(columns, x)
+                    col = min((c for c in (pos - 1, pos) if 0 <= c < len(columns)), key=lambda c: abs(columns[c] - x))
+                    values[col] = (values[col] + ' ' if col in values else '') + text
+                    if len(values[col]) > 32767: raise ValueError('Ячейка превышает ограничение Excel')
+                emit(f'<row r="{r}">')
+                for col, text in sorted(values.items()):
+                    emit(f'<c r="{_office_column(col)}{r}" t="inlineStr"><is><t xml:space="preserve">{_office_xml(text)}</t></is></c>')
+                emit('</row>')
+            emit('</sheetData></worksheet>')
+
+
+def _office_image_metrics(page):
+    """Resolution of the largest visible image, not the rendered page DPI."""
+    width, height = abs(page.rect.width), abs(page.rect.height)
+    if width <= 0 or height <= 0:
+        return None
+    candidates = []
+    for info in page.get_image_info():
+        x0, y0, x1, y1 = info['bbox']
+        w, h = abs(x1 - x0), abs(y1 - y0)
+        if w <= 0 or h <= 0:
+            continue
+        coverage = min(1.0, w * h / (width * height))
+        dpi = min(info['width'] * 72.0 / w, info['height'] * 72.0 / h)
+        candidates.append((coverage, dpi))
+    return max(candidates, default=None)
+
+
+def inspect_pdf_for_office(source, max_pages=3):
+    """Cheap first/last-page sampling; flags are diagnostic, not probabilities."""
+    pdf = _ensure_fitz()
+    with pdf.open(str(source)) as doc:
+        if doc.needs_pass or doc.is_encrypted or (doc.metadata and doc.metadata.get('encryption')):
+            return 'Защищённый PDF: анализ недоступен'
+        total = doc.page_count
+        if not total:
+            return 'Пустой PDF'
+        sample_count = min(total, max(1, max_pages))
+        indices = sorted({round(i * (total - 1) / max(sample_count - 1, 1)) for i in range(sample_count)})
+        text, scans, unknown, dpis = 0, 0, 0, []
+        for index in indices:
+            page = doc[index]
+            words = page.get_text('words', sort=True)
+            metric = _office_image_metrics(page)
+            if metric and metric[0] >= .5 and len(words) < 5:
+                scans += 1
+                dpis.append(round(metric[1]))
+            elif words:
+                text += 1
+                if metric and metric[0] >= .5:
+                    unknown += 1  # text and an image may coexist on one page
+            elif metric:
+                scans += 1
+                dpis.append(round(metric[1]))
+            else:
+                unknown += 1
+        if scans and text: kind = 'смешанный PDF'
+        elif scans: kind = 'сканированный PDF — нужен OCR'
+        elif text: kind = 'PDF с текстовым слоем'
+        else: kind = 'тип определить не удалось'
+        result = f'{kind}; проверено страниц: {len(indices)} из {total}'
+        if dpis:
+            low = min(dpis)
+            result += f'; разрешение крупнейшего изображения ≈ {low} DPI'
+            if low < 150: result += ' (низкое; возможны ошибки)'
+            elif low < 250: result += ' (возможно мелкий текст распознается хуже)'
+        if unknown: result += '; возможны пустые или смешанные страницы'
+        return result + '. Это предварительные признаки, не вероятность правильного OCR.'
+
+
+def _office_ocr_words(page, language, cancelled):
+    if cancelled(): raise InterruptedError('Обработка отменена')
+    pt = _ensure_tesseract_ready()
+    pil = _ensure_pil()
+    fz = _ensure_fitz()
+    # 300 DPI where possible, but cap bitmap at 10 MP and process one page at a time.
+    rect = page.rect
+    if rect.width <= 0 or rect.height <= 0:
+        raise ValueError('Некорректный размер страницы PDF')
+    zoom = min(300 / 72.0, math.sqrt(10_000_000 / (rect.width * rect.height)))
+    pix = page.get_pixmap(matrix=fz.Matrix(zoom, zoom), colorspace=fz.csRGB, alpha=False)
+    image = pil.frombytes('RGB', (pix.width, pix.height), pix.samples)
+    try:
+        data = pt.image_to_data(image, lang=language, config='--psm 3', output_type=pt.Output.DICT, timeout=120)
+    except Exception as exc:
+        raise OcrEngineError(f'OCR не выполнен ({language}): {exc}') from exc
+    finally:
+        image.close()
+    if cancelled(): raise InterruptedError('Обработка отменена')
+    words = []
+    for i, raw in enumerate(data['text']):
+        text = raw.strip()
+        if not text: continue
+        x, y = data['left'][i] / zoom, data['top'][i] / zoom
+        w, h = data['width'][i] / zoom, data['height'][i] / zoom
+        words.append((x, y, x + w, y + h, text))
+    return words
+
+
+def pdf_to_office(source, excel=False, output_dir=None, cancel_event=None, ocr_lang=OCR_LANG_DEFAULT, log_callback=print):
+    """Create DOCX/XLSX using text or local OCR, preserving existing outputs."""
+    pdf = _ensure_fitz()
+    source = Path(source)
+    cancelled = lambda: cancel_event is not None and cancel_event.is_set()
+    pages = []
+    with pdf.open(str(source)) as doc:
+        if doc.needs_pass or doc.is_encrypted or (doc.metadata and doc.metadata.get('encryption')):
+            raise ValueError('Зашифрованный PDF не поддерживается')
+        if not doc.permissions & pdf.PDF_PERM_COPY:
+            raise ValueError('Извлечение текста из PDF запрещено')
+        if not doc.page_count: raise ValueError('PDF не содержит страниц')
+        for i, page in enumerate(doc):
+            if cancelled(): raise InterruptedError('Обработка отменена')
+            words = page.get_text('words', sort=True)
+            metric = _office_image_metrics(page)
+            if metric and words and metric[0] >= .5 and len(words) >= 5:
+                log_callback(f'   ⚠️ Страница {i + 1}: вместе с текстовым слоем есть крупное изображение; содержащийся в нём текст может не попасть в результат.')
+            if metric and (not words or (metric[0] >= .5 and len(words) < 5)):
+                log_callback(f'   [OCR] Страница {i + 1}/{doc.page_count} — локальный Tesseract ({ocr_lang})')
+                words = _office_ocr_words(page, ocr_lang, cancelled)
+                if not words:
+                    raise ValueError(f'На странице {i + 1} OCR не нашёл текста; результат не сохранён')
+            rows = _office_rows(words)
+            if not rows and not metric:
+                raise ValueError(f'На странице {i + 1} нет текстового слоя или изображения для OCR')
+            pages.append(rows)
+    directory = Path(output_dir) if output_dir else source.parent
+    directory.mkdir(parents=True, exist_ok=True)
+    target = reserve_output_path(directory, source.stem, '.xlsx' if excel else '.docx')
+    temp = None
+    try:
+        fd, name = tempfile.mkstemp(prefix='.cu_office_', suffix='.tmp', dir=str(directory))
+        temp = Path(name)
+        with os.fdopen(fd, 'w+b') as output:
+            with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED) as archive:
+                _write_office_zip(archive, pages, excel, cancelled)
+        if cancelled(): raise InterruptedError('Обработка отменена')
+        os.replace(str(temp), str(target))
+        return target
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
+    finally:
+        if temp is not None: temp.unlink(missing_ok=True)
+
+
+# ============================================================
 # Многопоточная обработка
 # ============================================================
 def process_single_task(task, dpi, quality, grayscale, ocr_engine,
@@ -4426,9 +4663,9 @@ def main(argv=None):
     parser.add_argument('files', nargs='*',
                         help='Файлы и/или папки для обработки')
     parser.add_argument('--mode',
-                        choices=['word', 'pdf', 'md', 'compress', 'merge', 'split'],
+                        choices=['word', 'pdf', 'md', 'compress', 'merge', 'split', 'pdfdocx', 'pdfxlsx'],
                         default=None,
-                        help='word | pdf | md | compress | merge (склеить PDF) | split (разделить PDF)')
+                        help='word | pdf | md | compress | merge | split | pdfdocx | pdfxlsx')
     parser.add_argument('--word-mode',
                         choices=['normal', 'scan', 'safe-flatten',
                                  'safe-asis', 'safe-transparent'],
@@ -4619,6 +4856,21 @@ def main(argv=None):
         paths = [folder_input if folder_input else "."]
 
     scan_result = scan_paths(paths, compress=(args.mode in ('compress', 'merge', 'split')))
+    if args.mode in ('pdfdocx', 'pdfxlsx'):
+        pdfs = scan_result['pdf']
+        if not pdfs:
+            print("❌ PDF-файлы не найдены.")
+            return 1
+        failed = 0
+        for source in pdfs:
+            try:
+                output = pdf_to_office(source, excel=args.mode == 'pdfxlsx', output_dir=args.output, ocr_lang=args.ocr_lang)
+                print(f"✅ {source.name} → {output}")
+            except Exception as exc:
+                failed += 1
+                print(f"❌ {source.name}: {exc}")
+        return 1 if failed else 0
+
     if args.mode == 'compress':
         try:
             return compress_batch(scan_result['pdf'])

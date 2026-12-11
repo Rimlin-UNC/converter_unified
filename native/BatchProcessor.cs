@@ -147,7 +147,7 @@ namespace ConverterUnified
             string paramsHash = opts.ComputeParamsHash();
 
             bool isWordMode = (opts.Mode == "word");
-            int workerCount = isWordMode
+            int workerCount = (isWordMode || opts.Mode == "pdfdocx" || opts.Mode == "pdfxlsx")
                 ? 1
                 : Math.Max(1, Math.Min(Math.Min(8, compatible.Count), Math.Max(1, opts.Threads)));
 
@@ -518,6 +518,14 @@ namespace ConverterUnified
                     item.FullPath, splitFolder, opts.SplitEvery, opts.PageRange, opts.NoOverwrite, isCancelled);
                 pagesProcessed = parts.Count;
                 return parts.Count > 0 ? splitFolder : null;
+            }
+
+            if (opts.Mode == "pdfdocx" || opts.Mode == "pdfxlsx")
+            {
+                bool excel = opts.Mode == "pdfxlsx";
+                log("   [ИНФО] Текст извлекается напрямую, страницы без текста распознаются локально. Скан на странице с текстом может быть пропущен; проверьте результат. Таблицы приблизительные.");
+                string output = Path.Combine(outDir, stem + (excel ? ".xlsx" : ".docx"));
+                return PdfOfficeExporter.Convert(item.FullPath, output, excel, opts.OcrLang, opts.OcrDpi, isCancelled, log, out pagesProcessed);
             }
 
             if (opts.Mode == "md")
