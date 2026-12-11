@@ -441,6 +441,7 @@ class MainActivity : Activity() {
                 })
                 if (wordMode == WordMode.SCAN || wordMode == WordMode.SAFE_FLATTEN) addScanOptions(optionsCard, includeRules = wordMode == WordMode.SCAN)
             }
+            ConversionMode.PDF_WORD, ConversionMode.PDF_EXCEL -> optionsCard.addView(bodyText("Только PDF с текстовым слоем. Результат редактируемый, но оформление, изображения и сложные таблицы могут не сохраниться. Excel определяет столбцы приблизительно; сканы не поддерживаются."), verticalGapParams(dp(8)))
             ConversionMode.PDF_SCAN -> addScanOptions(optionsCard, includeRules = true)
             ConversionMode.COMPRESS -> optionsCard.addView(bodyText("Структурное пересохранение не растрирует страницы и не ухудшает изображение. Исходник сохраняется; копия создаётся только если она меньше."), verticalGapParams(dp(8)))
             ConversionMode.MARKDOWN -> {
@@ -979,6 +980,7 @@ class MainActivity : Activity() {
             Что умеет Android-версия
 
             • Word / RTF → PDF: DOCX и RTF; текст, заголовки, простые таблицы и форматирование. Режим «скан» растрирует готовый PDF.
+            • PDF → Word / Excel: текстовый слой в DOCX или XLSX. Сканы не поддерживаются, сложная вёрстка и таблицы восстанавливаются приблизительно.
             • PDF → скан-PDF: DPI, JPEG-качество, серый режим, поворот, искусственные артефакты, правила страниц и штамп.
             • Сжатие: безопасное структурное пересохранение PDF. Копия сохраняется только при уменьшении размера.
             • Markdown: DOCX, RTF, PDF, HTML, TXT, CSV, JSON, XML, EPUB. Текстовые PDF читаются напрямую; сканы распознаются Tesseract.

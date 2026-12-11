@@ -28,6 +28,13 @@ class ConversionEngine(context: Context) {
         val stem = FileSupport.safeStem(originalName)
         return when (settings.mode) {
             ConversionMode.WORD -> convertWord(input, originalName, stem, settings, workDirectory, isCancelled, onProgress)
+            ConversionMode.PDF_WORD, ConversionMode.PDF_EXCEL -> {
+                val excel = settings.mode == ConversionMode.PDF_EXCEL
+                val ext = if (excel) "xlsx" else "docx"
+                val output = File(workDirectory, "office_${UUID.randomUUID()}.$ext")
+                PdfOfficeExporter.export(input, output, excel, isCancelled, onProgress)
+                listOf(GeneratedDocument(output, "$stem.$ext", FileSupport.outputMime("file.$ext")))
+            }
             ConversionMode.PDF_SCAN -> scanPdf(input, originalName, stem, settings, workDirectory, isCancelled, onProgress)
             ConversionMode.COMPRESS -> compressPdf(input, stem, workDirectory, isCancelled)
             ConversionMode.MARKDOWN -> convertMarkdown(input, originalName, stem, settings, workDirectory, sourceTextForLearning, isCancelled, onProgress)
