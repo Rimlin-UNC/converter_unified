@@ -22,7 +22,6 @@
            UpgradeCode="{E1A4A761-3F25-44A9-844F-DC6287E28B21}"
            Scope="perMachine"
            InstallerVersion="500"
-           Codepage="65001"
            Language="$(var.CultureId)">
     <SummaryInformation Description="!(loc.PackageDescription)" />
 

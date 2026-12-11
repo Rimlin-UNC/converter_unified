@@ -200,6 +200,19 @@ class TestWixInstallerProject(unittest.TestCase):
             self.assertIn('Id="ContextMenuLabel"', wxl)
             self.assertIn(marker, wxl)
 
+    def test_wxl_strings_fit_ansi_codepages(self):
+        # MSI summary information требует ANSI-кодировку: строки локализации не должны
+        # содержать символов вне CP1251 (ru-RU) / CP1252 (en-US) — иначе WIX0311/WIX0349.
+        for culture, codepage in (("ru-RU", "cp1251"), ("en-US", "cp1252")):
+            wxl = (INSTALLER_DIR / "loc" / f"{culture}.wxl").read_text(encoding="utf-8")
+            try:
+                wxl.encode(codepage)
+            except UnicodeEncodeError as exc:
+                self.fail(f"{culture}.wxl содержит символ {exc.object[exc.start:exc.end]!r}, "
+                          f"не представимый в {codepage.upper()} (сломает сборку MSI: WIX0311)")
+        self.assertNotIn("Codepage=\"65001\"", self.wxs_raw,
+                         "65001 недопустим для summary information (WIX0349)")
+
     def test_ui_license_and_per_machine_files(self):
         self.assertIn('ui:WixUI Id="WixUI_FeatureTree"', self.wxs_raw)
         self.assertIn("WixUILicenseRtf", self.wxs_raw)
