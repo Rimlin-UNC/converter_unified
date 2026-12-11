@@ -578,4 +578,6 @@ if __name__ == "__main__":
         raw = f"{type(exc).__name__}: {exc}".replace("\r", " ").replace("\n", " | ")
         safe = raw.encode("ascii", "backslashreplace").decode("ascii")[:900]
         print(f"::error::{safe}", flush=True)
+        tail = raw.encode("ascii", "backslashreplace").decode("ascii")[-2500:]
+        print(f"::error title=Failure output tail::{tail}", flush=True)
         raise
