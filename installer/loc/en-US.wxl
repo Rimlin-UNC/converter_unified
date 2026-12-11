@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="en-US">
+<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="en-US" Codepage="65001">
   <String Id="Manufacturer" Value="OOO Yamaster" />
   <String Id="PackageDescription" Value="Converter Unified — batch document conversion, optimization and OCR" />
   <String Id="DowngradeError" Value="A newer version of Converter Unified is installed. Remove it via Settings &gt; Apps first." />

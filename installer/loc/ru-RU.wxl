@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="ru-RU">
+<WixLocalization xmlns="http://wixtoolset.org/schemas/v4/wxl" Culture="ru-RU" Codepage="65001">
   <String Id="Manufacturer" Value="ООО &quot;Ямастер&quot;" />
   <String Id="PackageDescription" Value="Converter Unified — пакетная конвертация, оптимизация и OCR-распознавание документов" />
   <String Id="DowngradeError" Value="Установлена более новая версия Converter Unified. Сначала удалите её через «Параметры → Приложения»." />
