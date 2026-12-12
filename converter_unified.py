@@ -623,7 +623,7 @@ def _open_sqlite_with_fallback(filename):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "7.9.19"
+VERSION = "7.9.20"
 WORD_SESSION_RECYCLE_EVERY = 50
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"

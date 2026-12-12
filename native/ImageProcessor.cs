@@ -89,7 +89,17 @@ namespace ConverterUnified
         {
             try
             {
-                if (!image.PropertyIdList.Contains(ExifOrientationId)) return;
+                int[] propertyIds = image.PropertyIdList;
+                bool hasOrientation = false;
+                for (int i = 0; i < propertyIds.Length; i++)
+                {
+                    if (propertyIds[i] == ExifOrientationId)
+                    {
+                        hasOrientation = true;
+                        break;
+                    }
+                }
+                if (!hasOrientation) return;
                 PropertyItem item = image.GetPropertyItem(ExifOrientationId);
                 if (item == null || item.Value == null || item.Value.Length < 2) return;
                 int orientation = BitConverter.ToUInt16(item.Value, 0);

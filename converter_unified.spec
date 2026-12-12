@@ -301,8 +301,8 @@ if os.name == "nt":
         )
         _win_version_info = VSVersionInfo(
             ffi=FixedFileInfo(
-                filevers=(7, 9, 19, 0),
-                prodvers=(6, 9, 18, 0),
+                filevers=(7, 9, 20, 0),
+                prodvers=(7, 9, 20, 0),
                 mask=0x3F,
                 flags=0x0,
                 OS=0x40004,
@@ -317,12 +317,12 @@ if os.name == "nt":
                         [
                             StringStruct("CompanyName", 'ООО "Ямастер"'),
                             StringStruct("FileDescription", "Converter Unified — пакетная обработка документов, PDF и OCR"),
-                            StringStruct("FileVersion", "7.9.19.0"),
+                            StringStruct("FileVersion", "7.9.20.0"),
                             StringStruct("InternalName", "ConverterUnified"),
                             StringStruct("LegalCopyright", '© 2026 ООО "Ямастер" — https://ymaster.ru/'),
                             StringStruct("OriginalFilename", "ConverterUnified.exe"),
                             StringStruct("ProductName", "Converter Unified"),
-                            StringStruct("ProductVersion", "7.9.19.0"),
+                            StringStruct("ProductVersion", "7.9.20.0"),
                         ],
                     )
                 ]),
