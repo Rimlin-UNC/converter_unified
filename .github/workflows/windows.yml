@@ -87,6 +87,7 @@ jobs:
       - name: Build native C# (.NET Framework 4.8) standalone exe
         shell: pwsh
         run: .\native\build-native.ps1 -OutDir dist_native -ExeName ConverterUnified-native.exe
+      - uses: microsoft/setup-msbuild@v2
       - name: Compile native project with MSBuild
         shell: pwsh
         run: msbuild .\native\ConverterUnified.csproj /p:Configuration=Release /verbosity:minimal

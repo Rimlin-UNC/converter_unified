@@ -21,6 +21,7 @@ class BuildConfigTests(unittest.TestCase):
         self.assertIn("pip install -r requirements-build.txt", workflow)
         self.assertIn("NativeThemeSmoke.cs", workflow)
         self.assertIn("tests/cli_parity.py", workflow)
+        self.assertIn("microsoft/setup-msbuild@v2", workflow)
 
     def test_local_release_builder_installs_dependencies_and_checks_parity(self):
         script = (ROOT / "scripts" / "build-windows.ps1").read_text(encoding="utf-8-sig")
