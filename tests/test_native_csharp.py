@@ -220,22 +220,25 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
             r"if \(BackColor\.A < 255\)\s*\{\s*base\.OnPaintBackground\(e\);\s*return;\s*\}",
         )
 
-    def test_ci_runs_compiled_theme_and_packaged_cli_parity_checks(self):
+    def test_ci_runs_native_gui_theme_and_packaged_cli_parity_checks(self):
         workflow = (ROOT / ".github" / "workflows" / "windows.yml").read_text(encoding="utf-8")
-        theme_smoke = (ROOT / "tests" / "NativeThemeSmoke.cs").read_text(encoding="utf-8")
+        smoke = (ROOT / "tests" / "smoke_exe.py").read_text(encoding="utf-8")
+        program = (NATIVE_DIR / "Program.cs").read_text(encoding="utf-8")
+        form = (NATIVE_DIR / "MainForm.cs").read_text(encoding="utf-8")
         parity = (ROOT / "tests" / "cli_parity.py").read_text(encoding="utf-8")
         models = (NATIVE_DIR / "Models.cs").read_text(encoding="utf-8")
         pdf_writer = (NATIVE_DIR / "PdfWriter.cs").read_text(encoding="utf-8")
         batch = (NATIVE_DIR / "BatchProcessor.cs").read_text(encoding="utf-8")
 
+        self.assertIn("microsoft/setup-msbuild@v2", workflow)
         self.assertIn("Compile native project with MSBuild", workflow)
-        self.assertIn("NativeThemeSmoke.cs", workflow)
-        self.assertIn("/langversion:5", workflow)
+        self.assertIn("Smoke test native ConverterUnified-native.exe", workflow)
         self.assertIn("tests/cli_parity.py dist_onefile/ConverterUnified.exe dist_native/ConverterUnified-native.exe", workflow)
-        self.assertIn('RoundedUiTheme.SetMode("dark")', theme_smoke)
-        self.assertIn('RoundedUiTheme.SetMode("light")', theme_smoke)
-        self.assertIn("SystemColors.ControlText", theme_smoke)
-        self.assertIn("item.SubItems[1].ForeColor", theme_smoke)
+        self.assertIn('"--gui-smoke"', smoke)
+        self.assertIn('RoundedUiTheme.SetMode("dark")', program)
+        self.assertIn('RoundedUiTheme.SetMode("light")', program)
+        self.assertIn("VerifyThemeColorsForSmokeTest", program)
+        self.assertIn("internal bool VerifyThemeColorsForSmokeTest()", form)
         self.assertIn("verify_pdf_office", parity)
         self.assertIn('"pdfdocx", ".docx"', parity)
         self.assertIn('"pdfxlsx", ".xlsx"', parity)

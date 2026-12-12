@@ -91,18 +91,6 @@ jobs:
       - name: Compile native project with MSBuild
         shell: pwsh
         run: msbuild .\native\ConverterUnified.csproj /p:Configuration=Release /verbosity:minimal
-      - name: Compile and run native WinForms theme regression test
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
-          $csc = Join-Path $framework 'csc.exe'
-          if (-not (Test-Path -LiteralPath $csc)) { throw "Framework C# compiler not found: $csc" }
-          $testExe = Join-Path $env:RUNNER_TEMP 'NativeThemeSmoke.exe'
-          & $csc /nologo /langversion:5 /target:exe "/out:$testExe" /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll .\native\RoundedControls.cs .\tests\NativeThemeSmoke.cs
-          if ($LASTEXITCODE -ne 0) { throw "Theme test compile failed: $LASTEXITCODE" }
-          & $testExe
-          if ($LASTEXITCODE -ne 0) { throw "Theme regression test failed: $LASTEXITCODE" }
       - name: Smoke test native ConverterUnified-native.exe
         run: python tests/smoke_exe.py --ci-notice dist_native/ConverterUnified-native.exe
         env:

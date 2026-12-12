@@ -108,25 +108,6 @@ try {
         }
     }
 
-    if (($Mode -in @('all', 'native')) -and (-not $SkipSmoke)) {
-        Write-Host "`nПроверка темы WinForms (C# 5)..." -ForegroundColor Cyan
-        $cscCandidates = @(
-            (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'),
-            (Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe')
-        )
-        $csc = $cscCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-        if (-not $csc) { throw 'Компилятор C# для WinForms theme smoke test не найден.' }
-        $themeExe = Join-Path $env:TEMP ('NativeThemeSmoke-' + [guid]::NewGuid().ToString('N') + '.exe')
-        try {
-            & $csc /nologo /langversion:5 /target:exe "/out:$themeExe" /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll (Join-Path $root 'native\RoundedControls.cs') (Join-Path $root 'tests\NativeThemeSmoke.cs')
-            if ($LASTEXITCODE -ne 0) { throw 'WinForms theme smoke test compilation failed' }
-            & $themeExe
-            if ($LASTEXITCODE -ne 0) { throw 'WinForms theme smoke test failed' }
-        } finally {
-            Remove-Item -LiteralPath $themeExe -Force -ErrorAction SilentlyContinue
-        }
-    }
-
     Write-Host "`n[3/4] Генерация иконки и сборка ($Mode)..." -ForegroundColor Cyan
     if ($py) {
         & $py scripts/make_icon.py ConverterUnified.ico

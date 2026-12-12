@@ -13,7 +13,7 @@
 
 ## Автоматические проверки Windows CI
 
-`.github/workflows/windows.yml` запускает полный Python-набор с `CONVERTER_TEST_OCR=1`, собирает native exe скриптом и через MSBuild, выполняет `tests/NativeThemeSmoke.cs` (переключение light → dark → light, стандартные цвета ForeColor, disabled text и ListView) и сравнивает семантический результат Python/native CLI для TXT→MD, PDF→DOCX и PDF→XLSX. OCR-набор теперь прекращает прогон с ошибкой, если при включённом `CONVERTER_TEST_OCR=1` отсутствует Tesseract или модель `rus`/`eng`.
+`.github/workflows/windows.yml` запускает полный Python-набор с `CONVERTER_TEST_OCR=1`, собирает native exe скриптом и через MSBuild, затем `tests/smoke_exe.py` запускает production `--gui-smoke`, где окно MainForm переключает light → dark → light и проверяет цвета своих основных контролов. После этого workflow сравнивает семантический результат Python/native CLI для TXT→MD, PDF→DOCX и PDF→XLSX. OCR-набор прекращает прогон с ошибкой, если при включённом `CONVERTER_TEST_OCR=1` отсутствует Tesseract или модель `rus`/`eng`.
 
 Эти проверки подтверждают свойства контролов и результаты преобразования, но не снимают скриншоты и не проверяют физическую отрисовку на разных DPI. Ручные пункты ниже остаются обязательными для визуальной приёмки релиза.
 

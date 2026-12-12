@@ -19,15 +19,17 @@ class BuildConfigTests(unittest.TestCase):
         workflow = (ROOT / ".github" / "workflows" / "windows.yml").read_text(encoding="utf-8")
         self.assertIn("pip install -r requirements-test.txt", workflow)
         self.assertIn("pip install -r requirements-build.txt", workflow)
-        self.assertIn("NativeThemeSmoke.cs", workflow)
+        self.assertIn("Smoke test native ConverterUnified-native.exe", workflow)
         self.assertIn("tests/cli_parity.py", workflow)
         self.assertIn("microsoft/setup-msbuild@v2", workflow)
+        smoke = (ROOT / "tests" / "smoke_exe.py").read_text(encoding="utf-8")
+        self.assertIn('"--gui-smoke"', smoke)
 
     def test_local_release_builder_installs_dependencies_and_checks_parity(self):
         script = (ROOT / "scripts" / "build-windows.ps1").read_text(encoding="utf-8-sig")
         self.assertIn("requirements-test.txt", script)
         self.assertIn("requirements-build.txt", script)
-        self.assertIn("NativeThemeSmoke.cs", script)
+        self.assertIn("tests/smoke_exe.py", script)
         self.assertIn("tests/cli_parity.py", script)
 
 
