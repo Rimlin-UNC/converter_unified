@@ -2348,14 +2348,18 @@ namespace ConverterUnified
                             return;
                         }
                         bool selfUpdate = Updater.SupportsSelfUpdate(Application.ExecutablePath);
+                        bool hasVerifiedMsi = !string.IsNullOrEmpty(update.InstallerUrl)
+                            && !string.IsNullOrEmpty(update.InstallerSha256);
                         string prompt = "Доступна новая версия " + update.Version + " (установлена " + AppConstants.Version + ").\n\n" +
                             (selfUpdate
                                 ? "Скачать и установить обновление сейчас? Программа перезапустится."
-                                : "Установленная версия обновляется только через подписанный установщик.\nОткрыть страницу загрузки в браузере?");
+                                : (hasVerifiedMsi
+                                    ? "Скачать MSI, проверить SHA-256 и запустить установщик с подтверждением UAC? Если пакет не подписан, Windows может показать предупреждение «Неизвестный издатель»."
+                                    : "В манифесте релиза нет ссылки и контрольной суммы MSI, поэтому обновление из программы невозможно.\nОткрыть страницу релизов для ручной загрузки?") );
                         DialogResult answer = MessageBox.Show(this, prompt,
                             AppConstants.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                         if (answer != DialogResult.Yes) return;
-                        if (!selfUpdate)
+                        if (!selfUpdate && !hasVerifiedMsi)
                         {
                             Updater.OpenDownloadPage(update);
                             return;
@@ -2366,7 +2370,10 @@ namespace ConverterUnified
                         {
                             try
                             {
-                                Updater.DownloadAndInstall(update, Application.ExecutablePath);
+                                if (selfUpdate)
+                                    Updater.DownloadAndInstall(update, Application.ExecutablePath);
+                                else
+                                    Updater.DownloadAndInstallMsi(update);
                                 BeginInvoke((MethodInvoker)delegate { Close(); });
                             }
                             catch (Exception ex)

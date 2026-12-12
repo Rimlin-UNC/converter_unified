@@ -387,8 +387,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("Из кэша:", batch_cs)
         self.assertIn("RuntimeProfile.RequireValid()", batch_cs)
 
-        # Версия 6.9.17 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
-        self.assertIn('Version = "6.9.17"', models_cs)
+        # Версия 6.9.18 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
+        self.assertIn('Version = "6.9.18"', models_cs)
         self.assertIn("WordComSession", word_cs)
         self.assertIn("PdfiumLock", pdf_cs)
         self.assertIn("SplitPdfLossless", pdf_cs)

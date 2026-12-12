@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Тег релиза (например v6.9.17)'
+        description: 'Тег релиза (например v6.9.18)'
         required: true
-        default: 'v6.9.17'
+        default: 'v6.9.18'
       prerelease:
         description: 'Отметить как pre-release'
         type: boolean
@@ -151,6 +151,7 @@ jobs:
           $ver = $tag -replace '^v', ''
           Write-Host "::notice::build-installer -Version $ver (start)"
           try {
+            # Подпись MSI опциональна: updater проверяет SHA-256 по HTTPS-манифесту.
             & .\installer\build-installer.ps1 -Version $ver
             $code = $LASTEXITCODE
           } catch {
@@ -220,7 +221,7 @@ jobs:
             sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $nativeExe).Hash.ToLowerInvariant()
           }
           if ($msiFile) {
-            # Установленная (Program Files) версия обновляется только через подписанный MSI
+            # MSI may be unsigned; updater verifies its SHA-256 against this HTTPS-delivered manifest.
             $manifest.installer = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$($msiFile.Name)"
             $manifest.installerSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $msiFile.FullName).Hash.ToLowerInvariant()
           }
@@ -263,7 +264,7 @@ jobs:
           Автономная сборка **GUI + CLI** — Python не требуется. По умолчанию открывается режим **Word → PDF с эффектом скана**.
 
           ### Три варианта запуска (выберите удобный)
-          - **`ConverterUnified-Setup-__VER__.msi`** / **`ConverterUnified-Setup-__VER__-en.msi`** — **установочная версия для Windows 11 x64** (WiX/MSI, per-machine в `%ProgramFiles%`, UAC один раз при установке). Ярлык в меню «Пуск»; рабочий стол и пункт контекстного меню `.pdf` — опционально (выбираются в мастере, не по умолчанию). Настройки и логи — `%LOCALAPPDATA%\ConverterUnified\`; при удалении сохраняются (удалить вместе с данными: `msiexec /x {ProductCode} REMOVEUSERDATA=1`). Обновление установленной версии — только через новый подписанный MSI из релиза. Подробности: `installer/README.md`.
+          - **`ConverterUnified-Setup-__VER__.msi`** / **`ConverterUnified-Setup-__VER__-en.msi`** — **установочная версия для Windows 11 x64** (WiX/MSI, per-machine в `%ProgramFiles%`, UAC один раз при установке). Ярлык в меню «Пуск»; рабочий стол и пункт контекстного меню `.pdf` — опционально (выбираются в мастере, не по умолчанию). Настройки и логи — `%LOCALAPPDATA%\ConverterUnified\`; при удалении сохраняются (удалить вместе с данными: `msiexec /x {ProductCode} REMOVEUSERDATA=1`). Кнопка приложения загружает MSI из релиза и проверяет SHA-256; подпись Authenticode необязательна, поэтому Windows может показать «Неизвестный издатель». Подробности: `installer/README.md`.
           - **`ConverterUnified-native.exe`** (~__NAT_MB__ МБ, **самый лёгкий и быстрый, старт ~0.05 с**) — нативное Windows-приложение на C# (`.NET Framework 4.8` WinForms + CLI) со встроенным Google Chrome `pdfium.dll`, нативными галочками и drag-and-drop. Работает и как портативный файл (настройки — в `%LOCALAPPDATA%\ConverterUnified\`).
           - **`ConverterUnified.exe`** (~__EXE_MB__ МБ) — облегчённая одиночная Python-сборка (`--onefile`, без `opencv`/`onnxruntime`/`magika`/`numpy`, **−75%** по сравнению с `v3.5.0`).
           - **`ConverterUnified-portable-windows-x64.zip`** (~__ZIP_MB__ МБ) — быстрая `--onedir` Python-сборка (`ConverterUnified\ConverterUnified.exe` + `_internal\`) + `setup-ocr.ps1` + скрипты меню «Отправить».
@@ -276,12 +277,10 @@ jobs:
           - **`SHA256SUMS.txt`** — контрольные суммы SHA-256.
           - **`update.json`** — публичный манифест для кнопки автообновления: версия, ссылки на native EXE / MSI и SHA-256.
 
-          ### Что нового в v6.9.17
-          - Объединение PDF резервирует новое имя и пишет через временный файл, не затрагивая исходники и предыдущие результаты; аварийные временные файлы удаляются.
-          - OCR переиспользует модели отдельно по языковой конфигурации; cache hit проверяет наличие непустого результата, а fingerprint включает ревизию алгоритма.
-          - Word COM больше не подключается к уже открытой пользовательской сессии при невозможности создать изолированный экземпляр.
-          - В Windows CI добавлены WinForms theme smoke test и семантическая проверка CLI Python/native; подготовлен локальный build flow.
-          - Внутренние границы Python-кода расширены модулями безопасности файлов, пула OCR и SQLite-кэша.
+          ### Что нового в v6.9.18
+          - Установленная версия получает обновление через MSI: загрузка из GitHub Releases, проверка SHA-256, запрос UAC и штатный запуск Windows Installer. Сертификат подписи для выпуска не обязателен.
+          - У OCR-пулов раздельные модели по языку; безопасность файловых операций и SQLite-кэш вынесены в отдельные модули и покрыты тестами.
+          - Добавлены регрессионные проверки для нативного WinForms-интерфейса и согласованности CLI Python/native.
 
           ### Метрики OCR на этом релизе (`windows-latest`, Tesseract `rus+eng`, 300 DPI)
           __BENCH_TABLE__
