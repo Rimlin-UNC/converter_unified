@@ -13,8 +13,10 @@ jobs:
         with:
           python-version: '3.12'
           cache: 'pip'
-          cache-dependency-path: 'requirements-windows.txt'
-      - run: python -m pip install -r requirements-windows.txt
+          cache-dependency-path: |
+            requirements-test.txt
+            requirements-build.txt
+      - run: python -m pip install -r requirements-test.txt
       - run: python -m pip check
       - name: Install OCR engine and language models
         run: ./setup-ocr.ps1
@@ -55,11 +57,11 @@ jobs:
         with:
           python-version: '3.12'
           cache: 'pip'
-          cache-dependency-path: 'requirements-windows.txt'
-      - name: Install runtime and PyInstaller
-        run: |
-          python -m pip install -r requirements-windows.txt
-          python -m pip install "pyinstaller>=6.10"
+          cache-dependency-path: |
+            requirements-test.txt
+            requirements-build.txt
+      - name: Install build and smoke-test dependencies
+        run: python -m pip install -r requirements-build.txt
       - name: Install OCR engine and language models for exe smoke test
         run: ./setup-ocr.ps1
       - name: Generate icon
@@ -85,10 +87,29 @@ jobs:
       - name: Build native C# (.NET Framework 4.8) standalone exe
         shell: pwsh
         run: .\native\build-native.ps1 -OutDir dist_native -ExeName ConverterUnified-native.exe
+      - name: Compile native project with MSBuild
+        shell: pwsh
+        run: msbuild .\native\ConverterUnified.csproj /p:Configuration=Release /verbosity:minimal
+      - name: Compile and run native WinForms theme regression test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
+          $csc = Join-Path $framework 'csc.exe'
+          if (-not (Test-Path -LiteralPath $csc)) { throw "Framework C# compiler not found: $csc" }
+          $testExe = Join-Path $env:RUNNER_TEMP 'NativeThemeSmoke.exe'
+          & $csc /nologo /langversion:5 /target:exe "/out:$testExe" /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll .\native\RoundedControls.cs .\tests\NativeThemeSmoke.cs
+          if ($LASTEXITCODE -ne 0) { throw "Theme test compile failed: $LASTEXITCODE" }
+          & $testExe
+          if ($LASTEXITCODE -ne 0) { throw "Theme regression test failed: $LASTEXITCODE" }
       - name: Smoke test native ConverterUnified-native.exe
         run: python tests/smoke_exe.py --ci-notice dist_native/ConverterUnified-native.exe
         env:
           CONVERTER_TEST_OCR: "1"
+          PYTHONUTF8: "1"
+      - name: Verify semantic CLI parity across packaged builds
+        run: python tests/cli_parity.py dist_onefile/ConverterUnified.exe dist_native/ConverterUnified-native.exe
+        env:
           PYTHONUTF8: "1"
       - name: Package portable ZIP and report sizes / SHA256
         shell: pwsh
@@ -117,7 +138,7 @@ jobs:
       - name: Upload Windows release build
         uses: actions/upload-artifact@v4
         with:
-          name: converter-unified-windows-6.9.16
+          name: converter-unified-windows-6.9.17
           path: release_artifacts/*
           if-no-files-found: error
           retention-days: 90
@@ -164,7 +185,7 @@ jobs:
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: converter-unified-installer-6.9.16
+          name: converter-unified-installer-6.9.17
           path: dist/installer/*
           if-no-files-found: error
           retention-days: 90

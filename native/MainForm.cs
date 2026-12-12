@@ -234,6 +234,16 @@ namespace ConverterUnified
             return true;
         }
 
+        internal bool VerifyThemeColorsForSmokeTest()
+        {
+            RoundedUiPalette palette = RoundedUiTheme.Current;
+            return _lblSubtitle != null && _lblSubtitle.ForeColor.ToArgb() == palette.TextMuted.ToArgb()
+                && _logBox != null && _logBox.ForeColor.ToArgb() == palette.TextPrimary.ToArgb()
+                && _listView != null && _listView.ForeColor.ToArgb() == palette.TextPrimary.ToArgb()
+                && _chkDarkTheme != null && _chkDarkTheme.ForeColor.ToArgb() == palette.TextPrimary.ToArgb()
+                && _progress != null && _progress.TrackColor.ToArgb() == palette.ProgressTrack.ToArgb();
+        }
+
         private static Image LoadBrandLogoImage()
         {
             try

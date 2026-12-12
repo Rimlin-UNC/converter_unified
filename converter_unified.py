@@ -103,7 +103,6 @@ import time
 import argparse
 import re
 import tempfile
-import hashlib
 import sqlite3
 import threading
 import logging
@@ -116,6 +115,10 @@ from pathlib import Path
 from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
+
+from cache_store import CacheStore
+from file_safety import atomic_write_text, reserve_markdown_path, reserve_output_path
+from ocr_engine_pool import LanguageModelPool
 
 # TextIOWrapper is not thread-safe; keep worker and progress lines intact.
 _print_lock = threading.Lock()
@@ -617,49 +620,15 @@ def _open_sqlite_with_fallback(filename):
         return _open_sqlite(fallback)
 
 
-def atomic_write_text(path, text, encoding='utf-8'):
-    """Атомарно записывает текстовый файл в том же каталоге, не оставляя битых хвостов."""
-    target = Path(path)
-    fd, tmp_name = tempfile.mkstemp(prefix=".cu_tmp_", suffix=".tmp",
-                                    dir=str(target.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, 'w', encoding=encoding) as handle:
-            handle.write(text)
-            handle.flush()
-        os.replace(str(tmp_path), str(target))
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
-
-
-def reserve_output_path(parent, stem, ext):
-    """Атомарно резервирует свободное имя файла (<stem><ext>, <stem>_1<ext>, ...)."""
-    parent = Path(parent)
-    for index in range(sys.maxsize):
-        suffix = f"_{index}" if index else ""
-        candidate = parent / f"{stem}{suffix}{ext}"
-        try:
-            candidate.touch(exist_ok=False)
-            return candidate
-        except FileExistsError:
-            continue
-    raise FileExistsError(parent / f"{stem}{ext}")
-
-
-def reserve_markdown_path(source):
-    source = Path(source)
-    return reserve_output_path(source.parent, source.stem, ".md")
-
-
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "6.9.16"
+VERSION = "6.9.17"
 WORD_SESSION_RECYCLE_EVERY = 50
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
 CACHE_SCHEMA_VERSION = 2
+CACHE_ALGORITHM_REVISION = 1
 CORRECTIONS_SCHEMA_VERSION = 1
 
 
@@ -691,8 +660,10 @@ OCR_LANG_DEFAULT = "rus+eng"
 # ЗАМКИ
 # ============================================================
 _CACHE_LOCK = threading.Lock()
+_CACHE_STORE = CacheStore(_CACHE_LOCK)
 _WORD_LOCK = threading.Lock()
-_RAPID_LOCK = threading.Lock()
+_RAPID_MODEL_POOL = LanguageModelPool()
+_EASYOCR_MODEL_POOL = LanguageModelPool()
 _CORRECTIONS_LOCK = threading.Lock()
 
 
@@ -1613,8 +1584,7 @@ def score_ocr_result(text, log_callback=print):
 # КЭШИРОВАНИЕ
 # ============================================================
 def get_params_hash(**kwargs):
-    text = repr(sorted(kwargs.items()))
-    return hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]
+    return _CACHE_STORE.params_hash(**kwargs)
 
 
 def resolve_actual_engine(requested_engine):
@@ -1636,80 +1606,27 @@ def resolve_actual_engine(requested_engine):
 
 def init_cache_db():
     conn = _open_sqlite_with_fallback(CACHE_DB_NAME)
-    cursor = conn.cursor()
-    cursor.execute("PRAGMA user_version")
-    user_version = cursor.fetchone()[0]
-    if user_version != CACHE_SCHEMA_VERSION:
-        cursor.execute("DROP TABLE IF EXISTS processed_files")
-        cursor.execute(f"PRAGMA user_version = {CACHE_SCHEMA_VERSION}")
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS processed_files (
-            file_hash TEXT NOT NULL,
-            params_hash TEXT NOT NULL,
-            file_path TEXT,
-            file_size INTEGER,
-            mode TEXT,
-            word_mode TEXT,
-            ocr_engine TEXT,
-            output_path TEXT,
-            processed_at TEXT,
-            PRIMARY KEY (file_hash, params_hash)
-        )
-    ''')
-    conn.commit()
-    return conn
+    return _CACHE_STORE.initialize(conn, CACHE_SCHEMA_VERSION)
 
 
 def clear_cache():
-    db_path = _resolve_db_path(CACHE_DB_NAME)
-    ok = True
-    for suffix in ('', '-wal', '-shm'):
-        target = Path(f"{db_path}{suffix}")
-        if target.exists():
-            try:
-                target.unlink()
-            except Exception:
-                ok = False
-    return ok
+    return _CACHE_STORE.clear(_resolve_db_path(CACHE_DB_NAME))
 
 
 def get_file_hash(file_path):
-    hasher = hashlib.sha256()
-    with open(file_path, 'rb') as f:
-        for chunk in iter(lambda: f.read(65536), b''):
-            hasher.update(chunk)
-    return hasher.hexdigest()
+    return _CACHE_STORE.file_hash(file_path)
 
 
 def check_cache(conn, file_hash, params_hash, mode, word_mode, ocr_engine):
-    with _CACHE_LOCK:
-        cursor = conn.cursor()
-        cursor.execute('''
-            SELECT output_path, processed_at FROM processed_files
-            WHERE file_hash = ? AND params_hash = ?
-              AND mode = ? AND word_mode = ? AND ocr_engine = ?
-        ''', (file_hash, params_hash, mode, word_mode or '', ocr_engine or ''))
-        result = cursor.fetchone()
-        if result:
-            output_path, processed_at = result
-            if Path(output_path).exists():
-                return output_path, processed_at
-    return None, None
+    return _CACHE_STORE.check(
+        conn, file_hash, params_hash, mode, word_mode, ocr_engine)
 
 
 def save_to_cache(conn, file_hash, params_hash, file_path, file_size, mode,
                   word_mode, ocr_engine, output_path):
-    with _CACHE_LOCK:
-        cursor = conn.cursor()
-        cursor.execute('''
-            INSERT OR REPLACE INTO processed_files
-            (file_hash, params_hash, file_path, file_size, mode, word_mode,
-             ocr_engine, output_path, processed_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ''', (file_hash, params_hash, str(file_path), file_size, mode,
-              word_mode or '', ocr_engine or '', str(output_path),
-              datetime.now().isoformat()))
-        conn.commit()
+    return _CACHE_STORE.save(
+        conn, file_hash, params_hash, file_path, file_size, mode,
+        word_mode, ocr_engine, output_path)
 
 
 # ============================================================
@@ -1841,14 +1758,19 @@ def ocr_with_easyocr(img, lang=None, log_callback=print):
                     langs.append(lang_map[l])
             if not langs:
                 langs = ['ru', 'en']
-        if not hasattr(ocr_with_easyocr, '_reader'):
-            log_callback("   [ИНФО] Загрузка EasyOCR...")
-            ocr_with_easyocr._reader = eo.Reader(langs, gpu=False,
-                                                 verbose=False)
-            log_callback("   ✅ EasyOCR загружен")
+        reader_key = tuple(langs)
         img_np = np.array(img)
-        result = ocr_with_easyocr._reader.readtext(img_np, detail=0)
-        return '\n'.join(result)
+
+        def create_reader():
+            log_callback("   [ИНФО] Загрузка EasyOCR: " + "+".join(reader_key))
+            reader = eo.Reader(list(reader_key), gpu=False, verbose=False)
+            log_callback("   ✅ EasyOCR загружен")
+            return reader
+
+        result = _EASYOCR_MODEL_POOL.run(
+            reader_key, create_reader,
+            lambda reader: reader.readtext(img_np, detail=0))
+        return '\n'.join(result or [])
     except Exception as e:
         log_callback(f"   ❌ Ошибка EasyOCR: {e}")
         return ""
@@ -1919,16 +1841,19 @@ def ocr_with_rapidocr(img, lang='ru', log_callback=print):
         _ensure_numpy()
         rapid_lang = ('en' if lang in ('en', 'eng') else
                       'uk' if lang in ('uk', 'ukr') else 'ru')
-        with _RAPID_LOCK:
-            if not hasattr(ocr_with_rapidocr, '_engine'):
-                log_callback(f"   [ИНФО] Загрузка RapidOCR (язык: {rapid_lang})...")
-                ocr_with_rapidocr._engine = _init_rapidocr(rapid_lang,
-                                                            log_callback)
-                if ocr_with_rapidocr._engine is None:
-                    return ""
-                log_callback("   ✅ RapidOCR загружен")
         img_np = np.array(img)
-        result = ocr_with_rapidocr._engine(img_np)
+
+        def create_engine():
+            log_callback(f"   [ИНФО] Загрузка RapidOCR (язык: {rapid_lang})...")
+            engine = _init_rapidocr(rapid_lang, log_callback)
+            if engine is not None:
+                log_callback("   ✅ RapidOCR загружен")
+            return engine
+
+        result = _RAPID_MODEL_POOL.run(
+            rapid_lang, create_engine, lambda engine: engine(img_np))
+        if result is None:
+            return ""
         lines = []
         if result is None:
             return ""
@@ -3243,12 +3168,16 @@ def convert_word_to_pdf(input_file, output_pdf, retries=3, use_export=False):
         doc = None
         try:
             # sensitive-start
-            # DispatchEx создаёт изолированный скрытый экземпляр Word и не закрывает
-            # уже открытые документы пользователя; при ошибке пробуем Dispatch.
+            # DispatchEx создаёт изолированный экземпляр. Никогда не используем
+            # Dispatch как fallback: он может подключить открытую пользователем сессию,
+            # которую последующий Quit() закроет вместе с её документами.
             try:
                 word = wc.client.DispatchEx(WORD_COM_APP_EX)
-            except Exception:
-                word = wc.client.Dispatch(WORD_COM_APP)
+            except Exception as exc:
+                raise RuntimeError(
+                    "Не удалось создать отдельный экземпляр Microsoft Word (DispatchEx); "
+                    "подключение к уже открытому Word запрещено для защиты документов пользователя."
+                ) from exc
             word.Visible = False
             word.DisplayAlerts = 0
             try:
@@ -3507,9 +3436,20 @@ def merge_pdfs_lossless(pdf_files, output_path, log_callback=print):
     files = [Path(p) for p in pdf_files]
     if not files:
         raise ValueError("Не переданы PDF-файлы для объединения.")
-    out_path = Path(output_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = out_path.with_name(f".{out_path.name}.tmp_{os.getpid()}")
+    requested_path = Path(output_path)
+    requested_path.parent.mkdir(parents=True, exist_ok=True)
+    # Reserve a unique destination atomically. This also prevents a user-provided
+    # merge name from replacing one of the input PDFs or a previous merge result.
+    out_path = reserve_output_path(
+        requested_path.parent, requested_path.stem, requested_path.suffix or ".pdf")
+    try:
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{out_path.name}.tmp_", suffix=".pdf", dir=str(out_path.parent))
+        os.close(fd)
+    except BaseException:
+        out_path.unlink(missing_ok=True)
+        raise
+    tmp_path = Path(tmp_name)
     merged = fitz.open()
     total_pages = 0
     try:
@@ -3528,10 +3468,14 @@ def merge_pdfs_lossless(pdf_files, output_path, log_callback=print):
         except Exception:
             pass
         merged.save(str(tmp_path), garbage=3, deflate=True)
+        os.replace(str(tmp_path), str(out_path))
+        return out_path, total_pages
+    except BaseException:
+        out_path.unlink(missing_ok=True)
+        raise
     finally:
         merged.close()
-    os.replace(str(tmp_path), str(out_path))
-    return out_path, total_pages
+        tmp_path.unlink(missing_ok=True)
 
 
 def split_pdf_lossless(input_pdf, output_dir=None, split_every=1,
@@ -3657,15 +3601,12 @@ def replace_images_with_transparent(input_pdf, output_pdf, log=print):
                     w = info.get("width", 100)
                     h = info.get("height", 100)
                     transparent = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-                    # sensitive-start
-                    tmp_dir = Path(tempfile.mkdtemp(
-                        prefix=TRANSPARENT_IMG_PREFIX))
-                    tmp_path = tmp_dir / f"transparent_{xref}.png"
-                    # sensitive-end
-                    transparent.save(tmp_path, "PNG", optimize=True)
-                    page.replace_image(xref, filename=str(tmp_path))
+                    # The temporary image is removed even if writing or PDF replacement fails.
+                    with tempfile.TemporaryDirectory(prefix=TRANSPARENT_IMG_PREFIX) as tmp_dir:
+                        tmp_path = Path(tmp_dir) / f"transparent_{xref}.png"
+                        transparent.save(tmp_path, "PNG", optimize=True)
+                        page.replace_image(xref, filename=str(tmp_path))
                     replaced += 1
-                    shutil.rmtree(tmp_dir, ignore_errors=True)
                 except Exception as e:
                     failed += 1
                     log(f"   [ПРЕДУПРЕЖДЕНИЕ] xref={xref}: {e}")
@@ -4295,6 +4236,8 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
 
         params_hash = get_params_hash(
             source=os.path.normcase(str(f.resolve())),
+            converter_version=VERSION,
+            cache_algorithm_revision=CACHE_ALGORITHM_REVISION,
             task=ttype,
             **({"pdf_md_revision": 2} if ttype == "pdf_md" else {}),
             smart_ocr=smart_ocr,

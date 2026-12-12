@@ -432,6 +432,20 @@ namespace ConverterUnified
                         Console.Error.WriteLine("GUI_SMOKE_FAIL: brand verification failed");
                         return RuntimeProfile.IntegrityExitCode;
                     }
+                    string originalTheme = RoundedUiTheme.Mode;
+                    try
+                    {
+                        RoundedUiTheme.SetMode("light");
+                        if (!form.VerifyThemeColorsForSmokeTest())
+                            throw new InvalidOperationException("Light palette was not propagated to the main form.");
+                        RoundedUiTheme.SetMode("dark");
+                        if (!form.VerifyThemeColorsForSmokeTest())
+                            throw new InvalidOperationException("Dark palette was not propagated to the main form.");
+                    }
+                    finally
+                    {
+                        RoundedUiTheme.SetMode(originalTheme);
+                    }
                 }
                 Console.WriteLine("GUI_SMOKE_OK");
                 return 0;

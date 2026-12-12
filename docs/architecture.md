@@ -1,0 +1,41 @@
+# Architecture and staged extraction plan
+
+## Current shape
+
+- `converter_unified.py` is the CLI and Python conversion engine. It currently contains scanning, PDF transformations, OCR orchestration, caching, Markdown conversion, reports, and batch execution.
+- `converter_gui.py` is the Tk UI over that Python engine.
+- `native/` is a separate C# / WinForms implementation. It shares product behavior, not Python internals.
+- Android is a third client/implementation and should be treated as a separate compatibility target.
+
+The Python engine and native implementation are not being rewritten in one pass. Their intended compatibility boundary is the CLI behavior and a growing set of semantic fixture tests.
+
+## Extraction already started
+
+- `file_safety.py` owns reusable output reservation and atomic text-write primitives. `converter_unified.py` re-exports the imported functions for compatibility with existing callers.
+- `ocr_engine_pool.py` owns keyed, serialized model reuse. Backend adapters supply model factories and inference operations; keys include the normalized language configuration.
+- `cache_store.py` owns cache schema initialization, key/hash helpers, lookup/save, and invalidation. The engine preserves its established public function names as thin wrappers and supplies the current database-path policy and schema revision.
+
+## Next low-risk boundaries
+
+Extract behind compatibility imports, one module at a time:
+
+1. `ocr_engines.py`: Tesseract/EasyOCR/RapidOCR adapters, dependency discovery and language normalization.
+2. `pdf_ops.py`: PDF detection, merge/split/compress and atomic output transactions.
+3. `markdown_converters.py`: input format dispatch and pure format converters.
+4. `batch_runner.py`: task orchestration, cancellation, progress and reports.
+
+Keep the existing CLI/UI imports stable while moving implementation. Each move should include tests for output equivalence, failure cleanup, and source preservation; avoid a large-bang rewrite.
+
+## Required invariants
+
+- Never write a generated result over an input document by accident.
+- Reserve output names atomically when the contract is “do not overwrite”.
+- Write to a same-volume temporary file, validate it, then replace/move it into place; remove temporary artifacts on every failure path.
+- Include application and algorithm revisions in cache keys; a cache hit must point to a non-empty output.
+- Treat language/model configuration as part of OCR model identity.
+- Native/Python compatibility tests should compare normalized structure and content, not only check for one marker string.
+- Word COM work needs process-level supervision before claiming a hard timeout or reliable cancellation.
+
+## Validation boundary
+
+Linux unit tests can exercise Python transformations and static C# contracts. They cannot validate WinForms painting, Word COM, Windows DPI behavior, or the packaged native executable. Those require the Windows workflow and the manual UI checklist.

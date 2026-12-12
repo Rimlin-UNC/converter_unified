@@ -105,7 +105,7 @@ def main():
         ver = run_exe(exe, root, "--version")
         cold_ms = (time.perf_counter() - t0) * 1000.0
         assert "Converter Unified" in ver.stdout, ver.stdout
-        assert "6.9.16" in ver.stdout, ver.stdout
+        assert "6.9.17" in ver.stdout, ver.stdout
         assert "https://ymaster.ru/" in ver.stdout, ver.stdout
         assert "2026" in ver.stdout, ver.stdout
         is_native = "(native)" in ver.stdout.lower()
@@ -277,6 +277,22 @@ def main():
         assert merged_pdf.is_file()
         with pymupdf.open(merged_pdf) as mdoc:
             assert len(mdoc) == 4, len(mdoc)
+
+        # Reusing an output name and deliberately matching an input stem must never
+        # overwrite either the previous output or the source PDF.
+        prior_merge = merged_pdf.read_bytes()
+        source_m1 = mp1.read_bytes()
+        run_exe(exe, root, "--auto", "--mode", "merge", "--merge-name", "Склейка", mp1, mp2)
+        merged_pdf_1 = root / "Склейка_1.pdf"
+        assert merged_pdf.read_bytes() == prior_merge
+        assert merged_pdf_1.is_file()
+        run_exe(exe, root, "--auto", "--mode", "merge", "--merge-name", "m1", mp1, mp2)
+        merged_m1 = root / "m1_1.pdf"
+        assert mp1.read_bytes() == source_m1
+        assert merged_m1.is_file()
+        with pymupdf.open(merged_m1) as mdoc:
+            assert len(mdoc) == 4, len(mdoc)
+
         split_out = root / "split_out"
         run_exe(exe, root, "--auto", "--mode", "split", "--split-every", "2", "-o", split_out, merged_pdf)
         split_parts = sorted(split_out.rglob("*.pdf"))

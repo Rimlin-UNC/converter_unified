@@ -38,7 +38,7 @@
 
 ## 3. КОНТЕКСТ ПРОЕКТА И КАРТА РЕПОЗИТОРИЯ
 
-**Текущая версия ядра:** `6.9.16` (`converter_unified.py` + нативный Windows-клиент `native/`). **Встроенная инструкция:** `6.9.16`.
+**Текущая версия ядра:** `6.9.17` (`converter_unified.py` + нативный Windows-клиент `native/`). **Встроенная инструкция:** `6.9.17`.
 
 ### Поддерживаемые форматы и режимы
 - **Входные форматы:** Word/RTF (`.doc`, `.docx`, `.rtf`), PDF (`.pdf`), HTML (`.html`, `.htm`), текст (`.txt`), данные (`.csv`, `.json`, `.xml`), книги (`.epub`). Временные файлы Word (`~$*`) игнорируются.
@@ -147,7 +147,10 @@
   - проверить влияние `cyrillic_ratio` в `score_ocr_result()` на чисто англоязычные документы.
 
 ### Этап 4 (P3 — Архитектура и сопровождение)
-- [ ] По мере роста кода оценить аккуратное разделение `converter_unified.py` на логические модули (CLI, scan, word COM, PDF render/compress, OCR, cache/corrections) — **только** если это не ломает требования к простоте развёртывания (`setup.cmd`, `SendTo`, standalone-скрипт).
+- [x] **Начать безопасную декомпозицию с совместимыми импортами:** вынесены файловые safety primitives (`file_safety.py`), keyed OCR model pool (`ocr_engine_pool.py`) и SQLite cache (`cache_store.py`); добавлена карта модулей/инвариантов в `docs/architecture.md`.
+- [ ] Продолжить поэтапное выделение OCR adapters, PDF операций, Markdown конвертеров и batch runner — **только** без нарушения CLI и требований развёртывания (`setup.cmd`, `SendTo`, standalone-скрипт).
+- [x] **Подготовить сборочный контур v6.9.17:** отдельные `requirements-test.txt` / `requirements-build.txt`, Windows CI dependencies, локальные WinForms theme smoke и Python/native semantic parity checks.
+- [ ] Реализовать настоящий жесткий тайм-аут Word COM через отдельный supervised worker/process с безопасным завершением именно созданного Word instance; обычный thread timeout не считать решением.
 - [x] **Оптимизация и воспроизводимая сборка `.exe` (`v4.0.0`, гибридная архитектура):**
   - **Облегчённое Python-ядро:** `requirements-windows.txt` сокращён до 4 пакетов (`pywin32`, `PyMuPDF>=1.24`, `Pillow`, `pytesseract`); тяжёлые `numpy`, `opencv-python-headless`, `python-docx`, `markitdown[docx,pdf]` вынесены в `requirements-extra.txt`. Добавлены встроенные stdlib/`fitz` Markdown-конвертеры и чистый Pillow-fallback в `apply_scanner_artifacts()` / `analyze_scan_quality()` / `smart_preprocess()` (точный путь OpenCV при наличии `cv2`+`numpy` сохранён без изменений). Прогноз `--onefile`: `~36–45 МБ` (вместо `180.6 МБ`).
   - **Нативный Windows-клиент (`native/`):** C# (строгий **C# 5.0** под встроенный `csc.exe` `.NET Framework 4.8`, без VS и Python), WinForms GUI (режим по умолчанию `word`/`scan`, `ListView` с галочками, нативный Drag-and-Drop) + CLI (`--gui-smoke`), Word COM (`Type.InvokeMember`, `AutomationSecurity=3`, `ExportFormat`), Google Chrome `pdfium.dll` (`FPDF_LoadMemDocument` для кириллицы, сжатие с пропуском ЭЦП и шифрованных PDF), чистый `PurePdfWriter` PDF 1.4, `ScanEffects` GDI+, встроенные Markdown-конвертеры + внешний Tesseract OCR. Прогноз размера: `~4.0–4.3 МБ` один `.exe` (`~120 КБ` без `pdfium.dll`), старт `~0.1 с`.
@@ -180,25 +183,28 @@
 Эталонный набор проверок соответствует `.github/workflows/windows.yml` (Windows x64, Python 3.12):
 
 ```powershell
-# 1. Зависимости и целостность окружения
-python -m pip install -r requirements-windows.txt
+# 1. Зависимости для тестов и целостность окружения
+python -m pip install -r requirements-test.txt
 python -m pip check
 
-# 2. Базовые автотесты (без OCR)
+# 2. Сборочные зависимости Python EXE (если готовим onefile/onedir)
+python -m pip install -r requirements-build.txt
+
+# 3. Базовые автотесты (без OCR)
 python -m unittest discover -s tests -v
 
-# 3. Полные автотесты с OCR (после .\setup-ocr.ps1)
+# 4. Полные автотесты с OCR (после .\setup-ocr.ps1)
 $env:CONVERTER_TEST_OCR = "1"
 python -m unittest discover -s tests -v
 
-# 4. Smoke-тест лаунчера из чужого рабочего каталога и со спецсимволами
+# 5. Smoke-тест лаунчера из чужого рабочего каталога и со спецсимволами
 Set-Location $env:TEMP
 'first' | Set-Content -LiteralPath 'One [1].txt'
 'second' | Set-Content -LiteralPath 'Two words.txt'
 & "<путь_к_репо>\run_converter.ps1" -Mode md -Auto 'One [1].txt' 'Two words.txt'
 $LASTEXITCODE
 
-# 5. Проверка ярлыка «Отправить» (SendTo)
+# 6. Проверка ярлыка «Отправить» (SendTo)
 .\tests\test_sendto.ps1
 ```
 

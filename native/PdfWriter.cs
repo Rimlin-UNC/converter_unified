@@ -196,6 +196,36 @@ namespace ConverterUnified
             return Path.GetDirectoryName(inputFile) ?? Environment.CurrentDirectory;
         }
 
+        /// <summary>Atomically creates an empty destination reservation with a unique name.</summary>
+        public static string ReserveUniquePath(string desiredPath)
+        {
+            string dir = Path.GetDirectoryName(desiredPath) ?? Environment.CurrentDirectory;
+            if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            string stem = Path.GetFileNameWithoutExtension(desiredPath);
+            string ext = Path.GetExtension(desiredPath);
+            lock (PathLock)
+            {
+                for (int n = 0; n < 100000; n++)
+                {
+                    string candidate = n == 0
+                        ? desiredPath
+                        : Path.Combine(dir, string.Format("{0}_{1}{2}", stem, n, ext));
+                    try
+                    {
+                        using (new FileStream(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+                        return candidate;
+                    }
+                    catch (IOException)
+                    {
+                        if (!File.Exists(candidate)) throw;
+                    }
+                }
+                string fallback = Path.Combine(dir, stem + "_" + Guid.NewGuid().ToString("N") + ext);
+                using (new FileStream(fallback, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+                return fallback;
+            }
+        }
+
         public static string MakeUniquePathIfNeeded(string desiredPath, bool noOverwrite)
         {
             if (!noOverwrite) return desiredPath;

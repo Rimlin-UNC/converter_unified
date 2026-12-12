@@ -11,7 +11,7 @@ namespace ConverterUnified
     internal static class AppConstants
     {
         public const string AppName = "Converter Unified";
-        public const string Version = "6.9.16";
+        public const string Version = "6.9.17";
         public const string DefaultMode = "word";
         public const string DefaultWordMode = "scan";
         public const int DefaultDpi = 150;
@@ -23,6 +23,7 @@ namespace ConverterUnified
         public const long MaxZipEntryBytes = 50L * 1024L * 1024L;
         public const int WordSessionRecycleEvery = 50;
         public const int CacheCheckpointEvery = 25;
+        public const int CacheAlgorithmRevision = 1;
         public const long LowDiskWarningBytes = 250L * 1024L * 1024L;
 
         internal static byte[] GetProfileVector0()
@@ -287,10 +288,11 @@ namespace ConverterUnified
         {
             string payload = string.Format(
                 System.Globalization.CultureInfo.InvariantCulture,
-                "m={0}|wm={1}|dpi={2}|q={3}|int={4:0.###}|gray={5}|rot={6:0.###}|pg={7}|st={8}|sp={9}|odpi={10}|ol={11}|focr={12}|out={13}|kt={14}",
+                "m={0}|wm={1}|dpi={2}|q={3}|int={4:0.###}|gray={5}|rot={6:0.###}|pg={7}|st={8}|sp={9}|odpi={10}|ol={11}|focr={12}|out={13}|kt={14}|app={15}|cacheRev={16}",
                 Mode, WordMode, Dpi, Quality, Intensity, Grayscale, MaxRotateDeg,
                 PageRange ?? string.Empty, StampText ?? string.Empty, SplitEvery,
-                OcrDpi, OcrLang, ForceOcr, OutputDir ?? string.Empty, KeepTree);
+                OcrDpi, OcrLang, ForceOcr, OutputDir ?? string.Empty, KeepTree,
+                AppConstants.Version, AppConstants.CacheAlgorithmRevision);
             using (SHA256 sha = SHA256.Create())
             {
                 byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(payload));

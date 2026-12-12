@@ -132,6 +132,15 @@ namespace ConverterUnified
         {
             if (Same(value, TextPrimary)) return target.TextPrimary;
             if (Same(value, TextMuted)) return target.TextMuted;
+            // WinForms controls often keep their default system foreground instead of
+            // inheriting the form's ForeColor. Map those defaults too, or controls
+            // created with an implicit ControlText can stay black on a dark surface.
+            if (Same(value, SystemColors.ControlText)
+                || Same(value, SystemColors.WindowText)
+                || Same(value, SystemColors.MenuText)
+                || Same(value, SystemColors.InfoText)) return target.TextPrimary;
+            if (Same(value, SystemColors.GrayText)
+                || Same(value, SystemColors.InactiveCaptionText)) return target.DisabledText;
             if (Same(value, Accent)) return target.Accent;
             if (Same(value, AccentHover)) return target.AccentHover;
             if (Same(value, WarningText)) return target.WarningText;

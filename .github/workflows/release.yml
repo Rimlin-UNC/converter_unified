@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Тег релиза (например v6.9.16)'
+        description: 'Тег релиза (например v6.9.17)'
         required: true
-        default: 'v6.9.16'
+        default: 'v6.9.17'
       prerelease:
         description: 'Отметить как pre-release'
         type: boolean
@@ -31,12 +31,11 @@ jobs:
         with:
           python-version: '3.12'
           cache: 'pip'
-          cache-dependency-path: 'requirements-windows.txt'
+          cache-dependency-path: 'requirements-build.txt'
 
-      - name: Install dependencies and PyInstaller
+      - name: Install build and smoke-test dependencies
         run: |
-          python -m pip install -r requirements-windows.txt
-          python -m pip install "pyinstaller>=6.10"
+          python -m pip install -r requirements-build.txt
           python -m pip check
 
       - name: Install OCR engine and language models
@@ -277,12 +276,12 @@ jobs:
           - **`SHA256SUMS.txt`** — контрольные суммы SHA-256.
           - **`update.json`** — публичный манифест для кнопки автообновления: версия, ссылки на native EXE / MSI и SHA-256.
 
-          ### Что нового в v6.9.16
-          - **PDF → Word / Excel**: преобразование текстового слоя и локальный OCR сканов в DOCX и XLSX. Таблицы и вёрстка восстанавливаются приблизительно; проверьте результат.
-          - **Установочная версия (MSI)**: per-machine установка в `Program Files`, ярлык «Пуск», опциональные рабочий стол и контекстное меню `.pdf`, честное удаление через «Параметры → Приложения» с сохранением настроек. Установка обновляет предыдущие версии автоматически.
-          - Нативный exe: безопасная загрузка `pdfium.dll` только из папки приложения (полный путь + проверка SHA-256), настройки/логи/временные файлы в `%LOCALAPPDATA%\ConverterUnified\` и `%TEMP%\ConverterUnified\`.
-          - Исправлен контраст текста чекбоксов: цвет подписи берётся из активной палитры (чёрный в светлой теме, белый в тёмной).
-          - Подписям настроек выделена полная доступная ширина; длинные строки больше не обрезаются преждевременно.
+          ### Что нового в v6.9.17
+          - Объединение PDF резервирует новое имя и пишет через временный файл, не затрагивая исходники и предыдущие результаты; аварийные временные файлы удаляются.
+          - OCR переиспользует модели отдельно по языковой конфигурации; cache hit проверяет наличие непустого результата, а fingerprint включает ревизию алгоритма.
+          - Word COM больше не подключается к уже открытой пользовательской сессии при невозможности создать изолированный экземпляр.
+          - В Windows CI добавлены WinForms theme smoke test и семантическая проверка CLI Python/native; подготовлен локальный build flow.
+          - Внутренние границы Python-кода расширены модулями безопасности файлов, пула OCR и SQLite-кэша.
 
           ### Метрики OCR на этом релизе (`windows-latest`, Tesseract `rus+eng`, 300 DPI)
           __BENCH_TABLE__

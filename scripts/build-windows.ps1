@@ -10,7 +10,7 @@
 #   .\scripts\build-windows.ps1 -Mode onefile            # только облегчённый Python ~36-45 МБ .exe
 #   .\scripts\build-windows.ps1 -Mode onedir -SkipTests
 #   .\scripts\build-windows.ps1 -Benchmark -SaveBaseline
-#   .\scripts\build-windows.ps1 -Benchmark -PublishTag v6.9.16
+#   .\scripts\build-windows.ps1 -Benchmark -PublishTag v6.9.17
 
 param(
     [ValidateSet('all', 'native', 'onefile', 'onedir')]
@@ -62,15 +62,15 @@ try {
     }
 
     if ($py -and $InstallDeps) {
-        & $py -m pip install -r requirements-windows.txt
-        if ($LASTEXITCODE -ne 0) { throw 'pip install requirements failed' }
+        $requirementsFile = 'requirements-test.txt'
+        if ($Mode -in @('all', 'onefile', 'onedir')) {
+            $requirementsFile = 'requirements-build.txt'
+        }
+        & $py -m pip install -r $requirementsFile
+        if ($LASTEXITCODE -ne 0) { throw "pip install $requirementsFile failed" }
         if ($IncludeExtras) {
             & $py -m pip install -r requirements-extra.txt
             if ($LASTEXITCODE -ne 0) { throw 'pip install requirements-extra failed' }
-        }
-        if ($Mode -in @('all', 'onefile', 'onedir')) {
-            & $py -m pip install 'pyinstaller>=6.10'
-            if ($LASTEXITCODE -ne 0) { throw 'pip install pyinstaller failed' }
         }
         & $py -m pip check
         if ($LASTEXITCODE -ne 0) { throw 'pip check failed' }
@@ -105,6 +105,25 @@ try {
         if ($SaveBaseline) {
             Copy-Item -LiteralPath $benchJson -Destination $baselinePath -Force
             Write-Host "Эталон сохранён: $baselinePath" -ForegroundColor Green
+        }
+    }
+
+    if (($Mode -in @('all', 'native')) -and (-not $SkipSmoke)) {
+        Write-Host "`nПроверка темы WinForms (C# 5)..." -ForegroundColor Cyan
+        $cscCandidates = @(
+            (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'),
+            (Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe')
+        )
+        $csc = $cscCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if (-not $csc) { throw 'Компилятор C# для WinForms theme smoke test не найден.' }
+        $themeExe = Join-Path $env:TEMP ('NativeThemeSmoke-' + [guid]::NewGuid().ToString('N') + '.exe')
+        try {
+            & $csc /nologo /langversion:5 /target:exe "/out:$themeExe" /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll (Join-Path $root 'native\RoundedControls.cs') (Join-Path $root 'tests\NativeThemeSmoke.cs')
+            if ($LASTEXITCODE -ne 0) { throw 'WinForms theme smoke test compilation failed' }
+            & $themeExe
+            if ($LASTEXITCODE -ne 0) { throw 'WinForms theme smoke test failed' }
+        } finally {
+            Remove-Item -LiteralPath $themeExe -Force -ErrorAction SilentlyContinue
         }
     }
 
@@ -152,6 +171,12 @@ try {
         $zipDest = Join-Path $outPath 'ConverterUnified-portable-windows-x64.zip'
         if (Test-Path -LiteralPath $zipDest) { Remove-Item -LiteralPath $zipDest -Force }
         Compress-Archive -Path $portableDir -DestinationPath $zipDest -Force
+    }
+
+    if (($Mode -eq 'all') -and (-not $SkipSmoke) -and (-not $SkipPdfium)) {
+        Write-Host "`nСемантическая проверка Python/native CLI..." -ForegroundColor Cyan
+        & $py tests/cli_parity.py (Join-Path $root 'dist_onefile\ConverterUnified.exe') (Join-Path $outPath 'ConverterUnified-native.exe')
+        if ($LASTEXITCODE -ne 0) { throw 'Python/native CLI parity failed' }
     }
 
     Copy-Item -LiteralPath (Join-Path $root 'setup-ocr.ps1') -Destination $outPath -Force

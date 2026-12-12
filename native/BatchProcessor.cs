@@ -589,7 +589,9 @@ namespace ConverterUnified
             string baseName = !string.IsNullOrWhiteSpace(opts.MergeName)
                 ? Path.GetFileNameWithoutExtension(opts.MergeName)
                 : "PDF_объединённый";
-            string outPdf = AtomicFile.MakeUniquePathIfNeeded(Path.Combine(outDir, baseName + ".pdf"), opts.NoOverwrite);
+            // Always reserve a new name: the requested merge name might match an input
+            // or an older result, and neither should be silently replaced.
+            string outPdf = AtomicFile.ReserveUniquePath(Path.Combine(outDir, baseName + ".pdf"));
 
             List<string> inputs = new List<string>(items.Count);
             long inBytes = 0L;
@@ -648,6 +650,12 @@ namespace ConverterUnified
             }
             finally
             {
+                try
+                {
+                    if (File.Exists(outPdf) && new FileInfo(outPdf).Length == 0)
+                        AtomicFile.TryDelete(outPdf);
+                }
+                catch { }
                 batchWatch.Stop();
                 stats.ElapsedSeconds = batchWatch.Elapsed.TotalSeconds;
             }

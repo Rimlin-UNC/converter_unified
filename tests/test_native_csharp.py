@@ -125,6 +125,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("GroupBox g = new RoundedGroupBox();", main)
         self.assertIn("_chkKeepTree = new RoundedCheckBox", main)
         self.assertIn("RoundedUiTheme.Attach(this);", main)
+        self.assertIn("VerifyThemeColorsForSmokeTest", main)
+        self.assertIn('RoundedUiTheme.SetMode("dark")', (NATIVE_DIR / "Program.cs").read_text(encoding="utf-8"))
         self.assertIn("RoundedWindowHelper.Attach(this);", main)
         self.assertIn("RoundedInputInstaller.Apply(this);", main)
         self.assertIn("aboutTip.Dispose();", main)
@@ -178,6 +180,11 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("if (IsHighContrast) return CreateHighContrastPalette();", rounded)
         self.assertIn('if (_mode == "dark") return CreateDarkPalette();', rounded)
         self.assertIn('if (_mode == "light") return CreateLightPalette();', rounded)
+        self.assertIn("Same(value, SystemColors.ControlText)", rounded)
+        self.assertIn("Same(value, SystemColors.WindowText)", rounded)
+        self.assertIn("return target.TextPrimary;", rounded)
+        self.assertIn("Same(value, SystemColors.GrayText)", rounded)
+        self.assertIn("return target.DisabledText;", rounded)
         self.assertIn("Color.White, Color.FromArgb(174, 176, 184)", rounded)
         self.assertIn("Color.Black, Color.FromArgb(110, 110, 115)", rounded)
 
@@ -212,6 +219,31 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
             background,
             r"if \(BackColor\.A < 255\)\s*\{\s*base\.OnPaintBackground\(e\);\s*return;\s*\}",
         )
+
+    def test_ci_runs_compiled_theme_and_packaged_cli_parity_checks(self):
+        workflow = (ROOT / ".github" / "workflows" / "windows.yml").read_text(encoding="utf-8")
+        theme_smoke = (ROOT / "tests" / "NativeThemeSmoke.cs").read_text(encoding="utf-8")
+        parity = (ROOT / "tests" / "cli_parity.py").read_text(encoding="utf-8")
+        models = (NATIVE_DIR / "Models.cs").read_text(encoding="utf-8")
+        pdf_writer = (NATIVE_DIR / "PdfWriter.cs").read_text(encoding="utf-8")
+        batch = (NATIVE_DIR / "BatchProcessor.cs").read_text(encoding="utf-8")
+
+        self.assertIn("Compile native project with MSBuild", workflow)
+        self.assertIn("NativeThemeSmoke.cs", workflow)
+        self.assertIn("/langversion:5", workflow)
+        self.assertIn("tests/cli_parity.py dist_onefile/ConverterUnified.exe dist_native/ConverterUnified-native.exe", workflow)
+        self.assertIn('RoundedUiTheme.SetMode("dark")', theme_smoke)
+        self.assertIn('RoundedUiTheme.SetMode("light")', theme_smoke)
+        self.assertIn("SystemColors.ControlText", theme_smoke)
+        self.assertIn("item.SubItems[1].ForeColor", theme_smoke)
+        self.assertIn("verify_pdf_office", parity)
+        self.assertIn('"pdfdocx", ".docx"', parity)
+        self.assertIn('"pdfxlsx", ".xlsx"', parity)
+        self.assertIn("Source file was modified", parity)
+        self.assertIn("CacheAlgorithmRevision = 1", models)
+        self.assertIn("AppConstants.Version, AppConstants.CacheAlgorithmRevision", models)
+        self.assertIn("public static string ReserveUniquePath", pdf_writer)
+        self.assertIn("AtomicFile.ReserveUniquePath", batch)
 
     def test_dpi_manifest_and_rounded_control_accessibility_contracts(self):
         manifest_path = NATIVE_DIR / "app.manifest"
@@ -352,8 +384,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("Из кэша:", batch_cs)
         self.assertIn("RuntimeProfile.RequireValid()", batch_cs)
 
-        # Версия 6.9.16 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
-        self.assertIn('Version = "6.9.16"', models_cs)
+        # Версия 6.9.17 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
+        self.assertIn('Version = "6.9.17"', models_cs)
         self.assertIn("WordComSession", word_cs)
         self.assertIn("PdfiumLock", pdf_cs)
         self.assertIn("SplitPdfLossless", pdf_cs)
