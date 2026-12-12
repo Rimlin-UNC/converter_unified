@@ -35,6 +35,7 @@
     <Compile Include="AppSupport.cs" />
     <Compile Include="BatchProcessor.cs" />
     <Compile Include="MainForm.cs" />
+    <Compile Include="ImageProcessor.cs" />
     <Compile Include="MarkdownConverters.cs" />
     <Compile Include="Models.cs" />
     <Compile Include="PdfEngine.cs" />

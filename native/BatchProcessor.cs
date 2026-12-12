@@ -147,7 +147,8 @@ namespace ConverterUnified
             string paramsHash = opts.ComputeParamsHash();
 
             bool isWordMode = (opts.Mode == "word");
-            int workerCount = (isWordMode || opts.Mode == "pdfdocx" || opts.Mode == "pdfxlsx")
+            int workerCount = (isWordMode || opts.Mode == "pdfdocx" || opts.Mode == "pdfxlsx" ||
+                opts.Mode == "image-compress" || opts.Mode == "image-convert")
                 ? 1
                 : Math.Max(1, Math.Min(Math.Min(8, compatible.Count), Math.Max(1, opts.Threads)));
 
@@ -496,6 +497,25 @@ namespace ConverterUnified
                 log(string.Format("   [ИНФО] Потоковый эффект скана ({0} DPI, JPEG {1}%, шум {2:0.00})...",
                     opts.Dpi, opts.Quality, opts.Intensity));
                 return RasterizeToScanNamedPdf(item.FullPath, outDir, stem, opts, isCancelled, waitIfPaused, onPageProgress, out pagesProcessed);
+            }
+
+            if (opts.Mode == "image-compress" || opts.Mode == "image-convert")
+            {
+                waitIfPaused();
+                if (isCancelled()) throw new OperationCanceledException("Обработка отменена.");
+                long inputBytes;
+                long outputBytes;
+                string imagePath = ImageProcessor.Process(item.FullPath, opts.Mode, opts.ImageFormat,
+                    opts.ImageQuality, outDir, true, isCancelled, out inputBytes, out outputBytes);
+                if (string.IsNullOrEmpty(imagePath))
+                {
+                    log("   [ИНФО] Экономии нет; копия не создана.");
+                    return "__SKIPPED__";
+                }
+                log(string.Format("   [ИНФО] {0} -> {1} ({2:0.0}% экономии)",
+                    AppConstants.FormatSize(inputBytes), AppConstants.FormatSize(outputBytes),
+                    inputBytes > 0 ? (1.0 - (double)outputBytes / inputBytes) * 100.0 : 0.0));
+                return imagePath;
             }
 
             if (opts.Mode == "compress")

@@ -38,15 +38,16 @@
 
 ## 3. КОНТЕКСТ ПРОЕКТА И КАРТА РЕПОЗИТОРИЯ
 
-**Текущая версия ядра:** `6.9.18` (`converter_unified.py` + нативный Windows-клиент `native/`). **Встроенная инструкция:** `6.9.18`.
+**Текущая версия:** `7.9.19` (Python, Windows native и Android). **Встроенная инструкция:** `7.9.19`.
 
 ### Поддерживаемые форматы и режимы
-- **Входные форматы:** Word/RTF (`.doc`, `.docx`, `.rtf`), PDF (`.pdf`), HTML (`.html`, `.htm`), текст (`.txt`), данные (`.csv`, `.json`, `.xml`), книги (`.epub`). Временные файлы Word (`~$*`) игнорируются.
+- **Входные форматы:** Word/RTF (`.doc`, `.docx`, `.rtf`), PDF (`.pdf`), изображения JPEG/PNG (`.jpg`, `.jpeg`, `.png` в специальных режимах), HTML (`.html`, `.htm`), текст (`.txt`), данные (`.csv`, `.json`, `.xml`), книги (`.epub`). Временные файлы Word (`~$*`) игнорируются.
 - **Режимы CLI (`--mode`):**
   - `word` — экспорт Word/RTF → PDF через настольный Microsoft Word (`pywin32` COM). Подрежимы `--word-mode`: `normal`, `scan`, `safe-flatten`, `safe-asis`, `safe-transparent`.
   - `pdf` — растеризация PDF → PDF с эффектами скана (`--dpi`, `--quality`, `--rules`, поворот, артефакты OpenCV/Pillow).
   - `md` — конвертация в Markdown (`MarkItDown`, `pymupdf4llm`, быстрый путь для `.txt`, умный постраничный выбор текст/OCR через `pytesseract` / `easyocr` / `rapidocr`, `--force-ocr`, `--smart-ocr`, препроцессинг и `smart_clean_markdown`). Для Tesseract препроцессинг отключён по умолчанию (`--preprocess-tesseract` включает его).
   - `compress` — структурное сжатие PDF без потери качества страниц (`*_сжатый.pdf`, сохраняет векторный текст, цвета и закладки).
+  - `image-compress` / `image-convert` — пакетное сжатие JPEG/PNG и конвертация между этими форматами; без новых сторонних графических зависимостей, оригиналы не меняются.
 - **Обучение OCR (`.converter_corrections.db`, SQLite v1, WAL):** автообучение по парному исходнику (`--auto-source`, `--source-file`), интерактивное редактирование (`--learn`), управление базой (`--show-corrections`, `--clear-corrections`, `--export-corrections`).
 - **Кэширование (`.converter_cache.db`, SQLite v2, WAL):** SHA-256 файла + хэш параметров в текущем рабочем каталоге (с fallback в профиль при read-only `cwd`; `--no-cache`, `--clear-cache`).
 - **Диагностика и интерфейс:** `--version`, `--check`, `--gui`, `--cli`, `--gui-smoke`.
@@ -55,6 +56,8 @@
 | Файл / папка | Назначение |
 | --- | --- |
 | `converter_unified.py` | Основное ядро CLI и пакетного исполнителя (`run_batch_tasks`, `compress_batch`, OCR, кэш, база исправлений) |
+| `image_ops.py` | Pillow-операции JPEG/PNG для Python CLI и GUI; атомарный результат и защита оригинала |
+| `native/ImageProcessor.cs`, `android/.../ImageProcessor.kt` | Платформенные JPEG/PNG обработчики Windows native и Android |
 | `converter_gui.py` | Лёгкий графический интерфейс на встроенном `tkinter/ttk` (общая логика с `converter_unified.py`) |
 | `user_guide.py`, `docs/user_guide.json` | Общие данные и прокручиваемое модальное окно инструкции для Python GUI и нативной версии |
 | `assets/user_guide/`, `scripts/make_guide_screenshots.py` | Компактные lossless PNG-схемы с цифровыми отметками и генератор иллюстраций |
@@ -109,6 +112,8 @@
 ## 5. ТЕКУЩИЙ ПЛАН ДЕЙСТВИЙ (Задачи и приоритеты)
 
 > Обновляй статусы `[ ]` → `[x]` по мере выполнения и добавляй обнаруженные дефекты.
+
+- [x] **Добавить пакетные режимы изображений `image-compress` / `image-convert`** в Python, Windows native и Android для JPEG/PNG; защитить оригиналы, нормализовать EXIF-ориентацию, ограничить чрезмерные изображения и обновить инструкцию/версию.
 
 ### Этап 0 (P0 — Блокеры): Синхронизировать код с тестами, CI и `README.md`
 - [x] **`run_converter.ps1` — убрать жёсткий путь и починить CI/спецсимволы:** `$PSScriptRoot`, `-LiteralPath`, отключение `Read-Host` при `-Auto`/перенаправлении ввода, `exit $exitCode`, `-Mode compress`, `rapidocr`, temp-файл без сироты `.tmp`.

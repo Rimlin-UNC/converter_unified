@@ -35,7 +35,7 @@ namespace ConverterUnified
             "--color", "--grayscale", "--rotate", "--pages", "--stamp", "--split-every",
             "--ocr-dpi", "--ocr-lang", "--force-ocr", "--output", "-o", "--keep-tree",
             "--no-overwrite", "--no-cache", "--recursive", "-r", "--merge-name",
-            "--threads", "-j", "--report", "--estimate",
+            "--threads", "-j", "--report", "--estimate", "--image-format", "--image-quality",
             "--install-sendto", "--remove-sendto"
         };
 
@@ -260,6 +260,21 @@ namespace ConverterUnified
                     if (a == "--quality")
                     {
                         opts.Quality = ParseInt(RequireValue(args, ref i, a), opts.Quality);
+                        continue;
+                    }
+                    if (a == "--image-format")
+                    {
+                        opts.ImageFormat = RequireValue(args, ref i, a).ToLowerInvariant();
+                        if (opts.ImageFormat == "jpg") opts.ImageFormat = "jpeg";
+                        if (opts.ImageFormat != "jpeg" && opts.ImageFormat != "png")
+                            throw new ArgumentException("--image-format должен быть jpeg или png");
+                        continue;
+                    }
+                    if (a == "--image-quality")
+                    {
+                        opts.ImageQuality = ParseInt(RequireValue(args, ref i, a), opts.ImageQuality);
+                        if (opts.ImageQuality < 1 || opts.ImageQuality > 100)
+                            throw new ArgumentException("--image-quality должен быть от 1 до 100");
                         continue;
                     }
                     if (a == "--intensity")
@@ -510,12 +525,16 @@ namespace ConverterUnified
             Console.WriteLine("  md         Документы -> Markdown (+ выборочный Tesseract OCR)");
             Console.WriteLine("  pdfdocx    Текстовый PDF -> редактируемый DOCX");
             Console.WriteLine("  pdfxlsx    Текстовый PDF -> XLSX (приблизительное восстановление столбцов)");
+            Console.WriteLine("  image-compress JPEG/PNG -> уменьшенная копия (если файл стал меньше)");
+            Console.WriteLine("  image-convert  Конвертация JPEG/PNG в JPEG или PNG");
             Console.WriteLine();
             Console.WriteLine("Основные параметры:");
             Console.WriteLine("  --word-mode scan|simple|merge|merge_scan  Подрежим Word (по умолч.: scan)");
             Console.WriteLine("  --preset economy|standard|high|color|ocr  Готовый пресет качества скана");
             Console.WriteLine("  --dpi <число>                             DPI растра (по умолч.: 150)");
-            Console.WriteLine("  --quality <15..95>                        Качество JPEG (по умолч.: 55)");
+            Console.WriteLine("  --quality <15..95>                        Качество JPEG PDF (по умолч.: 55)");
+            Console.WriteLine("  --image-format jpeg|png                    Формат результата image-convert");
+            Console.WriteLine("  --image-quality <1..100>                   Качество JPEG изображений (по умолч.: 85)");
             Console.WriteLine("  --intensity <0..1>                        Сила эффекта скана (по умолч.: 0.25)");
             Console.WriteLine("  --color / --grayscale                     Цветной или ч/б скан");
             Console.WriteLine("  --rotate <градусы>                        Случайный поворот ±° (по умолч.: 0)");

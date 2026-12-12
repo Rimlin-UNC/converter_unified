@@ -65,7 +65,7 @@ def _write_epub(path: Path):
 
 class TestSlimCoreV4(unittest.TestCase):
     def test_version_is_current_release(self):
-        self.assertEqual(cu.VERSION, "6.9.18")
+        self.assertEqual(cu.VERSION, "7.9.19")
 
     def test_brand_logo_asset_valid_and_compact(self):
         logo_p = cu.find_brand_logo_path()

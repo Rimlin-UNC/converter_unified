@@ -1,6 +1,6 @@
-# Конвертер документов для Windows (`Converter Unified v6.9.18`)
+# Конвертер документов для Windows (`Converter Unified v7.9.19`)
 
-> **Android 6.9.18:** отдельный нативный проект доступен в [`android/`](android/). Android-приложение и [`руководство Android 6.9.18`](android/README.md) синхронизированы с основной версией Converter Unified; клиент сохраняет основные сценарии (PDF, Markdown, OCR, пакетная обработка), но не заменяет Windows-версию полностью: в частности, он не использует Microsoft Word COM и не читает бинарный `.doc`.
+> **Android 7.9.19:** отдельный нативный проект доступен в [`android/`](android/). Android-приложение и [`руководство Android 7.9.19`](android/README.md) синхронизированы с основной версией; добавлены пакетные операции JPEG/PNG. Android сохраняет основные сценарии PDF, Markdown и OCR, но не заменяет Windows-версию полностью: в частности, не использует Microsoft Word COM и не читает бинарный `.doc`.
 
 **Готовый `.exe` (Python не нужен):** доступны три варианта сборки:
 - **`ConverterUnified-native.exe`** *(**~4.0–4.3 МБ** один файл, старт **~0.1 с**, рекомендуется)* — нативное Windows-приложение на C# (`.NET Framework 4.8` WinForms + CLI, исходники в `native/`) со встроенным Google Chrome `pdfium.dll`, нативными галочками и **перетаскиванием (Drag-and-Drop)** файлов/папок прямо в окно. Собирается за 3 секунды встроенным в Windows `csc.exe` (без Visual Studio и Python): `.\native\build-native.ps1`. Вариант `-SkipPdfium` весит **~120 КБ**.
@@ -19,7 +19,7 @@
 - **Для OCR (распознавания сканов)** при необходимости запустите `.\setup-ocr.ps1` (приложен в релизе). Для текстовых документов Tesseract не нужен.
 - **Локальная сборка `.exe` на Windows** (если не используется GitHub Actions):
   - только нативный ~4 МБ C# `.exe` (Python не нужен): `.\native\build-native.ps1` или `.\scripts\build-windows.ps1 -Mode native`
-  - все 3 сборки + unit/smoke/parity-проверки + бенчмарк: `.\scripts\build-windows.ps1 -InstallDeps -Benchmark` (добавьте `-PublishTag v6.9.18` для публикации в Releases). Полный режим включает проверку темы WinForms и семантическое сравнение Python/native CLI.
+  - все 3 сборки + unit/smoke/parity-проверки + бенчмарк: `.\scripts\build-windows.ps1 -InstallDeps -Benchmark` (добавьте `-PublishTag v7.9.19` для публикации в Releases). Полный режим включает проверку темы WinForms и семантическое сравнение Python/native CLI.
   - тестовые зависимости: `pip install -r requirements-test.txt`; для сборки Python EXE: `pip install -r requirements-build.txt`. В скрипте сборки их устанавливает `-InstallDeps`.
   - опциональные тяжёлые Python-пакеты (`numpy`, `opencv-python-headless`, `markitdown`, `python-docx`): `pip install -r requirements-extra.txt` (и `-IncludeExtras` для PyInstaller).
 - **Бенчмарк качества OCR (CER / WER / мс на страницу):** `python benchmarks/ocr_benchmark.py` (подробнее — `benchmarks/README.md`).
@@ -69,6 +69,18 @@ python converter_unified.py --auto --mode word --word-mode normal "D:\Догов
 ```
 
 Результаты появляются рядом с исходниками. Кэш хранится в рабочем каталоге: для повторного запуска используйте тот же каталог. Входные папки и отдельные файлы можно комбинировать; пересекающиеся пути обрабатываются один раз. При обходе папок пропускаются имена вида `*_скан_123KB.pdf` и `*_скан_123KB_1.pdf`, чтобы не сканировать результат повторно. Такой файл можно передать явно.
+
+## Работа с изображениями JPEG и PNG
+
+В режимах **«Сжать JPEG/PNG»** и **«Изменить формат изображения»** можно пакетно обработать изображения из списка файлов или папки. Доступны JPEG/JPG и PNG; результат создаётся отдельной копией, оригиналы не перезаписываются.
+
+- JPEG: качество по шкале 1–100 (по умолчанию 85). При конвертации прозрачные области JPEG заполняются белым.
+- PNG: оптимизация без потерь; уменьшение размера не гарантируется. При сжатии копия сохраняется только если она меньше исходной.
+- Ориентация EXIF нормализуется; EXIF/GPS-метаданные не копируются. ICC-профиль сохраняется там, где это поддерживает графический движок.
+- Для защиты памяти принимаются изображения до 50 мегапикселей в Python, 40 мегапикселей в Windows native и 20 мегапикселей на Android.
+- Для Python CLI: `--mode image-compress` или `--mode image-convert --image-format jpeg|png --image-quality 85`. Например: `python converter_unified.py --auto --mode image-convert --image-format jpeg "D:\Фото"`.
+
+WebP, TIFF, BMP, HEIC, AVIF и SVG пока не входят в общий поддерживаемый набор.
 
 ## Как уменьшить PDF, не ухудшая страницы
 

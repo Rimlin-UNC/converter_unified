@@ -11,7 +11,7 @@ namespace ConverterUnified
     internal static class AppConstants
     {
         public const string AppName = "Converter Unified";
-        public const string Version = "6.9.18";
+        public const string Version = "7.9.19";
         public const string DefaultMode = "word";
         public const string DefaultWordMode = "scan";
         public const int DefaultDpi = 150;
@@ -61,8 +61,16 @@ namespace ConverterUnified
             ".epub"
         };
 
+        public static readonly HashSet<string> ImageExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".jpg", ".jpeg", ".png"
+        };
+
         public static readonly Regex GeneratedPdfRegex = new Regex(
             @"(_сжатый|_скан_\d+KB|_объединённый(_скан)?|_merged(_scan)?|_стр_\d+(-\d+)?)\.pdf$",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        public static readonly Regex GeneratedImageRegex = new Regex(
+            @"_(сжатый|jpg|png)\.(jpg|jpeg|png)$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         public static string ClassifyExtension(string path)
@@ -71,6 +79,7 @@ namespace ConverterUnified
             if (string.IsNullOrEmpty(ext)) return "other";
             if (WordExts.Contains(ext)) return "word";
             if (PdfExts.Contains(ext)) return "pdf";
+            if (ImageExts.Contains(ext)) return "image";
             if (HtmlExts.Contains(ext)) return "html";
             if (TextExts.Contains(ext)) return "text";
             if (DataExts.Contains(ext)) return "data";
@@ -86,12 +95,14 @@ namespace ConverterUnified
             if (category == "text") return "Текст";
             if (category == "data") return "Данные";
             if (category == "epub") return "EPUB";
+            if (category == "image") return "JPEG/PNG";
             return "Другое";
         }
 
         public static bool IsCategorySupportedInMode(string category, string mode)
         {
             if (mode == "word") return category == "word";
+            if (mode == "image-compress" || mode == "image-convert") return category == "image";
             if (mode == "pdf" || mode == "compress" || mode == "merge" || mode == "split" || mode == "pdfdocx" || mode == "pdfxlsx")
             {
                 return category == "pdf";
@@ -107,7 +118,8 @@ namespace ConverterUnified
         public static bool IsKnownMode(string mode)
         {
             return mode == "word" || mode == "pdf" || mode == "compress" ||
-                   mode == "merge" || mode == "split" || mode == "md" || mode == "pdfdocx" || mode == "pdfxlsx";
+                   mode == "merge" || mode == "split" || mode == "md" || mode == "pdfdocx" || mode == "pdfxlsx" ||
+                   mode == "image-compress" || mode == "image-convert";
         }
 
         public static string ModeDisplayName(string mode)
@@ -119,6 +131,8 @@ namespace ConverterUnified
             if (mode == "split") return "Разделить PDF на части";
             if (mode == "pdfdocx") return "PDF -> Word (текст)";
             if (mode == "pdfxlsx") return "PDF -> Excel (текст)";
+            if (mode == "image-compress") return "Сжать JPEG/PNG";
+            if (mode == "image-convert") return "Изменить формат изображения";
             if (mode == "md") return "Документы -> Markdown";
             return mode;
         }
@@ -128,14 +142,17 @@ namespace ConverterUnified
             int wordCount = 0;
             int pdfCount = 0;
             int mdOnlyCount = 0;
+            int imageCount = 0;
             for (int i = 0; i < items.Count; i++)
             {
                 string cat = items[i].Category;
                 if (cat == "word") wordCount++;
                 else if (cat == "pdf") pdfCount++;
                 else if (cat == "html" || cat == "text" || cat == "data" || cat == "epub") mdOnlyCount++;
+                else if (cat == "image") imageCount++;
             }
-            if (wordCount > 0 && pdfCount == 0 && mdOnlyCount == 0) return "word";
+            if (imageCount > 0 && wordCount == 0 && pdfCount == 0 && mdOnlyCount == 0) return "image-compress";
+            if (wordCount > 0 && pdfCount == 0 && mdOnlyCount == 0 && imageCount == 0) return "word";
             if (pdfCount > 0 && wordCount == 0 && mdOnlyCount == 0) return "pdf";
             if (mdOnlyCount > 0 || (wordCount > 0 && pdfCount > 0)) return "md";
             return null;
@@ -146,7 +163,7 @@ namespace ConverterUnified
             string name = Path.GetFileName(path);
             if (string.IsNullOrEmpty(name)) return false;
             if (name.StartsWith("~$", StringComparison.Ordinal)) return true;
-            return GeneratedPdfRegex.IsMatch(name);
+            return GeneratedPdfRegex.IsMatch(name) || GeneratedImageRegex.IsMatch(name);
         }
 
         public static string FormatSize(long bytes)
@@ -248,6 +265,8 @@ namespace ConverterUnified
         public string MergeName { get; set; }
         public int Threads { get; set; }
         public string ReportPath { get; set; }
+        public string ImageFormat { get; set; }
+        public int ImageQuality { get; set; }
 
         public BatchOptions()
         {
@@ -273,6 +292,8 @@ namespace ConverterUnified
             MergeName = string.Empty;
             Threads = Math.Max(1, Math.Min(4, Environment.ProcessorCount));
             ReportPath = string.Empty;
+            ImageFormat = "jpeg";
+            ImageQuality = 85;
         }
 
         public void ApplyPreset(ScanPreset preset)
@@ -288,11 +309,11 @@ namespace ConverterUnified
         {
             string payload = string.Format(
                 System.Globalization.CultureInfo.InvariantCulture,
-                "m={0}|wm={1}|dpi={2}|q={3}|int={4:0.###}|gray={5}|rot={6:0.###}|pg={7}|st={8}|sp={9}|odpi={10}|ol={11}|focr={12}|out={13}|kt={14}|app={15}|cacheRev={16}",
+                "m={0}|wm={1}|dpi={2}|q={3}|int={4:0.###}|gray={5}|rot={6:0.###}|pg={7}|st={8}|sp={9}|odpi={10}|ol={11}|focr={12}|out={13}|kt={14}|imgFmt={15}|imgQ={16}|app={17}|cacheRev={18}",
                 Mode, WordMode, Dpi, Quality, Intensity, Grayscale, MaxRotateDeg,
                 PageRange ?? string.Empty, StampText ?? string.Empty, SplitEvery,
                 OcrDpi, OcrLang, ForceOcr, OutputDir ?? string.Empty, KeepTree,
-                AppConstants.Version, AppConstants.CacheAlgorithmRevision);
+                ImageFormat ?? "jpeg", ImageQuality, AppConstants.Version, AppConstants.CacheAlgorithmRevision);
             using (SHA256 sha = SHA256.Create())
             {
                 byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(payload));

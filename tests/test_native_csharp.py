@@ -96,6 +96,21 @@ def _strip_csharp_strings_and_comments(src: str) -> str:
 
 
 class TestNativeCSharp5Compatibility(unittest.TestCase):
+    def test_image_modes_are_wired_through_native_ui_and_batch_engine(self):
+        models = (NATIVE_DIR / "Models.cs").read_text(encoding="utf-8")
+        main = (NATIVE_DIR / "MainForm.cs").read_text(encoding="utf-8")
+        batch = (NATIVE_DIR / "BatchProcessor.cs").read_text(encoding="utf-8")
+        processor = (NATIVE_DIR / "ImageProcessor.cs").read_text(encoding="utf-8")
+        cli = (NATIVE_DIR / "Program.cs").read_text(encoding="utf-8")
+        self.assertIn('".jpg", ".jpeg", ".png"', models)
+        self.assertIn('AddModeButton(modeFlow, "image-compress"', main)
+        self.assertIn('AddModeButton(modeFlow, "image-convert"', main)
+        self.assertIn('ImageProcessor.Process(item.FullPath', batch)
+        self.assertIn('"--image-format"', cli)
+        self.assertIn('"--image-quality"', cli)
+        self.assertIn("ApplyExifOrientation(source)", processor)
+        self.assertIn("MaxPixels = 40000000L", processor)
+
     def test_all_cs_files_registered_in_build_script_and_csproj(self):
         cs_files = sorted(p.name for p in NATIVE_DIR.glob("*.cs"))
         self.assertGreaterEqual(len(cs_files), 10)
@@ -387,8 +402,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("Из кэша:", batch_cs)
         self.assertIn("RuntimeProfile.RequireValid()", batch_cs)
 
-        # Версия 6.9.18 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
-        self.assertIn('Version = "6.9.18"', models_cs)
+        # Версия 7.9.19 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
+        self.assertIn('Version = "7.9.19"', models_cs)
         self.assertIn("WordComSession", word_cs)
         self.assertIn("PdfiumLock", pdf_cs)
         self.assertIn("SplitPdfLossless", pdf_cs)

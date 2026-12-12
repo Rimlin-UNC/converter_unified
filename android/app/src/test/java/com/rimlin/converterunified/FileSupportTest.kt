@@ -19,6 +19,11 @@ class FileSupportTest {
         assertEquals("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", FileSupport.outputMime("a.xlsx"))
         assertTrue(FileSupport.supports("pdf", ConversionMode.SPLIT))
         assertFalse(FileSupport.supports("csv", ConversionMode.COMPRESS))
+        assertTrue(FileSupport.supports("photo.jpeg", ConversionMode.IMAGE_COMPRESS))
+        assertTrue(FileSupport.supports("photo.PNG", ConversionMode.IMAGE_CONVERT))
+        assertFalse(FileSupport.supports("photo.webp", ConversionMode.IMAGE_COMPRESS))
+        assertEquals("image/jpeg", FileSupport.outputMime("photo.jpg"))
+        assertEquals("image/png", FileSupport.outputMime("photo.png"))
     }
 
     @Test

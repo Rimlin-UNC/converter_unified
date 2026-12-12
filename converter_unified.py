@@ -623,7 +623,7 @@ def _open_sqlite_with_fallback(filename):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "6.9.18"
+VERSION = "7.9.19"
 WORD_SESSION_RECYCLE_EVERY = 50
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
@@ -2145,8 +2145,14 @@ def make_temp_dir(base_dir, prefix):
 # ============================================================
 # SCAN
 # ============================================================
+def process_image(*args, **kwargs):
+    """Обрабатывает JPEG/PNG без изменения оригинала."""
+    from image_ops import process_image as _process_image
+    return _process_image(*args, **kwargs)
+
+
 def classify_file_category(file_path):
-    """Возвращает категорию файла ('word'|'pdf'|'html'|'text'|'data'|'epub') или None."""
+    """Возвращает категорию файла ('word'|'pdf'|'image'|'html'|'text'|'data'|'epub') или None."""
     p = Path(file_path)
     if p.name.startswith('~$'):
         return None
@@ -2155,6 +2161,8 @@ def classify_file_category(file_path):
         return 'word'
     if ext == '.pdf':
         return 'pdf'
+    if ext in {'.jpg', '.jpeg', '.png'}:
+        return 'image'
     if ext in HTML_EXTS:
         return 'html'
     if ext in TEXT_EXTS:
@@ -2169,6 +2177,11 @@ def classify_file_category(file_path):
 def is_generated_scan_pdf(file_path):
     """True для PDF, созданных режимом PDF → PDF с эффектами скана (*_скан_123KB.pdf)."""
     return bool(re.search(r'_скан_\d+KB(?:_\d+)?\.pdf$', Path(file_path).name, re.I))
+
+
+def is_generated_image(file_path):
+    """True для выходных файлов режима изображений при обходе папок."""
+    return bool(re.search(r'_(?:сжатый|jpg|png)\.(?:jpg|jpeg|png)$', Path(file_path).name, re.I))
 
 
 def is_compressed_pdf(file_path):
@@ -2195,7 +2208,7 @@ def _iter_dir_files_safe(root_dir, on_error=None):
 
 
 def scan_paths(paths, compress=False):
-    result = {'word': [], 'pdf': [], 'html': [], 'text': [],
+    result = {'word': [], 'pdf': [], 'image': [], 'html': [], 'text': [],
               'data': [], 'epub': []}
     seen = set()
     for p_str in paths:
@@ -2217,6 +2230,8 @@ def scan_paths(paths, compress=False):
                 continue
             if is_dir and is_generated_scan_pdf(f):
                 continue  # Не сканировать результат PDF → PDF повторно при обходе папки.
+            if is_dir and is_generated_image(f):
+                continue
             try:
                 rp_key = os.path.normcase(str(f.resolve()))
             except OSError:
@@ -2237,7 +2252,7 @@ def print_scan_report(scan_result):
     print("📊 РЕЗУЛЬТАТЫ СКАНИРОВАНИЯ")
     print("─" * 60)
     labels = {
-        'word': '📄 Word/RTF', 'pdf': '📕 PDF', 'html': '🌐 HTML',
+        'word': '📄 Word/RTF', 'pdf': '📕 PDF', 'image': '🖼️ JPEG/PNG', 'html': '🌐 HTML',
         'text': '📝 Текст', 'data': '📊 Данные (CSV/JSON/XML)',
         'epub': '📖 EPUB',
     }
@@ -4606,9 +4621,13 @@ def main(argv=None):
     parser.add_argument('files', nargs='*',
                         help='Файлы и/или папки для обработки')
     parser.add_argument('--mode',
-                        choices=['word', 'pdf', 'md', 'compress', 'merge', 'split', 'pdfdocx', 'pdfxlsx'],
+                        choices=['word', 'pdf', 'md', 'compress', 'merge', 'split', 'pdfdocx', 'pdfxlsx', 'image-compress', 'image-convert'],
                         default=None,
-                        help='word | pdf | md | compress | merge | split | pdfdocx | pdfxlsx')
+                        help='word | pdf | md | compress | merge | split | pdfdocx | pdfxlsx | image-compress | image-convert')
+    parser.add_argument('--image-format', choices=['jpeg', 'png'], default='jpeg',
+                        help='Выходной формат для image-convert')
+    parser.add_argument('--image-quality', type=int, default=85,
+                        help='Качество JPEG для режима изображений (1–100, по умолчанию 85)')
     parser.add_argument('--word-mode',
                         choices=['normal', 'scan', 'safe-flatten',
                                  'safe-asis', 'safe-transparent'],
@@ -4630,7 +4649,7 @@ def main(argv=None):
     parser.add_argument('--stamp', type=str, default=None,
                         help='Офисный штамп ("КОПИЯ ВЕРНА" или "/ЧЕРНОВИК" по диагонали)')
     parser.add_argument('-o', '--output', type=str, default=None,
-                        help='Папка сохранения для режимов merge/split')
+                        help='Папка сохранения для merge/split и режимов изображений')
     parser.add_argument('--report', type=str, default=None,
                         help='Сохранить Excel CSV-отчёт (UTF-8 BOM, разделитель ";")')
     parser.add_argument('--estimate', action='store_true',
@@ -4727,6 +4746,16 @@ def main(argv=None):
                         sz = 0
                     est_items.append({"path": fp, "category": cat, "size": sz})
         est_mode = args.mode or "word"
+        if est_mode in ('image-compress', 'image-convert'):
+            images = [item for item in est_items if item['category'] == 'image']
+            input_bytes = sum(item['size'] for item in images)
+            print(
+                f"ESTIMATE expected_bytes=0 min_bytes=0 max_bytes={input_bytes} "
+                f"pages=0 files={len(images)} exact=0 | "
+                f"JPEG/PNG: размер зависит от содержимого и формата; "
+                f"исходный объём {_rtp.format_compact_size(input_bytes)}"
+            )
+            return 0
         est_wm = args.word_mode or "scan"
         est_dpi = args.dpi if args.dpi is not None else (150 if est_mode == "pdf" else 200)
         est_q = args.quality if args.quality is not None else (55 if est_mode == "pdf" else 75)
@@ -4750,6 +4779,8 @@ def main(argv=None):
 
     if args.threads < 1:
         parser.error("--threads должен быть больше нуля")
+    if not 1 <= args.image_quality <= 100:
+        parser.error("--image-quality должен быть от 1 до 100")
 
     if args.clear_cache:
         print(f"✅ Кэш очищен: {CACHE_DB_NAME}"
@@ -4799,6 +4830,40 @@ def main(argv=None):
         paths = [folder_input if folder_input else "."]
 
     scan_result = scan_paths(paths, compress=(args.mode in ('compress', 'merge', 'split')))
+    if args.mode in ('image-compress', 'image-convert'):
+        images = scan_result['image']
+        if not images:
+            print("❌ JPEG/PNG-файлы не найдены.")
+            return 1
+        failed = 0
+        saved_total = 0
+        for source in images:
+            try:
+                result = process_image(
+                    source,
+                    mode='compress' if args.mode == 'image-compress' else 'convert',
+                    output_format=args.image_format,
+                    quality=args.image_quality,
+                    output_dir=args.output,
+                )
+                saved_total += result['saved_bytes']
+                if result['output_path'] is None:
+                    print(f"ℹ️  {source.name}: экономии нет, копия не создана.")
+                else:
+                    size_note = (
+                        f"экономия {_rtp.format_compact_size(result['saved_bytes'])}"
+                        if args.mode == 'image-compress'
+                        else f"исходный размер {_rtp.format_compact_size(result['input_bytes'])}"
+                    )
+                    print(f"✅ {source.name} → {result['output_path'].name} "
+                          f"({_rtp.format_compact_size(result['output_bytes'])}; {size_note})")
+            except Exception as exc:
+                failed += 1
+                print(f"❌ {source.name}: {exc}")
+        if args.mode == 'image-compress':
+            print(f"Экономия суммарно: {_rtp.format_compact_size(saved_total)}")
+        return 1 if failed else 0
+
     if args.mode in ('pdfdocx', 'pdfxlsx'):
         pdfs = scan_result['pdf']
         if not pdfs:

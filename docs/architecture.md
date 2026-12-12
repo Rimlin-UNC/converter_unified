@@ -3,6 +3,7 @@
 ## Current shape
 
 - `converter_unified.py` is the CLI and Python conversion engine. It currently contains scanning, PDF transformations, OCR orchestration, caching, Markdown conversion, reports, and batch execution.
+- `image_ops.py` is the Python JPEG/PNG image operation backend. Windows native and Android keep platform-native backends (`native/ImageProcessor.cs`, `android/.../ImageProcessor.kt`) to avoid a new shared native runtime dependency.
 - `converter_gui.py` is the Tk UI over that Python engine.
 - `native/` is a separate C# / WinForms implementation. It shares product behavior, not Python internals.
 - Android is a third client/implementation and should be treated as a separate compatibility target.
