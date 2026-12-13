@@ -286,9 +286,15 @@ namespace ConverterUnified
         {
             string msi64 = Convert.ToBase64String(Encoding.Unicode.GetBytes(msiPath));
             int currentPid = Process.GetCurrentProcess().Id;
+            // Ждём выхода текущего процесса: приложение может закрыться до того, как PowerShell
+            // дойдёт до Wait-Process (гонка после UAC/старта скрипта), поэтому «процесс не найден»
+            // — это нормальное состояние, а не ошибка обновления.
             string script =
                 "$msi=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('" + msi64 + "'));" +
-                "try{Wait-Process -Id " + currentPid.ToString(CultureInfo.InvariantCulture) + " -Timeout 120 -ErrorAction Stop;" +
+                "try{" +
+                "Wait-Process -Id " + currentPid.ToString(CultureInfo.InvariantCulture) + " -Timeout 120 -ErrorAction SilentlyContinue;" +
+                "if(Get-Process -Id " + currentPid.ToString(CultureInfo.InvariantCulture) + " -ErrorAction SilentlyContinue){" +
+                "throw 'Приложение всё ещё запущено. Закройте его и повторите обновление.'};" +
                 "$msiArgs='/i \"'+$msi+'\" /norestart';" +
                 "$result=Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -Wait -PassThru;" +
                 "if($result.ExitCode -ne 0 -and $result.ExitCode -ne 3010){throw ('Windows Installer завершился с кодом '+$result.ExitCode)};" +

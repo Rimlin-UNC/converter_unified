@@ -175,7 +175,13 @@ jobs:
           gh release download "android-v$version" --dir android_release --pattern 'app-*.apk' --pattern 'BUILD-INFO.txt'
           if ($LASTEXITCODE -ne 0) { throw "Could not download matching Android release android-v$version" }
           $info = Get-Content -LiteralPath 'android_release/BUILD-INFO.txt' -Raw
-          if ($info -notmatch [regex]::Escape("Source commit: $env:GITHUB_SHA")) { throw 'Android and Windows source commits differ' }
+          if ($info -notmatch [regex]::Escape("Source commit: $env:GITHUB_SHA")) {
+            if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+              Write-Host "::warning::Android source commit differs from this Windows build commit. Reusing the existing Android APKs for this manual rebuild."
+            } else {
+              throw 'Android and Windows source commits differ'
+            }
+          }
           foreach ($file in 'app-debug.apk', 'app-release-unsigned.apk') {
             if (-not (Test-Path -LiteralPath "android_release/$file")) { throw "Missing Android asset $file" }
           }
