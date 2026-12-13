@@ -107,19 +107,23 @@ class TestSecurePdfiumLoading(unittest.TestCase):
         self.assertIn("SpecialFolder.LocalApplicationData", rp)
         self.assertIn("settings_native.json", rp)
 
-    def test_updater_installed_mode_requires_signed_installer(self):
+    def test_installed_mode_updates_unsigned_msi_with_hash_and_windows_installer(self):
         updater = (NATIVE_DIR / "Updater.cs").read_text(encoding="utf-8")
         self.assertIn("SupportsSelfUpdate", updater)
         self.assertIn("IsProgramFilesInstallation", updater)
         self.assertIn("OpenDownloadPage", updater)
         self.assertIn("ReleasesPageUrl", updater)
-        # Автообновление без подписи запрещено: проверка Authenticode обязательна
-        self.assertIn("VerifyAuthenticode", updater)
-        self.assertIn("WinVerifyTrust", updater)
-        self.assertIn("installerSha256", updater)
+        self.assertIn("DownloadAndInstallMsi", updater)
+        self.assertIn("InstallerSha256", updater)
+        self.assertIn("Контрольная сумма MSI не совпала", updater)
+        self.assertIn("StartMsiInstaller", updater)
+        self.assertIn("msiexec.exe", updater)
+        self.assertIn('start.Verb = "runas"', updater)
 
         main = (NATIVE_DIR / "MainForm.cs").read_text(encoding="utf-8")
         self.assertIn("Updater.SupportsSelfUpdate(Application.ExecutablePath)", main)
+        self.assertIn("Updater.DownloadAndInstallMsi(update)", main)
+        self.assertIn("Неизвестный издатель", main)
         self.assertIn("Updater.OpenDownloadPage(update)", main)
 
 
@@ -289,6 +293,9 @@ class TestBuildAndSignScripts(unittest.TestCase):
 
         release_yml = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         self.assertIn("build-installer.ps1", release_yml)
+        self.assertNotIn("-RequireSign", release_yml)
+        self.assertIn("$manifest.installer =", release_yml)
+        self.assertIn("$manifest.installerSha256 =", release_yml)
         self.assertIn("installerSha256", release_yml)
         # Портативная сборка остаётся отдельным артефактом релиза
         self.assertIn("ConverterUnified-native.exe", release_yml)

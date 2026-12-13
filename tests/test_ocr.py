@@ -12,6 +12,20 @@ import pymupdf
 
 @unittest.skipUnless(os.environ.get('CONVERTER_TEST_OCR') == '1', 'requires external Tesseract and rus+eng')
 class OcrTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        if os.environ.get('CONVERTER_TEST_OCR') == '1':
+            from converter_unified import detect_tesseract_info
+
+            executable, languages, tessdata = detect_tesseract_info()
+            missing = sorted({'rus', 'eng'} - set(languages))
+            if not executable or missing:
+                raise RuntimeError(
+                    'CONVERTER_TEST_OCR=1 requires Tesseract and rus+eng; '
+                    f'executable={executable!r}, missing={missing}, tessdata={tessdata!r}'
+                )
+
     def test_image_only_pdf(self):
         script = Path(__file__).resolve().parents[1] / 'converter_unified.py'
         with tempfile.TemporaryDirectory() as tmp:

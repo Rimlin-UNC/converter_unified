@@ -99,6 +99,8 @@ class MainActivity : Activity() {
     private var mergeName = "PDF_объединённый"
     private var scanRules = ""
     private var stampText = ""
+    private var imageFormat = "jpeg"
+    private var imageQuality = 85
     private var filterCompatible = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -454,6 +456,23 @@ class MainActivity : Activity() {
             }
             ConversionMode.PDF_SCAN -> addScanOptions(optionsCard, includeRules = true)
             ConversionMode.COMPRESS -> optionsCard.addView(bodyText("Структурное пересохранение не растрирует страницы и не ухудшает изображение. Исходник сохраняется; копия создаётся только если она меньше."), verticalGapParams(dp(8)))
+            ConversionMode.IMAGE_COMPRESS, ConversionMode.IMAGE_CONVERT -> {
+                if (selectedMode == ConversionMode.IMAGE_CONVERT) {
+                    optionsCard.addView(labelText("Формат результата"), verticalGapParams(dp(10)))
+                    optionsCard.addView(spinner(listOf("JPEG", "PNG"), if (imageFormat == "png") 1 else 0) {
+                        imageFormat = if (it == 1) "png" else "jpeg"
+                        saveOptions()
+                        renderModeOptions()
+                    }, verticalGapParams(dp(5)))
+                }
+                val jpegOutput = selectedMode == ConversionMode.IMAGE_COMPRESS || imageFormat == "jpeg"
+                if (jpegOutput) {
+                    addSeekBar(optionsCard, "Качество JPEG", 1, 100, imageQuality) {
+                        imageQuality = it; saveOptions()
+                    }
+                }
+                optionsCard.addView(bodyText("Поддерживаются JPEG и PNG. Для JPEG качество влияет на размер и детализацию; PNG сохраняется без потерь, уменьшение размера не гарантируется. Прозрачность при JPEG заменяется белым фоном. EXIF/GPS-метаданные не копируются, ориентация исправляется. Оригинал не изменяется."), verticalGapParams(dp(8)))
+            }
             ConversionMode.MARKDOWN -> {
                 optionsCard.addView(checkRow("Распознавать все страницы PDF (принудительно)", forceOcr) { forceOcr = it })
                 optionsCard.addView(checkRow("Умный OCR и повтор слабых результатов", smartOcr) { smartOcr = it })
@@ -652,7 +671,8 @@ class MainActivity : Activity() {
                 "application/pdf",
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 "application/rtf", "text/rtf", "text/plain", "text/html", "text/csv",
-                "application/json", "application/xml", "application/epub+zip", "application/octet-stream"
+                "application/json", "application/xml", "application/epub+zip", "application/octet-stream",
+                "image/jpeg", "image/png"
             ))
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
@@ -853,7 +873,9 @@ class MainActivity : Activity() {
         splitEveryPages = splitEvery,
         pageRange = pageRange,
         mergeName = mergeName,
-        stampText = stampText
+        stampText = stampText,
+        imageFormat = imageFormat,
+        imageQuality = imageQuality
     )
 
     private fun downloadOcrModels() {
@@ -1138,6 +1160,8 @@ class MainActivity : Activity() {
                 .putString("merge_name", mergeName)
                 .putString("scan_rules", scanRules)
                 .putString("stamp_text", stampText)
+                .putString("image_format", imageFormat)
+                .putInt("image_quality", imageQuality)
                 .putBoolean("filter_compatible", filterCompatible)
                 .apply()
         } catch (_: Exception) { }
@@ -1164,6 +1188,8 @@ class MainActivity : Activity() {
                 .putString("merge_name", mergeName)
                 .putString("scan_rules", scanRules)
                 .putString("stamp_text", stampText)
+                .putString("image_format", imageFormat)
+                .putInt("image_quality", imageQuality)
                 .putBoolean("filter_compatible", filterCompatible)
                 .apply()
         } catch (_: Exception) { }
@@ -1205,6 +1231,8 @@ class MainActivity : Activity() {
             mergeName = preferences.getString("merge_name", "PDF_объединённый") ?: "PDF_объединённый"
             scanRules = preferences.getString("scan_rules", "") ?: ""
             stampText = preferences.getString("stamp_text", "") ?: ""
+            imageFormat = preferences.getString("image_format", "jpeg")?.lowercase()?.takeIf { it in setOf("jpeg", "png") } ?: "jpeg"
+            imageQuality = preferences.getInt("image_quality", 85).coerceIn(1, 100)
             filterCompatible = preferences.getBoolean("filter_compatible", true)
             compatibleOnly.isChecked = filterCompatible
             if (outputTreeUri != null) outputFolderLabel.text = "Сохранять в выбранную папку"

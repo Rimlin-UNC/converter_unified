@@ -197,6 +197,7 @@ $csFiles = @(
     "SizeEstimator.cs",
     "WordInterop.cs",
     "MarkdownConverters.cs",
+    "ImageProcessor.cs",
     "BatchProcessor.cs",
     "MainForm.cs",
     "UserGuide.cs",

@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pymupdf
+import converter_unified as cu
 from converter_unified import compress_batch
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'converter_unified.py'
@@ -49,6 +50,90 @@ class ResilienceTests(unittest.TestCase):
         self.cli(*args)
         self.assertEqual(new.read_text().strip(), 'Version two')
         self.assertIn('Из кэша: 1', self.cli(*args))
+
+    def test_merge_never_overwrites_inputs_or_existing_output_and_cleans_failures(self):
+        first = self.root / 'source.pdf'
+        second = self.root / 'second.pdf'
+        with pymupdf.open() as doc:
+            doc.new_page().insert_text((40, 50), 'First source')
+            doc.save(first)
+        with pymupdf.open() as doc:
+            doc.new_page().insert_text((40, 50), 'Second source')
+            doc.save(second)
+        first_bytes = first.read_bytes()
+        second_bytes = second.read_bytes()
+
+        from converter_unified import merge_pdfs_lossless
+        result, pages = merge_pdfs_lossless([first, second], first, log_callback=lambda *_: None)
+        self.assertEqual(result, self.root / 'source_1.pdf')
+        self.assertEqual(pages, 2)
+        self.assertEqual(first.read_bytes(), first_bytes)
+        self.assertEqual(second.read_bytes(), second_bytes)
+        with pymupdf.open(result) as merged:
+            self.assertEqual(len(merged), 2)
+
+        requested = self.root / 'previous-merge.pdf'
+        requested.write_bytes(b'user data')
+        unique, _ = merge_pdfs_lossless([first, second], requested, log_callback=lambda *_: None)
+        self.assertEqual(unique, self.root / 'previous-merge_1.pdf')
+        self.assertEqual(requested.read_bytes(), b'user data')
+
+        corrupt = self.root / 'broken.pdf'
+        corrupt.write_bytes(b'not a PDF')
+        before = set(self.root.iterdir())
+        with self.assertRaises(Exception):
+            merge_pdfs_lossless([first, corrupt], self.root / 'failed.pdf', log_callback=lambda *_: None)
+        self.assertEqual(set(self.root.iterdir()), before)
+
+    def test_cache_ignores_empty_or_non_file_outputs(self):
+        import sqlite3
+
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.execute("""CREATE TABLE processed_files (
+            file_hash TEXT, params_hash TEXT, file_path TEXT, file_size INTEGER,
+            mode TEXT, word_mode TEXT, ocr_engine TEXT, output_path TEXT,
+            processed_at TEXT, PRIMARY KEY(file_hash, params_hash))""")
+        output = self.root / "empty.md"
+        output.write_bytes(b"")
+        cu.save_to_cache(conn, "input-hash", "params-hash", "source.txt", 1,
+                         "md", "", "tesseract", output)
+        self.assertEqual(
+            cu.check_cache(conn, "input-hash", "params-hash", "md", "", "tesseract"),
+            (None, None),
+        )
+        output.write_text("valid output", encoding="utf-8")
+        cached, _ = cu.check_cache(conn, "input-hash", "params-hash", "md", "", "tesseract")
+        self.assertEqual(cached, str(output))
+
+    def test_failed_image_replacement_cleans_temporary_directories(self):
+        from io import BytesIO
+        from PIL import Image
+
+        source = self.root / "images.pdf"
+        output = self.root / "images_out.pdf"
+        buffer = BytesIO()
+        Image.new("RGBA", (12, 12), (255, 0, 0, 255)).save(buffer, format="PNG")
+        with pymupdf.open() as document:
+            document.new_page().insert_image(pymupdf.Rect(10, 10, 22, 22), stream=buffer.getvalue())
+            document.save(source)
+
+        real_tempdir = cu.tempfile.TemporaryDirectory
+        created = []
+
+        def track_tempdir(*args, **kwargs):
+            temporary = real_tempdir(*args, **kwargs)
+            created.append(Path(temporary.name))
+            return temporary
+
+        with patch.object(cu.tempfile, "TemporaryDirectory", side_effect=track_tempdir), \
+             patch.object(pymupdf.Page, "replace_image", side_effect=RuntimeError("simulated failure")):
+            replaced, failed = cu.replace_images_with_transparent(
+                source, output, log=lambda *_: None)
+        self.assertEqual((replaced, failed), (0, 1))
+        self.assertTrue(output.is_file())
+        self.assertTrue(created)
+        self.assertTrue(all(not path.exists() for path in created))
 
     def test_password_protected_pdf_is_untouched(self):
         source = self.root / 'locked.pdf'

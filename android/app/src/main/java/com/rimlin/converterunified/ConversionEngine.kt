@@ -40,6 +40,13 @@ class ConversionEngine(context: Context) {
             ConversionMode.COMPRESS -> compressPdf(input, stem, workDirectory, isCancelled)
             ConversionMode.MARKDOWN -> convertMarkdown(input, originalName, stem, settings, workDirectory, sourceTextForLearning, isCancelled, onProgress)
             ConversionMode.SPLIT -> splitPdf(input, stem, settings, workDirectory, isCancelled, onProgress)
+            ConversionMode.IMAGE_COMPRESS, ConversionMode.IMAGE_CONVERT -> {
+                val generated = ImageProcessor.process(
+                    input, originalName, settings.mode, settings.imageFormat, settings.imageQuality,
+                    workDirectory, isCancelled, onProgress
+                )
+                if (generated == null) emptyList() else listOf(generated)
+            }
             ConversionMode.MERGE -> throw IllegalArgumentException("Объединение обрабатывается одним общим заданием")
         }
     }

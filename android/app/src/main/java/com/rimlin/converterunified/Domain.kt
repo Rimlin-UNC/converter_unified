@@ -15,7 +15,9 @@ enum class ConversionMode(val title: String, val description: String) {
     COMPRESS("Сжать PDF", "Пересохранение без ухудшения страниц; результат только при экономии"),
     MARKDOWN("В Markdown", "Документы, таблицы, EPUB и текст PDF с OCR сканов"),
     MERGE("Объединить PDF", "Собрать выбранные PDF в один документ"),
-    SPLIT("Разделить PDF", "Части по диапазону страниц или заданному числу страниц")
+    SPLIT("Разделить PDF", "Части по диапазону страниц или заданному числу страниц"),
+    IMAGE_COMPRESS("Сжать JPEG/PNG", "Сохранить уменьшенную копию, только если она меньше"),
+    IMAGE_CONVERT("Изменить формат изображения", "Пакетная конвертация JPEG ↔ PNG")
 }
 
 enum class WordMode(val label: String) {
@@ -62,12 +64,14 @@ data class ConversionSettings(
     val splitEveryPages: Int = 1,
     val pageRange: String = "",
     val mergeName: String = "PDF_объединённый",
-    val stampText: String = ""
+    val stampText: String = "",
+    val imageFormat: String = "jpeg",
+    val imageQuality: Int = 85
 ) {
     fun cacheFingerprint(): String = listOf(
         mode.name, wordMode.name, dpi, jpegQuality, grayscale,
         rotationDegrees, artifactStrength, scanRules, ocrLanguage,
-        forceOcr, smartOcr, preprocessOcr, cleanMarkdown
+        forceOcr, smartOcr, preprocessOcr, cleanMarkdown, imageFormat, imageQuality
     ).joinToString("|")
 }
 
@@ -76,11 +80,13 @@ object FileSupport {
         "docx", "rtf", "pdf", "txt", "html", "htm", "csv", "json", "xml", "epub"
     )
     private val wordExtensions = setOf("docx", "rtf")
+    private val imageExtensions = setOf("jpg", "jpeg", "png")
 
     fun supports(extension: String, mode: ConversionMode): Boolean {
         val ext = extension.lowercase().removePrefix(".")
         return when (mode) {
             ConversionMode.WORD -> ext in wordExtensions
+            ConversionMode.IMAGE_COMPRESS, ConversionMode.IMAGE_CONVERT -> ext in imageExtensions
             ConversionMode.PDF_WORD,
             ConversionMode.PDF_EXCEL,
             ConversionMode.PDF_SCAN,
@@ -102,6 +108,8 @@ object FileSupport {
         "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         "pdf" -> "application/pdf"
         "md" -> "text/markdown"
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
         "txt" -> "text/plain"
         else -> "application/octet-stream"
     }

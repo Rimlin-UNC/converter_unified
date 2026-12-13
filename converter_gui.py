@@ -52,6 +52,8 @@ MODE_ITEMS = [
     ),
     ("pdfdocx", "PDF → Word", "Текстовые PDF и сканы через локальный OCR"),
     ("pdfxlsx", "PDF → Excel", "Текстовые PDF и сканы; таблицы приблизительные"),
+    ("image-compress", "Сжать JPEG/PNG", "Сохранить копию; показывать результат только при экономии"),
+    ("image-convert", "Изменить формат изображения", "Преобразовать JPEG ↔ PNG пакетно"),
 ]
 
 MODE_TITLES = {key: title for key, title, _ in MODE_ITEMS}
@@ -71,12 +73,13 @@ CATEGORY_LABELS = {
     "html": "HTML",
     "data": "Данные",
     "epub": "EPUB",
+    "image": "JPEG/PNG",
 }
 
-CATEGORY_ORDER = ("word", "pdf", "text", "html", "data", "epub")
+CATEGORY_ORDER = ("word", "pdf", "image", "text", "html", "data", "epub")
 
 SUPPORTED_EXTS_DISPLAY = (
-    ".docx, .doc, .rtf, .pdf, .txt, .html, .htm, .csv, .json, .xml, .epub"
+    ".docx, .doc, .rtf, .pdf, .jpg, .jpeg, .png, .txt, .html, .htm, .csv, .json, .xml, .epub"
 )
 
 SUPPORTED_DIALOG_TYPES = [
@@ -249,6 +252,8 @@ def is_entry_compatible(entry, mode):
     """Проверяет, подходит ли файл под выбранный режим обработки."""
     if mode == "word":
         return entry.category == "word"
+    if mode in ("image-compress", "image-convert"):
+        return entry.category == "image"
     if mode in ("pdfdocx", "pdfxlsx"):
         return entry.category == "pdf"
     if mode == "pdf":
@@ -277,6 +282,8 @@ def entry_status_label(entry, mode):
         return "Нужен Word → PDF"
     if entry.category == "pdf" and mode == "word":
         return "Нужен режим PDF"
+    if entry.category == "image":
+        return "Нужен режим изображений"
     return "Нужен Markdown"
 
 
@@ -299,6 +306,8 @@ def suggest_mode_for_entries(entries, current_mode):
     cats = {e.category for e in entries}
     if cats == {"word"} and current_mode != "word":
         return "word", MODE_TITLES["word"]
+    if cats == {"image"} and current_mode not in ("image-compress", "image-convert"):
+        return "image-compress", MODE_TITLES["image-compress"]
     if cats == {"pdf"}:
         if current_mode == "compress" and any(
             not e.is_compressed_artifact or e.explicit for e in entries
@@ -382,7 +391,7 @@ def scan_input_paths(raw_paths):
                     str(getattr(err, "filename", p))
                 ),
             ):
-                if cu.is_generated_scan_pdf(f):
+                if cu.is_generated_scan_pdf(f) or cu.is_generated_image(f):
                     continue
                 category = cu.classify_file_category(f)
                 if category is None:
@@ -847,6 +856,8 @@ class ConverterApp:
 
         self.dpi_var = tk.StringVar(value="100")
         self.quality_var = tk.StringVar(value="50")
+        self.image_quality_var = tk.StringVar(value="85")
+        self.image_format_var = tk.StringVar(value="jpeg")
         self.rotation_var = tk.StringVar(value="0")
         self.artifact_var = tk.StringVar(value="0")
         self.rules_var = tk.StringVar(value="")
@@ -1061,7 +1072,7 @@ class ConverterApp:
         self.brand_header_label.bind("<Button-1>", lambda _e: self._open_vendor_site())
         ttk.Label(
             title_box,
-            text="Пакетная обработка Word и PDF  ·  распознавание OCR  ·  оригиналы сохраняются",
+            text="Пакетная обработка документов, PDF и JPEG/PNG  ·  OCR  ·  оригиналы сохраняются",
             style="Sub.TLabel",
         ).pack(anchor="w")
 
@@ -1102,7 +1113,7 @@ class ConverterApp:
         top_bar = ttk.Frame(files_card, style="Card.TFrame")
         top_bar.grid(row=0, column=0, sticky="ew", pady=(0, 9))
         ttk.Label(
-            top_bar, text="Документы для обработки", style="CardTitle.TLabel"
+            top_bar, text="Файлы для обработки", style="CardTitle.TLabel"
         ).pack(side="left")
         self.summary_label = ttk.Label(
             top_bar, textvariable=self.summary_var, style="CardMuted.TLabel"
@@ -1704,7 +1715,30 @@ class ConverterApp:
             self.params_col, text="Параметры режима", style="CardTitle.TLabel"
         ).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
 
-        if mode == "md":
+        if mode in ("image-compress", "image-convert"):
+            if mode == "image-convert":
+                ttk.Label(self.params_col, text="Выходной формат:", style="Card.TLabel").grid(
+                    row=1, column=0, sticky="w", padx=(0, 8), pady=4
+                )
+                ttk.Combobox(
+                    self.params_col, textvariable=self.image_format_var,
+                    values=("jpeg", "png"), state="readonly", width=12,
+                ).grid(row=1, column=1, sticky="w", pady=4)
+            ttk.Label(self.params_col, text="Качество JPEG (1–100; PNG без потерь):", style="Card.TLabel").grid(
+                row=2, column=0, sticky="w", padx=(0, 8), pady=4
+            )
+            ttk.Spinbox(
+                self.params_col, from_=1, to=100, textvariable=self.image_quality_var,
+                width=8,
+            ).grid(row=2, column=1, sticky="w", pady=4)
+            ttk.Label(
+                self.params_col,
+                text=("Для PNG применяется оптимизация без потерь; уменьшение размера не гарантируется. "
+                      "Оригиналы сохраняются. Прозрачность при JPEG заменяется белым фоном."),
+                style="CardMuted.TLabel", wraplength=500, justify="left",
+            ).grid(row=3, column=0, columnspan=4, sticky="w", pady=(6, 0))
+
+        elif mode == "md":
             ttk.Label(self.params_col, text="OCR-движок:", style="Card.TLabel").grid(
                 row=1, column=0, sticky="w", padx=(0, 8), pady=3
             )
@@ -2478,6 +2512,12 @@ class ConverterApp:
         except ValueError as exc:
             raise ValueError("Артефакты должны быть целым числом от 0 до 100.") from exc
 
+        try:
+            image_quality = int(self.image_quality_var.get().strip() or "85")
+            if not (1 <= image_quality <= 100):
+                raise ValueError
+        except ValueError as exc:
+            raise ValueError("Качество JPEG для изображений должно быть от 1 до 100.") from exc
         rules_raw = self.rules_var.get().strip()
         rules = (
             cu.parse_rules(rules_raw)
@@ -2489,6 +2529,8 @@ class ConverterApp:
             "word_mode": self._selected_word_mode_key(),
             "dpi": dpi,
             "quality": quality,
+            "image_quality": image_quality,
+            "image_format": self.image_format_var.get(),
             "grayscale": self.grayscale_var.get(),
             "ocr_engine": self.ocr_engine_var.get(),
             "ocr_lang": self.ocr_lang_var.get().strip() or cu.OCR_LANG_DEFAULT,
@@ -2683,6 +2725,47 @@ class ConverterApp:
                     on_progress(index + 1, len(existing_files), ok, source.name, message, False)
                 self._ui_queue.put(("done", (len(existing_files), success, 0,
                                            self._cancel_event.is_set(), time.monotonic() - started)))
+                return
+
+            if mode in ("image-compress", "image-convert"):
+                started = time.monotonic()
+                success = 0
+                for index, source in enumerate(existing_files):
+                    if self._cancel_event.is_set():
+                        break
+                    try:
+                        result = cu.process_image(
+                            source,
+                            mode="compress" if mode == "image-compress" else "convert",
+                            output_format=params["image_format"],
+                            quality=params["image_quality"],
+                            cancel_event=self._cancel_event,
+                        )
+                        if result["output_path"] is None:
+                            success += 1
+                            log(f"ℹ️  {source.name}: экономии нет, копия не создана.")
+                            message = "экономии нет"
+                        else:
+                            success += 1
+                            detail = (
+                                f"экономия {_rtp.format_compact_size(result['saved_bytes'])}"
+                                if mode == "image-compress"
+                                else f"исходный размер {_rtp.format_compact_size(result['input_bytes'])}"
+                            )
+                            log(f"✅ {source.name} → {result['output_path'].name} "
+                                f"({_rtp.format_compact_size(result['output_bytes'])}; {detail})")
+                            message = "готово"
+                        ok = True
+                    except InterruptedError:
+                        break
+                    except Exception as exc:
+                        self._run_errors += 1
+                        log(f"❌ {source.name}: {exc}")
+                        ok, message = False, str(exc)
+                    on_progress(index + 1, len(existing_files), ok, source.name, message, False)
+                elapsed = time.monotonic() - started
+                self._ui_queue.put(("done", (len(existing_files), success, 0,
+                                           self._cancel_event.is_set(), elapsed)))
                 return
 
             if mode == "compress":

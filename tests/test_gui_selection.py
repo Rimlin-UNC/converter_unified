@@ -88,8 +88,9 @@ class GuiSelectionModelTests(unittest.TestCase):
             added, upgraded, warnings = model.ingest_paths([str(root)])
             self.assertEqual(warnings, [])
             self.assertEqual(upgraded, 0)
-            # gen_scan, lock (~$), and photo.png skipped during folder scan
-            self.assertEqual(added, 6)
+            # gen_scan, lock (~$) are skipped; JPEG/PNG images are now catalogued.
+            self.assertEqual(added, 7)
+            self.assertEqual(model.get_runnable_files('image-compress'), [img])
 
             # Default mode = word: only 3 Word/RTF files are runnable
             self.assertEqual(set(model.get_runnable_files('word')), {w1, w2, w3})

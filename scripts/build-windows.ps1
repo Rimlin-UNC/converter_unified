@@ -10,7 +10,7 @@
 #   .\scripts\build-windows.ps1 -Mode onefile            # только облегчённый Python ~36-45 МБ .exe
 #   .\scripts\build-windows.ps1 -Mode onedir -SkipTests
 #   .\scripts\build-windows.ps1 -Benchmark -SaveBaseline
-#   .\scripts\build-windows.ps1 -Benchmark -PublishTag v6.9.16
+#   .\scripts\build-windows.ps1 -Benchmark -PublishTag v7.9.20
 
 param(
     [ValidateSet('all', 'native', 'onefile', 'onedir')]
@@ -62,15 +62,15 @@ try {
     }
 
     if ($py -and $InstallDeps) {
-        & $py -m pip install -r requirements-windows.txt
-        if ($LASTEXITCODE -ne 0) { throw 'pip install requirements failed' }
+        $requirementsFile = 'requirements-test.txt'
+        if ($Mode -in @('all', 'onefile', 'onedir')) {
+            $requirementsFile = 'requirements-build.txt'
+        }
+        & $py -m pip install -r $requirementsFile
+        if ($LASTEXITCODE -ne 0) { throw "pip install $requirementsFile failed" }
         if ($IncludeExtras) {
             & $py -m pip install -r requirements-extra.txt
             if ($LASTEXITCODE -ne 0) { throw 'pip install requirements-extra failed' }
-        }
-        if ($Mode -in @('all', 'onefile', 'onedir')) {
-            & $py -m pip install 'pyinstaller>=6.10'
-            if ($LASTEXITCODE -ne 0) { throw 'pip install pyinstaller failed' }
         }
         & $py -m pip check
         if ($LASTEXITCODE -ne 0) { throw 'pip check failed' }
@@ -152,6 +152,12 @@ try {
         $zipDest = Join-Path $outPath 'ConverterUnified-portable-windows-x64.zip'
         if (Test-Path -LiteralPath $zipDest) { Remove-Item -LiteralPath $zipDest -Force }
         Compress-Archive -Path $portableDir -DestinationPath $zipDest -Force
+    }
+
+    if (($Mode -eq 'all') -and (-not $SkipSmoke) -and (-not $SkipPdfium)) {
+        Write-Host "`nСемантическая проверка Python/native CLI..." -ForegroundColor Cyan
+        & $py tests/cli_parity.py (Join-Path $root 'dist_onefile\ConverterUnified.exe') (Join-Path $outPath 'ConverterUnified-native.exe')
+        if ($LASTEXITCODE -ne 0) { throw 'Python/native CLI parity failed' }
     }
 
     Copy-Item -LiteralPath (Join-Path $root 'setup-ocr.ps1') -Destination $outPath -Force

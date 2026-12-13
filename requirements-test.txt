@@ -1,0 +1,5 @@
+# Минимальные кроссплатформенные зависимости для unittest и smoke/parity harness.
+PyMuPDF>=1.24
+Pillow
+pytesseract
+pywin32; sys_platform == "win32"

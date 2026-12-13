@@ -147,7 +147,8 @@ namespace ConverterUnified
             string paramsHash = opts.ComputeParamsHash();
 
             bool isWordMode = (opts.Mode == "word");
-            int workerCount = (isWordMode || opts.Mode == "pdfdocx" || opts.Mode == "pdfxlsx")
+            int workerCount = (isWordMode || opts.Mode == "pdfdocx" || opts.Mode == "pdfxlsx" ||
+                opts.Mode == "image-compress" || opts.Mode == "image-convert")
                 ? 1
                 : Math.Max(1, Math.Min(Math.Min(8, compatible.Count), Math.Max(1, opts.Threads)));
 
@@ -498,6 +499,25 @@ namespace ConverterUnified
                 return RasterizeToScanNamedPdf(item.FullPath, outDir, stem, opts, isCancelled, waitIfPaused, onPageProgress, out pagesProcessed);
             }
 
+            if (opts.Mode == "image-compress" || opts.Mode == "image-convert")
+            {
+                waitIfPaused();
+                if (isCancelled()) throw new OperationCanceledException("Обработка отменена.");
+                long inputBytes;
+                long outputBytes;
+                string imagePath = ImageProcessor.Process(item.FullPath, opts.Mode, opts.ImageFormat,
+                    opts.ImageQuality, outDir, true, isCancelled, out inputBytes, out outputBytes);
+                if (string.IsNullOrEmpty(imagePath))
+                {
+                    log("   [ИНФО] Экономии нет; копия не создана.");
+                    return "__SKIPPED__";
+                }
+                log(string.Format("   [ИНФО] {0} -> {1} ({2:0.0}% экономии)",
+                    AppConstants.FormatSize(inputBytes), AppConstants.FormatSize(outputBytes),
+                    inputBytes > 0 ? (1.0 - (double)outputBytes / inputBytes) * 100.0 : 0.0));
+                return imagePath;
+            }
+
             if (opts.Mode == "compress")
             {
                 string outPdf = AtomicFile.MakeUniquePathIfNeeded(Path.Combine(outDir, stem + "_сжатый.pdf"), opts.NoOverwrite);
@@ -589,7 +609,9 @@ namespace ConverterUnified
             string baseName = !string.IsNullOrWhiteSpace(opts.MergeName)
                 ? Path.GetFileNameWithoutExtension(opts.MergeName)
                 : "PDF_объединённый";
-            string outPdf = AtomicFile.MakeUniquePathIfNeeded(Path.Combine(outDir, baseName + ".pdf"), opts.NoOverwrite);
+            // Always reserve a new name: the requested merge name might match an input
+            // or an older result, and neither should be silently replaced.
+            string outPdf = AtomicFile.ReserveUniquePath(Path.Combine(outDir, baseName + ".pdf"));
 
             List<string> inputs = new List<string>(items.Count);
             long inBytes = 0L;
@@ -648,6 +670,12 @@ namespace ConverterUnified
             }
             finally
             {
+                try
+                {
+                    if (File.Exists(outPdf) && new FileInfo(outPdf).Length == 0)
+                        AtomicFile.TryDelete(outPdf);
+                }
+                catch { }
                 batchWatch.Stop();
                 stats.ElapsedSeconds = batchWatch.Elapsed.TotalSeconds;
             }

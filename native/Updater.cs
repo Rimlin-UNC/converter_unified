@@ -16,7 +16,7 @@ namespace ConverterUnified
         public Version Version;
         public string DownloadUrl;
         public string Sha256;
-        // Опционально: подписанный установщик MSI (для установленной в Program Files версии).
+        // Опциональные URL и SHA-256 MSI для установленной в Program Files версии.
         public string InstallerUrl;
         public string InstallerSha256;
     }
@@ -74,6 +74,7 @@ namespace ConverterUnified
                     && string.Equals(installerUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
                     && string.Equals(installerUri.Host, "github.com", StringComparison.OrdinalIgnoreCase)
                     && installerUri.AbsolutePath.StartsWith("/Rimlin-UNC/converter_unified/releases/download/", StringComparison.OrdinalIgnoreCase)
+                    && installerUri.AbsolutePath.EndsWith(".msi", StringComparison.OrdinalIgnoreCase)
                     && IsSha256(installerSha256))
                 {
                     info.InstallerUrl = installerUrl;
@@ -85,8 +86,8 @@ namespace ConverterUnified
 
         /// <summary>
         /// Самозамена .exe поддерживается только для портативной сборки.
-        /// Установленная в %ProgramFiles% версия обновляется только подписанным установщиком MSI
-        /// (обновление не должно подменять файлы, контролируемые Windows Installer).
+        /// Установленная в %ProgramFiles% версия обновляется через MSI и Windows Installer,
+        /// чтобы сохранить регистрацию продукта и штатное major upgrade.
         /// </summary>
         public static bool SupportsSelfUpdate(string executablePath)
         {
@@ -94,17 +95,61 @@ namespace ConverterUnified
         }
 
         /// <summary>
-        /// Открывает страницу загрузки обновления в браузере: установщик MSI, если он указан
-        /// в манифесте, иначе страницу GitHub Releases. Только HTTPS.
+        /// Download an MSI, verify its SHA-256 from the HTTPS release manifest and launch Windows Installer.
+        /// This supports unsigned releases; Windows may show an unknown-publisher warning.
         /// </summary>
+        public static void DownloadAndInstallMsi(UpdateInfo update)
+        {
+            if (update == null) throw new ArgumentNullException("update");
+            Uri installerUri;
+            if (string.IsNullOrEmpty(update.InstallerUrl) || !IsSha256(update.InstallerSha256)
+                || !Uri.TryCreate(update.InstallerUrl, UriKind.Absolute, out installerUri)
+                || !string.Equals(installerUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(installerUri.Host, "github.com", StringComparison.OrdinalIgnoreCase)
+                || !installerUri.AbsolutePath.StartsWith("/Rimlin-UNC/converter_unified/releases/download/", StringComparison.OrdinalIgnoreCase)
+                || !installerUri.AbsolutePath.EndsWith(".msi", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException("В манифесте нет проверенной ссылки на MSI-установщик.");
+            }
+
+            string tempMsi = Path.Combine(Path.GetTempPath(), "ConverterUnified-" + Guid.NewGuid().ToString("N") + ".msi");
+            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            try
+            {
+                using (TimeoutWebClient client = new TimeoutWebClient())
+                {
+                    client.Headers[HttpRequestHeader.UserAgent] = "ConverterUnified-Updater";
+                    client.DownloadFile(installerUri, tempMsi);
+                }
+
+                FileInfo downloaded = new FileInfo(tempMsi);
+                if (!downloaded.Exists || downloaded.Length < 1024 * 1024)
+                    throw new InvalidDataException("Загруженный установщик слишком мал или повреждён.");
+
+                string actualHash;
+                using (FileStream stream = File.OpenRead(tempMsi))
+                using (SHA256 sha = SHA256.Create())
+                {
+                    actualHash = ToHex(sha.ComputeHash(stream));
+                }
+                if (!string.Equals(actualHash, update.InstallerSha256, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Контрольная сумма MSI не совпала. Установщик не запущен.");
+
+                // Целостность MSI проверяется по SHA-256 из HTTPS-манифеста.
+                // Подпись Authenticode необязательна; Windows может показать «Неизвестный издатель».
+                StartMsiInstaller(tempMsi);
+            }
+            catch
+            {
+                try { if (File.Exists(tempMsi)) File.Delete(tempMsi); } catch { }
+                throw;
+            }
+        }
+
+        /// <summary>Открывает страницу релизов, если безопасный MSI-установщик отсутствует.</summary>
         public static void OpenDownloadPage(UpdateInfo update)
         {
-            string url = ReleasesPageUrl;
-            if (update != null && !string.IsNullOrEmpty(update.InstallerUrl))
-            {
-                url = update.InstallerUrl;
-            }
-            Process.Start(url);
+            Process.Start(ReleasesPageUrl);
         }
 
         public static void DownloadAndInstall(UpdateInfo update, string executablePath)
@@ -235,6 +280,34 @@ namespace ConverterUnified
             {
                 Marshal.FreeHGlobal(filePathPtr);
             }
+        }
+
+        private static void StartMsiInstaller(string msiPath)
+        {
+            string msi64 = Convert.ToBase64String(Encoding.Unicode.GetBytes(msiPath));
+            int currentPid = Process.GetCurrentProcess().Id;
+            string script =
+                "$msi=[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('" + msi64 + "'));" +
+                "try{Wait-Process -Id " + currentPid.ToString(CultureInfo.InvariantCulture) + " -Timeout 120 -ErrorAction Stop;" +
+                "$msiArgs='/i \"'+$msi+'\" /norestart';" +
+                "$result=Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -Wait -PassThru;" +
+                "if($result.ExitCode -ne 0 -and $result.ExitCode -ne 3010){throw ('Windows Installer завершился с кодом '+$result.ExitCode)};" +
+                "if(Test-Path -LiteralPath $msi){Remove-Item -LiteralPath $msi -Force -ErrorAction SilentlyContinue};" +
+                "if($result.ExitCode -eq 3010){$text='Обновление установлено. Для завершения требуется перезагрузка Windows.'}" +
+                "else{$text='Обновление успешно установлено.'};" +
+                "Add-Type -AssemblyName System.Windows.Forms;[Windows.Forms.MessageBox]::Show($text,'Converter Unified','OK','Information')|Out-Null" +
+                "}catch{$failure=$_.Exception.Message;Add-Type -AssemblyName System.Windows.Forms;" +
+                "[Windows.Forms.MessageBox]::Show(('Не удалось установить обновление. Текущая версия сохранена. '+$failure),'Converter Unified','OK','Error')|Out-Null;" +
+                "if(Test-Path -LiteralPath $msi){Remove-Item -LiteralPath $msi -Force -ErrorAction SilentlyContinue}}";
+            string encodedScript = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+            ProcessStartInfo start = new ProcessStartInfo();
+            start.FileName = "powershell.exe";
+            start.Arguments = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand " + encodedScript;
+            start.WindowStyle = ProcessWindowStyle.Hidden;
+            start.CreateNoWindow = true;
+            start.UseShellExecute = true;
+            start.Verb = "runas";
+            Process.Start(start);
         }
 
         private static void StartInstaller(string tempExe, string targetExe)

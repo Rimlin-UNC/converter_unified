@@ -112,6 +112,11 @@ namespace ConverterUnified
         private Label _lblMergePdfName;
         private TextBox _txtMergePdfName;
 
+        private GroupBox _grpImage;
+        private Label _lblImageFormat;
+        private ComboBox _cbImageFormat;
+        private NumericUpDown _numImageQuality;
+
         private GroupBox _grpMd;
         private TextBox _txtOcrLang;
         private NumericUpDown _numOcrDpi;
@@ -232,6 +237,16 @@ namespace ConverterUnified
             if (_btnSendTo == null || string.IsNullOrWhiteSpace(_btnSendTo.Text)) return false;
             if (_btnGuide == null || string.IsNullOrWhiteSpace(_btnGuide.Text)) return false;
             return true;
+        }
+
+        internal bool VerifyThemeColorsForSmokeTest()
+        {
+            RoundedUiPalette palette = RoundedUiTheme.Current;
+            return _lblSubtitle != null && _lblSubtitle.ForeColor.ToArgb() == palette.TextMuted.ToArgb()
+                && _logBox != null && _logBox.ForeColor.ToArgb() == palette.TextPrimary.ToArgb()
+                && _listView != null && _listView.ForeColor.ToArgb() == palette.TextPrimary.ToArgb()
+                && _chkDarkTheme != null && _chkDarkTheme.ForeColor.ToArgb() == palette.TextPrimary.ToArgb()
+                && _progress != null && _progress.TrackColor.ToArgb() == palette.ProgressTrack.ToArgb();
         }
 
         private static Image LoadBrandLogoImage()
@@ -577,6 +592,8 @@ namespace ConverterUnified
             AddModeButton(modeFlow, "md", "→ Markdown", 114);
             AddModeButton(modeFlow, "pdfdocx", "PDF → Word", 118);
             AddModeButton(modeFlow, "pdfxlsx", "PDF → Excel", 118);
+            AddModeButton(modeFlow, "image-compress", "Сжать изображения", 142);
+            AddModeButton(modeFlow, "image-convert", "Формат изображений", 152);
             modeBar.Controls.Add(modeFlow);
 
             // 3. Нижняя строка авторства (footer)
@@ -1118,7 +1135,22 @@ namespace ConverterUnified
             _grpPdfRange.Controls.Add(_txtMergePdfName);
             _settingsHost.Controls.Add(_grpPdfRange);
 
-            // 4. Markdown / OCR
+            // 4. Сжатие и конвертация изображений
+            _grpImage = MakeGroup("Изображения JPEG / PNG", grpW, 108);
+            _lblImageFormat = new Label { Text = "Выходной формат:", Location = new Point(12, 25), AutoSize = true };
+            _grpImage.Controls.Add(_lblImageFormat);
+            _cbImageFormat = new ComboBox { Location = new Point(132, 22), Width = 138, DropDownStyle = ComboBoxStyle.DropDownList };
+            _cbImageFormat.Items.AddRange(new object[] { "JPEG", "PNG" });
+            _cbImageFormat.SelectedIndex = 0;
+            _cbImageFormat.SelectedIndexChanged += delegate { UpdateSettingsVisibility(); };
+            _grpImage.Controls.Add(_cbImageFormat);
+            _grpImage.Controls.Add(new Label { Text = "Качество JPEG:", Location = new Point(12, 55), AutoSize = true });
+            _numImageQuality = new NumericUpDown { Location = new Point(132, 52), Width = 138, Minimum = 1, Maximum = 100, Value = 85 };
+            _grpImage.Controls.Add(_numImageQuality);
+            _grpImage.Controls.Add(new Label { Text = "PNG без потерь; экономия не гарантируется.", Location = new Point(12, 80), AutoSize = true, ForeColor = _textMuted });
+            _settingsHost.Controls.Add(_grpImage);
+
+            // 5. Markdown / OCR
             _grpMd = MakeGroup("Параметры Markdown / OCR", grpW, 126);
             _grpMd.Controls.Add(new Label { Text = "Языки OCR:", Location = new Point(12, 25), AutoSize = true });
             _txtOcrLang = new TextBox { Location = new Point(128, 22), Width = 142, Text = "rus+eng" };
@@ -1403,6 +1435,7 @@ namespace ConverterUnified
             bool isMerge = _currentMode == "merge";
             bool isSplit = _currentMode == "split";
             bool isMd = _currentMode == "md";
+            bool isImageMode = _currentMode == "image-compress" || _currentMode == "image-convert";
             bool wordMerge = isWord && (_rbWordMerge.Checked || _rbWordMergeScan.Checked);
             bool wordNeedsScan = isWord && (_rbWordScan.Checked || _rbWordMergeScan.Checked);
 
@@ -1426,6 +1459,14 @@ namespace ConverterUnified
                 _grpPdfRange.Height = 84;
             }
             else _grpPdfRange.Height = 56;
+
+            _grpImage.Visible = isImageMode;
+            bool imageJpeg = _currentMode == "image-compress"
+                ? (_cbImageFormat != null && string.Equals(Convert.ToString(_cbImageFormat.SelectedItem), "JPEG", StringComparison.OrdinalIgnoreCase))
+                : (_cbImageFormat != null && _cbImageFormat.SelectedIndex == 0);
+            if (_cbImageFormat != null) _cbImageFormat.Visible = _currentMode == "image-convert";
+            if (_lblImageFormat != null) _lblImageFormat.Visible = _currentMode == "image-convert";
+            if (_numImageQuality != null) _numImageQuality.Enabled = imageJpeg;
 
             bool isOffice = _currentMode == "pdfdocx" || _currentMode == "pdfxlsx";
             _grpMd.Visible = isMd || isOffice;
@@ -1499,7 +1540,7 @@ namespace ConverterUnified
         {
             using (OpenFileDialog dlg = new OpenFileDialog())
             {
-                dlg.Title = "Выберите файлы для обработки";
+                dlg.Title = "Выберите документы или изображения";
                 dlg.Multiselect = true;
                 dlg.Filter =
                     "Все поддерживаемые|*.doc;*.docx;*.rtf;*.pdf;*.html;*.htm;*.txt;*.csv;*.json;*.xml;*.epub;*.png;*.jpg;*.jpeg;*.tif;*.tiff;*.bmp;*.webp|" +
@@ -1517,7 +1558,7 @@ namespace ConverterUnified
         {
             using (FolderBrowserDialog dlg = new FolderBrowserDialog())
             {
-                dlg.Description = "Выберите папку с документами";
+                dlg.Description = "Выберите папку с файлами для обработки";
                 if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrEmpty(dlg.SelectedPath))
                 {
                     AddInputPaths(new[] { dlg.SelectedPath }, _chkRecursive.Checked);
@@ -1836,6 +1877,7 @@ namespace ConverterUnified
             int compatibleChecked = 0;
             int pdfChecked = 0;
             int wordChecked = 0;
+            int imageChecked = 0;
             int otherChecked = 0;
             long totalBytes = 0;
 
@@ -1848,6 +1890,7 @@ namespace ConverterUnified
                 if (AppConstants.IsCategorySupportedInMode(fi.Category, _currentMode)) compatibleChecked++;
                 if (fi.Category == "pdf") pdfChecked++;
                 else if (fi.Category == "word") wordChecked++;
+                else if (fi.Category == "image") imageChecked++;
                 else otherChecked++;
             }
 
@@ -1866,8 +1909,12 @@ namespace ConverterUnified
 
             if (checkedCount > 0 && compatibleChecked == 0)
             {
-                if (wordChecked > 0) _suggestedMode = "word";
-                else if (pdfChecked > 0 && otherChecked == 0) _suggestedMode = "pdf";
+                if (imageChecked > 0 && wordChecked == 0 && pdfChecked == 0 && otherChecked == 0)
+                    _suggestedMode = "image-compress";
+                else if (wordChecked > 0 && pdfChecked == 0 && imageChecked == 0 && otherChecked == 0)
+                    _suggestedMode = "word";
+                else if (pdfChecked > 0 && wordChecked == 0 && imageChecked == 0 && otherChecked == 0)
+                    _suggestedMode = "pdf";
                 else _suggestedMode = "md";
 
                 _lblBannerText.Text = string.Format(
@@ -1970,6 +2017,8 @@ namespace ConverterUnified
             o.Recursive = _chkRecursive.Checked;
             o.Threads = (int)_numThreads.Value;
             o.MergeName = _currentMode == "merge" ? _txtMergePdfName.Text.Trim() : _txtMergeName.Text.Trim();
+            o.ImageFormat = _cbImageFormat != null && _cbImageFormat.SelectedIndex == 1 ? "png" : "jpeg";
+            o.ImageQuality = _numImageQuality != null ? (int)_numImageQuality.Value : 85;
             return o;
         }
 
@@ -2338,14 +2387,18 @@ namespace ConverterUnified
                             return;
                         }
                         bool selfUpdate = Updater.SupportsSelfUpdate(Application.ExecutablePath);
+                        bool hasVerifiedMsi = !string.IsNullOrEmpty(update.InstallerUrl)
+                            && !string.IsNullOrEmpty(update.InstallerSha256);
                         string prompt = "Доступна новая версия " + update.Version + " (установлена " + AppConstants.Version + ").\n\n" +
                             (selfUpdate
                                 ? "Скачать и установить обновление сейчас? Программа перезапустится."
-                                : "Установленная версия обновляется только через подписанный установщик.\nОткрыть страницу загрузки в браузере?");
+                                : (hasVerifiedMsi
+                                    ? "Скачать MSI, проверить SHA-256 и запустить установщик с подтверждением UAC? Если пакет не подписан, Windows может показать предупреждение «Неизвестный издатель»."
+                                    : "В манифесте релиза нет ссылки и контрольной суммы MSI, поэтому обновление из программы невозможно.\nОткрыть страницу релизов для ручной загрузки?") );
                         DialogResult answer = MessageBox.Show(this, prompt,
                             AppConstants.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                         if (answer != DialogResult.Yes) return;
-                        if (!selfUpdate)
+                        if (!selfUpdate && !hasVerifiedMsi)
                         {
                             Updater.OpenDownloadPage(update);
                             return;
@@ -2356,7 +2409,10 @@ namespace ConverterUnified
                         {
                             try
                             {
-                                Updater.DownloadAndInstall(update, Application.ExecutablePath);
+                                if (selfUpdate)
+                                    Updater.DownloadAndInstall(update, Application.ExecutablePath);
+                                else
+                                    Updater.DownloadAndInstallMsi(update);
                                 BeginInvoke((MethodInvoker)delegate { Close(); });
                             }
                             catch (Exception ex)

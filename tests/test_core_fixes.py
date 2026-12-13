@@ -17,6 +17,49 @@ SCRIPT = ROOT / 'converter_unified.py'
 
 
 class CoreFixesTests(unittest.TestCase):
+    def test_optional_ocr_engines_reuse_models_per_language(self):
+        class FakeNumpy:
+            @staticmethod
+            def array(image):
+                return image
+
+        class FakeEasyOCR:
+            calls = []
+
+            @classmethod
+            def Reader(cls, languages, **_kwargs):
+                cls.calls.append(tuple(languages))
+                selected = "+".join(languages)
+                return types.SimpleNamespace(
+                    readtext=lambda _image, detail=0: [selected]
+                )
+
+        FakeEasyOCR.calls = []
+        with patch.object(cu, "_ensure_easyocr", return_value=FakeEasyOCR), \
+             patch.object(cu, "_ensure_numpy", return_value=FakeNumpy), \
+             patch.object(cu, "np", FakeNumpy), \
+             patch.object(cu, "_EASYOCR_MODEL_POOL", type(cu._EASYOCR_MODEL_POOL)()):
+            self.assertEqual(cu.ocr_with_easyocr("img", "rus"), "ru")
+            self.assertEqual(cu.ocr_with_easyocr("img", "eng"), "en")
+            self.assertEqual(cu.ocr_with_easyocr("img", "rus"), "ru")
+        self.assertEqual(FakeEasyOCR.calls, [("ru",), ("en",)])
+
+        rapid_calls = []
+
+        def build_rapid(language, _log):
+            rapid_calls.append(language)
+            return lambda _image: types.SimpleNamespace(txts=[language])
+
+        with patch.object(cu, "_ensure_rapidocr", return_value=object()), \
+             patch.object(cu, "_ensure_numpy", return_value=FakeNumpy), \
+             patch.object(cu, "np", FakeNumpy), \
+             patch.object(cu, "_init_rapidocr", side_effect=build_rapid), \
+             patch.object(cu, "_RAPID_MODEL_POOL", type(cu._RAPID_MODEL_POOL)()):
+            self.assertEqual(cu.ocr_with_rapidocr("img", "rus"), "ru")
+            self.assertEqual(cu.ocr_with_rapidocr("img", "eng"), "en")
+            self.assertEqual(cu.ocr_with_rapidocr("img", "rus"), "ru")
+        self.assertEqual(rapid_calls, ["ru", "en"])
+
     def test_help_and_version_exit_cleanly(self):
         for flag in ('--version', '--help'):
             with self.subTest(flag=flag):
@@ -110,6 +153,7 @@ class CoreFixesTests(unittest.TestCase):
                     fake_doc.ExportAsFixedFormat.side_effect = write_pdf
                     self.assertTrue(cu.convert_word_to_pdf(src, dst, use_export=use_export))
                     fake_client.DispatchEx.assert_called_once_with(cu.WORD_COM_APP_EX)
+                    fake_client.Dispatch.assert_not_called()
                     self.assertEqual(fake_word.AutomationSecurity, cu.WORD_AUTOMATION_SECURITY)
                     _, kwargs = fake_word.Documents.Open.call_args
                     self.assertTrue(kwargs.get('ReadOnly'))
@@ -127,18 +171,26 @@ class CoreFixesTests(unittest.TestCase):
             dst = Path(tmp) / 'doc.pdf'
             src.write_bytes(b'PK')
 
-            # Fallback: ExportAsFixedFormat -> SaveAs2 -> SaveAs
+            # If DispatchEx cannot isolate Word, never fall back to Dispatch:
+            # Dispatch could attach to and later quit the user's interactive session.
+            fake_client = MagicMock()
+            fake_client.DispatchEx.side_effect = RuntimeError('no isolated instance')
+            fake_wc = types.SimpleNamespace(client=fake_client)
+            with patch.object(cu, '_ensure_win32com', return_value=(fake_wc, object())):
+                with self.assertRaisesRegex(RuntimeError, 'подключение к уже открытому Word запрещено'):
+                    cu.convert_word_to_pdf(src, dst, retries=1, use_export=False)
+                fake_client.Dispatch.assert_not_called()
+                self.assertFalse(dst.exists())
+
+            # ExportAsFixedFormat -> SaveAs2 -> SaveAs fallback on the isolated instance.
             fake_doc = MagicMock()
             fake_doc.ExportAsFixedFormat.side_effect = RuntimeError('no export')
             fake_doc.SaveAs2.side_effect = RuntimeError('no saveas2')
             fake_doc.SaveAs.side_effect = lambda out, FileFormat=17: Path(out).write_bytes(b'%PDF-1.4')
             fake_word = MagicMock()
             fake_word.Documents.Open.return_value = fake_doc
-            fake_client = MagicMock()
-            fake_client.DispatchEx.side_effect = RuntimeError('no dispatchex')
-            fake_client.Dispatch.return_value = fake_word
-            fake_wc = types.SimpleNamespace(client=fake_client)
-
+            fake_client.DispatchEx.side_effect = None
+            fake_client.DispatchEx.return_value = fake_word
             with patch.object(cu, '_ensure_win32com', return_value=(fake_wc, object())):
                 self.assertTrue(cu.convert_word_to_pdf(src, dst, retries=1, use_export=False))
                 fake_doc.SaveAs.assert_called_once()
