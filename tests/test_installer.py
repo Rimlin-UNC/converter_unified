@@ -120,6 +120,15 @@ class TestSecurePdfiumLoading(unittest.TestCase):
         self.assertIn("msiexec.exe", updater)
         self.assertIn('start.Verb = "runas"', updater)
 
+        # MSI-апдейтер ждёт завершения старого процесса, но «процесс уже вышел» —
+        # нормальная гонка (UAC/старт PowerShell), а не ошибка установки.
+        msi_script = updater.split("private static void StartMsiInstaller")[1].split("private static void StartInstaller")[0]
+        self.assertIn("Wait-Process -Id", msi_script)
+        self.assertIn("ErrorAction SilentlyContinue", msi_script)
+        self.assertIn("Get-Process -Id", msi_script)
+        self.assertIn("Приложение всё ещё запущено", msi_script)
+        self.assertNotIn("-Timeout 120 -ErrorAction Stop", msi_script)
+
         main = (NATIVE_DIR / "MainForm.cs").read_text(encoding="utf-8")
         self.assertIn("Updater.SupportsSelfUpdate(Application.ExecutablePath)", main)
         self.assertIn("Updater.DownloadAndInstallMsi(update)", main)
