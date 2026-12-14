@@ -171,8 +171,11 @@ namespace ConverterUnified
             int minWidth = Math.Min(940, Math.Max(760, workWidthDip - 24));
             int minHeight = Math.Min(620, Math.Max(520, workHeightDip - 24));
             MinimumSize = new Size(minWidth, minHeight);
+            // The ten mode buttons need about 1,304 logical pixels including margins.
+            // Start wider so the two image actions are visible on normal desktop screens;
+            // keep the window inside the working area on smaller displays.
             Size = new Size(
-                Math.Min(1280, Math.Max(minWidth, workWidthDip - 64)),
+                Math.Min(1360, Math.Max(minWidth, workWidthDip - 12)),
                 Math.Min(860, Math.Max(minHeight, workHeightDip - 72)));
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = _bg;
@@ -242,10 +245,33 @@ namespace ConverterUnified
         internal bool VerifyThemeColorsForSmokeTest()
         {
             RoundedUiPalette palette = RoundedUiTheme.Current;
-            return _lblSubtitle != null && _lblSubtitle.ForeColor.ToArgb() == palette.TextMuted.ToArgb()
-                && _logBox != null && _logBox.ForeColor.ToArgb() == palette.TextPrimary.ToArgb()
-                && _listView != null && _listView.ForeColor.ToArgb() == palette.TextPrimary.ToArgb()
+            Button activeMode;
+            Button idleMode = null;
+            if (!_modeButtons.TryGetValue(_currentMode, out activeMode)) return false;
+            foreach (KeyValuePair<string, Button> item in _modeButtons)
+            {
+                if (item.Key != _currentMode)
+                {
+                    idleMode = item.Value;
+                    break;
+                }
+            }
+
+            return idleMode != null
+                && BackColor.ToArgb() == palette.WindowBackground.ToArgb()
+                && _lblSubtitle != null && _lblSubtitle.ForeColor.ToArgb() == palette.TextMuted.ToArgb()
+                && _logBox != null && _logBox.BackColor.ToArgb() == palette.InputSurface.ToArgb()
+                && _logBox.ForeColor.ToArgb() == palette.TextPrimary.ToArgb()
+                && _listView != null && _listView.BackColor.ToArgb() == palette.Surface.ToArgb()
+                && _listView.ForeColor.ToArgb() == palette.TextPrimary.ToArgb()
+                && _grpImage != null && _grpImage.ForeColor.ToArgb() == palette.TextPrimary.ToArgb()
                 && _chkDarkTheme != null && _chkDarkTheme.ForeColor.ToArgb() == palette.TextPrimary.ToArgb()
+                && _btnRun != null && _btnRun.BackColor.ToArgb() == palette.Accent.ToArgb()
+                && _btnRun.ForeColor.ToArgb() == palette.AccentOn.ToArgb()
+                && activeMode.BackColor.ToArgb() == palette.Accent.ToArgb()
+                && activeMode.ForeColor.ToArgb() == palette.AccentOn.ToArgb()
+                && idleMode.BackColor.ToArgb() == palette.Surface.ToArgb()
+                && idleMode.ForeColor.ToArgb() == palette.TextPrimary.ToArgb()
                 && _progress != null && _progress.TrackColor.ToArgb() == palette.ProgressTrack.ToArgb();
         }
 
@@ -1287,16 +1313,42 @@ namespace ConverterUnified
 
         private void OnRoundedThemeChanged(object sender, EventArgs e)
         {
-            if (IsDisposed || _chkDarkTheme == null || _chkDarkTheme.IsDisposed) return;
+            if (IsDisposed) return;
             try
             {
                 if (IsHandleCreated && InvokeRequired)
-                    BeginInvoke((MethodInvoker)UpdateThemeToggle);
+                    BeginInvoke((MethodInvoker)RefreshThemeDependentUi);
                 else
-                    UpdateThemeToggle();
+                    RefreshThemeDependentUi();
             }
             catch (ObjectDisposedException) { }
             catch (InvalidOperationException) { }
+        }
+
+        private void RefreshThemeDependentUi()
+        {
+            if (IsDisposed) return;
+            UpdateThemeToggle();
+            UpdateModeButtonColors();
+
+            if (_listView != null && !_listView.IsDisposed)
+            {
+                _listView.BeginUpdate();
+                try
+                {
+                    for (int i = 0; i < _listView.Items.Count; i++)
+                    {
+                        ListViewItem item = _listView.Items[i];
+                        FileItem file = item.Tag as FileItem;
+                        if (file != null) ApplyStatusColor(item, file.Status);
+                    }
+                }
+                finally { _listView.EndUpdate(); }
+            }
+
+            UpdateSendToButtonState();
+            Invalidate(true);
+            Refresh();
         }
 
         private void UpdateThemeToggle()
@@ -1407,10 +1459,8 @@ namespace ConverterUnified
             flow.Controls.Add(b);
         }
 
-        private void SetMode(string mode, bool logChange)
+        private void UpdateModeButtonColors()
         {
-            if (_isRunning) return;
-            _currentMode = AppConstants.IsKnownMode(mode) ? mode : "word";
             foreach (KeyValuePair<string, Button> kv in _modeButtons)
             {
                 bool active = kv.Key == _currentMode;
@@ -1420,6 +1470,13 @@ namespace ConverterUnified
                 kv.Value.FlatAppearance.MouseOverBackColor = active ? _accentDark : _accentTint;
                 kv.Value.FlatAppearance.MouseDownBackColor = _accentDark;
             }
+        }
+
+        private void SetMode(string mode, bool logChange)
+        {
+            if (_isRunning) return;
+            _currentMode = AppConstants.IsKnownMode(mode) ? mode : "word";
+            UpdateModeButtonColors();
             UpdateSettingsVisibility();
             RefreshCompatibilityIndicators();
             if (logChange)

@@ -105,6 +105,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn('".jpg", ".jpeg", ".png"', models)
         self.assertIn('AddModeButton(modeFlow, "image-compress"', main)
         self.assertIn('AddModeButton(modeFlow, "image-convert"', main)
+        self.assertIn("Math.Min(1360, Math.Max(minWidth, workWidthDip - 12))", main)
+        self.assertIn("modeFlow.AutoScroll = true;", main)
         self.assertIn('ImageProcessor.Process(item.FullPath', batch)
         self.assertIn('"--image-format"', cli)
         self.assertIn('"--image-quality"', cli)
@@ -141,7 +143,7 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("_chkKeepTree = new RoundedCheckBox", main)
         self.assertIn("RoundedUiTheme.Attach(this);", main)
         self.assertIn("VerifyThemeColorsForSmokeTest", main)
-        self.assertIn('RoundedUiTheme.SetMode("dark")', (NATIVE_DIR / "Program.cs").read_text(encoding="utf-8"))
+        self.assertIn('string[] themeCycle = { "light", "dark", "light", "dark", "light" };', (NATIVE_DIR / "Program.cs").read_text(encoding="utf-8"))
         self.assertIn("RoundedWindowHelper.Attach(this);", main)
         self.assertIn("RoundedInputInstaller.Apply(this);", main)
         self.assertIn("aboutTip.Dispose();", main)
@@ -195,6 +197,15 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("if (IsHighContrast) return CreateHighContrastPalette();", rounded)
         self.assertIn('if (_mode == "dark") return CreateDarkPalette();', rounded)
         self.assertIn('if (_mode == "light") return CreateLightPalette();', rounded)
+        apply_colors = rounded.split("private static void ApplyColors", 1)[1].split(
+            "private sealed class ThemeSubscription", 1
+        )[0]
+        self.assertIn("Color back = oldPalette.MapBackground(control.BackColor, newPalette);", apply_colors)
+        self.assertIn("Color fore = oldPalette.MapForeground(control.ForeColor, newPalette);", apply_colors)
+        self.assertIn("Coalesce delayed cross-thread notifications against the latest", rounded)
+        self.assertIn("_form.Refresh();", rounded)
+        self.assertIn("RefreshThemeDependentUi();", main)
+        self.assertIn("UpdateModeButtonColors();", main)
         self.assertIn("Same(value, SystemColors.ControlText)", rounded)
         self.assertIn("Same(value, SystemColors.WindowText)", rounded)
         self.assertIn("return target.TextPrimary;", rounded)
@@ -250,8 +261,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("Smoke test native ConverterUnified-native.exe", workflow)
         self.assertIn("tests/cli_parity.py dist_onefile/ConverterUnified.exe dist_native/ConverterUnified-native.exe", workflow)
         self.assertIn('"--gui-smoke"', smoke)
-        self.assertIn('RoundedUiTheme.SetMode("dark")', program)
-        self.assertIn('RoundedUiTheme.SetMode("light")', program)
+        self.assertIn('string[] themeCycle = { "light", "dark", "light", "dark", "light" };', program)
+        self.assertIn("RoundedUiTheme.SetMode(themeCycle[i]);", program)
         self.assertIn("VerifyThemeColorsForSmokeTest", program)
         self.assertIn("internal bool VerifyThemeColorsForSmokeTest()", form)
         self.assertIn("verify_pdf_office", parity)
@@ -402,8 +413,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("Из кэша:", batch_cs)
         self.assertIn("RuntimeProfile.RequireValid()", batch_cs)
 
-        # Версия 7.9.20 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
-        self.assertIn('Version = "7.9.20"', models_cs)
+        # Версия 7.9.21 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
+        self.assertIn('Version = "7.9.21"', models_cs)
         self.assertIn("WordComSession", word_cs)
         self.assertIn("PdfiumLock", pdf_cs)
         self.assertIn("SplitPdfLossless", pdf_cs)
