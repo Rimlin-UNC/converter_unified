@@ -300,55 +300,79 @@ namespace ConverterUnified
             RoundedUiPalette newPalette)
         {
             if (control == null || control.IsDisposed) return;
+
+            // Keep foreground updates independent from background updates. Some native
+            // controls can reject a surface-color change; that must not leave their text
+            // in the old palette or prevent their child controls from being refreshed.
             try
             {
                 Color back = oldPalette.MapBackground(control.BackColor, newPalette);
                 if (!back.Equals(control.BackColor)) control.BackColor = back;
+            }
+            catch { }
+            try
+            {
                 Color fore = oldPalette.MapForeground(control.ForeColor, newPalette);
                 if (!fore.Equals(control.ForeColor)) control.ForeColor = fore;
             }
             catch { }
 
-            RoundedPanel panel = control as RoundedPanel;
-            if (panel != null) panel.BorderColor = oldPalette.MapBackground(panel.BorderColor, newPalette);
-            RoundedGroupBox group = control as RoundedGroupBox;
-            if (group != null) group.BorderColor = oldPalette.MapBackground(group.BorderColor, newPalette);
-            RoundedInputPanel input = control as RoundedInputPanel;
-            if (input != null) input.BorderColor = oldPalette.MapBackground(input.BorderColor, newPalette);
-            RoundedProgressBar progress = control as RoundedProgressBar;
-            if (progress != null)
+            try
             {
-                progress.FillColor = oldPalette.MapForeground(progress.FillColor, newPalette);
-                progress.TrackColor = oldPalette.MapBackground(progress.TrackColor, newPalette);
-            }
-
-            Button button = control as Button;
-            if (button != null)
-            {
-                button.FlatAppearance.BorderColor = oldPalette.MapBackground(button.FlatAppearance.BorderColor, newPalette);
-                button.FlatAppearance.MouseOverBackColor = oldPalette.MapBackground(button.FlatAppearance.MouseOverBackColor, newPalette);
-                button.FlatAppearance.MouseDownBackColor = oldPalette.MapBackground(button.FlatAppearance.MouseDownBackColor, newPalette);
-            }
-
-            LinkLabel link = control as LinkLabel;
-            if (link != null)
-            {
-                link.LinkColor = oldPalette.MapForeground(link.LinkColor, newPalette);
-                link.ActiveLinkColor = oldPalette.MapForeground(link.ActiveLinkColor, newPalette);
-                link.VisitedLinkColor = oldPalette.MapForeground(link.VisitedLinkColor, newPalette);
-            }
-
-            ListView list = control as ListView;
-            if (list != null)
-            {
-                for (int i = 0; i < list.Items.Count; i++)
+                RoundedPanel panel = control as RoundedPanel;
+                if (panel != null) panel.BorderColor = oldPalette.MapBackground(panel.BorderColor, newPalette);
+                RoundedGroupBox group = control as RoundedGroupBox;
+                if (group != null) group.BorderColor = oldPalette.MapBackground(group.BorderColor, newPalette);
+                RoundedInputPanel input = control as RoundedInputPanel;
+                if (input != null) input.BorderColor = oldPalette.MapBackground(input.BorderColor, newPalette);
+                RoundedProgressBar progress = control as RoundedProgressBar;
+                if (progress != null)
                 {
-                    ListViewItem item = list.Items[i];
-                    item.ForeColor = oldPalette.MapForeground(item.ForeColor, newPalette);
-                    for (int j = 0; j < item.SubItems.Count; j++)
-                        item.SubItems[j].ForeColor = oldPalette.MapForeground(item.SubItems[j].ForeColor, newPalette);
+                    progress.FillColor = oldPalette.MapForeground(progress.FillColor, newPalette);
+                    progress.TrackColor = oldPalette.MapBackground(progress.TrackColor, newPalette);
                 }
             }
+            catch { }
+
+            try
+            {
+                Button button = control as Button;
+                if (button != null)
+                {
+                    button.FlatAppearance.BorderColor = oldPalette.MapBackground(button.FlatAppearance.BorderColor, newPalette);
+                    button.FlatAppearance.MouseOverBackColor = oldPalette.MapBackground(button.FlatAppearance.MouseOverBackColor, newPalette);
+                    button.FlatAppearance.MouseDownBackColor = oldPalette.MapBackground(button.FlatAppearance.MouseDownBackColor, newPalette);
+                }
+            }
+            catch { }
+
+            try
+            {
+                LinkLabel link = control as LinkLabel;
+                if (link != null)
+                {
+                    link.LinkColor = oldPalette.MapForeground(link.LinkColor, newPalette);
+                    link.ActiveLinkColor = oldPalette.MapForeground(link.ActiveLinkColor, newPalette);
+                    link.VisitedLinkColor = oldPalette.MapForeground(link.VisitedLinkColor, newPalette);
+                }
+            }
+            catch { }
+
+            try
+            {
+                ListView list = control as ListView;
+                if (list != null)
+                {
+                    for (int i = 0; i < list.Items.Count; i++)
+                    {
+                        ListViewItem item = list.Items[i];
+                        item.ForeColor = oldPalette.MapForeground(item.ForeColor, newPalette);
+                        for (int j = 0; j < item.SubItems.Count; j++)
+                            item.SubItems[j].ForeColor = oldPalette.MapForeground(item.SubItems[j].ForeColor, newPalette);
+                    }
+                }
+            }
+            catch { }
 
             for (int i = 0; i < control.Controls.Count; i++)
                 ApplyColors(control.Controls[i], oldPalette, newPalette);
@@ -400,7 +424,9 @@ namespace ConverterUnified
                 {
                     if (_form.InvokeRequired)
                     {
-                        _form.BeginInvoke((MethodInvoker)delegate { ApplyPalette(next); });
+                        // Coalesce delayed cross-thread notifications against the latest
+                        // palette so an older queued request cannot undo a newer toggle.
+                        _form.BeginInvoke((MethodInvoker)delegate { ApplyPalette(Current); });
                         return;
                     }
                 }
@@ -412,7 +438,7 @@ namespace ConverterUnified
                 _appliedPalette = next;
                 RoundedControlStyler.RefreshRoundedGeometry(_form);
                 RoundedWindowHelper.Refresh(_form);
-                _form.Invalidate(true);
+                _form.Refresh();
             }
 
             private void OnFormClosed(object sender, FormClosedEventArgs e) { Dispose(); }

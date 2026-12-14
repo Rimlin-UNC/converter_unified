@@ -450,12 +450,17 @@ namespace ConverterUnified
                     string originalTheme = RoundedUiTheme.Mode;
                     try
                     {
-                        RoundedUiTheme.SetMode("light");
-                        if (!form.VerifyThemeColorsForSmokeTest())
-                            throw new InvalidOperationException("Light palette was not propagated to the main form.");
-                        RoundedUiTheme.SetMode("dark");
-                        if (!form.VerifyThemeColorsForSmokeTest())
-                            throw new InvalidOperationException("Dark palette was not propagated to the main form.");
+                        string[] themeCycle = { "light", "dark", "light", "dark", "light" };
+                        for (int i = 0; i < themeCycle.Length; i++)
+                        {
+                            RoundedUiTheme.SetMode(themeCycle[i]);
+                            if (!form.VerifyThemeColorsForSmokeTest())
+                            {
+                                throw new InvalidOperationException(string.Format(
+                                    "Theme palette was not fully propagated after switching to {0} (cycle {1}).",
+                                    themeCycle[i], i + 1));
+                            }
+                        }
                     }
                     finally
                     {

@@ -1,6 +1,6 @@
-# Конвертер документов для Windows (`Converter Unified v7.9.20`)
+# Конвертер документов для Windows (`Converter Unified v7.9.21`)
 
-> **Android 7.9.20:** отдельный нативный проект доступен в [`android/`](android/). Android-приложение и [`руководство Android 7.9.20`](android/README.md) синхронизированы с основной версией; добавлены пакетные операции JPEG/PNG. Android сохраняет основные сценарии PDF, Markdown и OCR, но не заменяет Windows-версию полностью: в частности, не использует Microsoft Word COM и не читает бинарный `.doc`.
+> **Android 7.9.21:** отдельный нативный проект доступен в [`android/`](android/). Android-приложение и [`руководство Android 7.9.21`](android/README.md) синхронизированы с основной версией; добавлены пакетные операции JPEG/PNG. Android сохраняет основные сценарии PDF, Markdown и OCR, но не заменяет Windows-версию полностью: в частности, не использует Microsoft Word COM и не читает бинарный `.doc`.
 
 **Готовый `.exe` (Python не нужен):** доступны три варианта сборки:
 - **`ConverterUnified-native.exe`** *(**~4.0–4.3 МБ** один файл, старт **~0.1 с**, рекомендуется)* — нативное Windows-приложение на C# (`.NET Framework 4.8` WinForms + CLI, исходники в `native/`) со встроенным Google Chrome `pdfium.dll`, нативными галочками и **перетаскиванием (Drag-and-Drop)** файлов/папок прямо в окно. Собирается за 3 секунды встроенным в Windows `csc.exe` (без Visual Studio и Python): `.\native\build-native.ps1`. Вариант `-SkipPdfium` весит **~120 КБ**.
@@ -8,7 +8,7 @@
 - **`ConverterUnified-portable-windows-x64.zip`** — быстрая `--onedir` Python-сборка (`ConverterUnified\ConverterUnified.exe` + `_internal\`) + `setup-ocr.ps1` + скрипты меню «Отправить».
 - **Двойной клик** (или перетаскивание файлов/папок на `.exe`) открывает **графический интерфейс (GUI)**: по умолчанию выбран режим **«Word / RTF → PDF (скан)»** (`scan`, создаёт `*_скан.pdf`); при выборе папок и отдельных файлов открывается **таблица с галочками**, кнопками «Выбрать все» / «Снять все», фильтром «Только подходящие для режима» и поиском — обрабатываются только отмеченные файлы. При несовпадении формата файлов и режима окно подсвечивает статус и предлагает в один клик переключить режим.
 - **Инструкция внутри приложения:** отдельное прокручиваемое окно для нативной и Python-версии; открывается кнопкой «Инструкция» или `F1`. В ней пошагово описаны режимы, выбор файлов, OCR и сохранность оригиналов; схемы интерфейса помечены цифрами. Версия инструкции: **1.1**.
-- **Обновлённый нативный интерфейс:** сохранена компоновка в стиле v4.7.3 и добавлены DPI-aware скруглённые окна/карточки/контролы. Светлую/тёмную тему можно переключить в шапке; выбор сохраняется, основной текст контрастный (белый на тёмном фоне, чёрный на светлом), High Contrast Windows имеет приоритет. Детали и ручной чек-лист для Win10/Win11, DPI, доступности и GDI/USER-ресурсов — в [`native/README.md`](native/README.md#скруглённый-интерфейс-winforms) и [`native/ROUNDED_UI_TEST_CHECKLIST.md`](native/ROUNDED_UI_TEST_CHECKLIST.md).
+- **Обновлённый нативный интерфейс:** сохранена компоновка в стиле v4.7.3 и добавлены DPI-aware скруглённые окна/карточки/контролы. Светлую/тёмную тему можно переключить в шапке; текст и подписи обновляются сразу при переходе между темами, выбор сохраняется, основной текст контрастный (белый на тёмном фоне, чёрный на светлом), High Contrast Windows имеет приоритет. На достаточно широком стартовом окне режимы JPEG/PNG видны сразу; на небольших экранах и при крупном масштабе доступна прокрутка. Детали и ручной чек-лист для Win10/Win11, DPI, доступности и GDI/USER-ресурсов — в [`native/README.md`](native/README.md#скруглённый-интерфейс-winforms) и [`native/ROUNDED_UI_TEST_CHECKLIST.md`](native/ROUNDED_UI_TEST_CHECKLIST.md).
 - **Запуск с флагами** работает как быстрый **CLI** с полноценным выводом и кодами возврата:
   ```powershell
   .\ConverterUnified-native.exe --version
@@ -19,7 +19,7 @@
 - **Для OCR (распознавания сканов)** при необходимости запустите `.\setup-ocr.ps1` (приложен в релизе). Для текстовых документов Tesseract не нужен.
 - **Локальная сборка `.exe` на Windows** (если не используется GitHub Actions):
   - только нативный ~4 МБ C# `.exe` (Python не нужен): `.\native\build-native.ps1` или `.\scripts\build-windows.ps1 -Mode native`
-  - все 3 сборки + unit/smoke/parity-проверки + бенчмарк: `.\scripts\build-windows.ps1 -InstallDeps -Benchmark` (добавьте `-PublishTag v7.9.20` для публикации в Releases). Полный режим включает проверку темы WinForms и семантическое сравнение Python/native CLI.
+  - все 3 сборки + unit/smoke/parity-проверки + бенчмарк: `.\scripts\build-windows.ps1 -InstallDeps -Benchmark` (добавьте `-PublishTag v7.9.21` для публикации в Releases). Полный режим включает проверку темы WinForms и семантическое сравнение Python/native CLI.
   - тестовые зависимости: `pip install -r requirements-test.txt`; для сборки Python EXE: `pip install -r requirements-build.txt`. В скрипте сборки их устанавливает `-InstallDeps`.
   - опциональные тяжёлые Python-пакеты (`numpy`, `opencv-python-headless`, `markitdown`, `python-docx`): `pip install -r requirements-extra.txt` (и `-IncludeExtras` для PyInstaller).
 - **Бенчмарк качества OCR (CER / WER / мс на страницу):** `python benchmarks/ocr_benchmark.py` (подробнее — `benchmarks/README.md`).
