@@ -36,6 +36,10 @@ namespace ConverterUnified
             "--ocr-dpi", "--ocr-lang", "--force-ocr", "--output", "-o", "--keep-tree",
             "--no-overwrite", "--no-cache", "--recursive", "-r", "--merge-name",
             "--threads", "-j", "--report", "--estimate", "--image-format", "--image-quality",
+            "--image-max-side", "--image-percent", "--image-width", "--image-height",
+            "--image-name-template", "--image-start-number", "--image-dpi",
+            "--image-watermark-text", "--image-watermark-file", "--image-watermark-position",
+            "--image-watermark-opacity", "--image-watermark-scale",
             "--install-sendto", "--remove-sendto"
         };
 
@@ -277,6 +281,92 @@ namespace ConverterUnified
                             throw new ArgumentException("--image-quality должен быть от 1 до 100");
                         continue;
                     }
+                    if (a == "--image-max-side")
+                    {
+                        opts.ImageMaxSide = ParseInt(RequireValue(args, ref i, a), 0);
+                        if (opts.ImageMaxSide < 1)
+                            throw new ArgumentException("--image-max-side должен быть больше нуля");
+                        continue;
+                    }
+                    if (a == "--image-percent")
+                    {
+                        opts.ImagePercent = ParseInt(RequireValue(args, ref i, a), 0);
+                        if (opts.ImagePercent < 1 || opts.ImagePercent > 100)
+                            throw new ArgumentException("--image-percent должен быть от 1 до 100");
+                        continue;
+                    }
+                    if (a == "--image-width")
+                    {
+                        opts.ImageWidth = ParseInt(RequireValue(args, ref i, a), 0);
+                        if (opts.ImageWidth < 1)
+                            throw new ArgumentException("--image-width должен быть больше нуля");
+                        continue;
+                    }
+                    if (a == "--image-height")
+                    {
+                        opts.ImageHeight = ParseInt(RequireValue(args, ref i, a), 0);
+                        if (opts.ImageHeight < 1)
+                            throw new ArgumentException("--image-height должен быть больше нуля");
+                        continue;
+                    }
+                    if (a == "--image-name-template")
+                    {
+                        string tpl = RequireValue(args, ref i, a);
+                        if (tpl.Trim().Length == 0)
+                            throw new ArgumentException("--image-name-template не может быть пустым");
+                        opts.ImageNameTemplate = tpl;
+                        continue;
+                    }
+                    if (a == "--image-start-number")
+                    {
+                        opts.ImageStartNumber = ParseInt(RequireValue(args, ref i, a), opts.ImageStartNumber);
+                        if (opts.ImageStartNumber < 0)
+                            throw new ArgumentException("--image-start-number не может быть отрицательным");
+                        continue;
+                    }
+                    if (a == "--image-dpi")
+                    {
+                        opts.ImageDpi = ParseInt(RequireValue(args, ref i, a), 0);
+                        if (opts.ImageDpi != 0 && (opts.ImageDpi < 24 || opts.ImageDpi > 1200))
+                            throw new ArgumentException("--image-dpi должен быть от 24 до 1200");
+                        continue;
+                    }
+                    if (a == "--image-watermark-text")
+                    {
+                        opts.ImageWatermarkText = RequireValue(args, ref i, a);
+                        continue;
+                    }
+                    if (a == "--image-watermark-file")
+                    {
+                        string wmFile = RequireValue(args, ref i, a);
+                        if (!File.Exists(wmFile))
+                            throw new ArgumentException("--image-watermark-file не найден: " + wmFile);
+                        opts.ImageWatermarkFile = wmFile;
+                        continue;
+                    }
+                    if (a == "--image-watermark-position")
+                    {
+                        string pos = RequireValue(args, ref i, a).ToLowerInvariant();
+                        if (pos != "tl" && pos != "tc" && pos != "tr" && pos != "ml" && pos != "mc" &&
+                            pos != "mr" && pos != "bl" && pos != "bc" && pos != "br")
+                            throw new ArgumentException("--image-watermark-position должен быть одним из tl, tc, tr, ml, mc, mr, bl, bc, br");
+                        opts.ImageWatermarkPosition = pos;
+                        continue;
+                    }
+                    if (a == "--image-watermark-opacity")
+                    {
+                        opts.ImageWatermarkOpacity = ParseInt(RequireValue(args, ref i, a), opts.ImageWatermarkOpacity);
+                        if (opts.ImageWatermarkOpacity < 0 || opts.ImageWatermarkOpacity > 100)
+                            throw new ArgumentException("--image-watermark-opacity должен быть от 0 до 100");
+                        continue;
+                    }
+                    if (a == "--image-watermark-scale")
+                    {
+                        opts.ImageWatermarkScale = ParseInt(RequireValue(args, ref i, a), 0);
+                        if (opts.ImageWatermarkScale < 0 || opts.ImageWatermarkScale > 100)
+                            throw new ArgumentException("--image-watermark-scale должен быть от 0 до 100");
+                        continue;
+                    }
                     if (a == "--intensity")
                     {
                         opts.Intensity = ParseDouble(RequireValue(args, ref i, a), opts.Intensity);
@@ -378,6 +468,16 @@ namespace ConverterUnified
             catch (ArgumentException ex)
             {
                 Console.Error.WriteLine("Ошибка параметров: " + ex.Message);
+                return 2;
+            }
+
+            int resizeKinds = 0;
+            if (opts.ImageMaxSide > 0) resizeKinds++;
+            if (opts.ImagePercent > 0) resizeKinds++;
+            if (opts.ImageWidth > 0 || opts.ImageHeight > 0) resizeKinds++;
+            if (resizeKinds > 1)
+            {
+                Console.Error.WriteLine("Ошибка параметров: укажите что-то одно из --image-max-side, --image-percent, --image-width/--image-height.");
                 return 2;
             }
 
@@ -540,6 +640,17 @@ namespace ConverterUnified
             Console.WriteLine("  --quality <15..95>                        Качество JPEG PDF (по умолч.: 55)");
             Console.WriteLine("  --image-format jpeg|png                    Формат результата image-convert");
             Console.WriteLine("  --image-quality <1..100>                   Качество JPEG изображений (по умолч.: 85)");
+            Console.WriteLine("  --image-max-side <px>                      Уменьшить изображение до длинной стороны");
+            Console.WriteLine("  --image-percent <1..100>                   Масштабировать изображение в процентах");
+            Console.WriteLine("  --image-width / --image-height <px>        Сторона результата (пропорции сохраняются)");
+            Console.WriteLine("  --image-name-template <шаблон>             * имя, $P папка, $Y $M $D $H $N $S дата, # номер");
+            Console.WriteLine("  --image-start-number <N>                   Начальный номер для # (по умолч.: 1)");
+            Console.WriteLine("  --image-dpi <24..1200>                     DPI результата для JPEG/PNG");
+            Console.WriteLine("  --image-watermark-text <текст>             Текст водяного знака");
+            Console.WriteLine("  --image-watermark-file <logo.png>          PNG-логотип водяного знака");
+            Console.WriteLine("  --image-watermark-position <tl..br>        Позиция водяного знака (по умолч.: br)");
+            Console.WriteLine("  --image-watermark-opacity <0..100>         Прозрачность водяного знака (по умолч.: 60)");
+            Console.WriteLine("  --image-watermark-scale <0..100>           Размер водяного знака в % (0 — авто)");
             Console.WriteLine("  --intensity <0..1>                        Сила эффекта скана (по умолч.: 0.25)");
             Console.WriteLine("  --color / --grayscale                     Цветной или ч/б скан");
             Console.WriteLine("  --rotate <градусы>                        Случайный поворот ±° (по умолч.: 0)");

@@ -11,7 +11,7 @@ namespace ConverterUnified
     internal static class AppConstants
     {
         public const string AppName = "Converter Unified";
-        public const string Version = "7.9.21";
+        public const string Version = "7.9.22";
         public const string DefaultMode = "word";
         public const string DefaultWordMode = "scan";
         public const int DefaultDpi = 150;
@@ -70,7 +70,7 @@ namespace ConverterUnified
             @"(_сжатый|_скан_\d+KB|_объединённый(_скан)?|_merged(_scan)?|_стр_\d+(-\d+)?)\.pdf$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
         public static readonly Regex GeneratedImageRegex = new Regex(
-            @"_(сжатый|jpg|png)\.(jpg|jpeg|png)$",
+            @"_(сжатый|jpg|png)(_\d+)?\.(jpg|jpeg|png)$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         public static string ClassifyExtension(string path)
@@ -224,6 +224,10 @@ namespace ConverterUnified
         public double AvgCharsPerPage { get; set; }
         public double PageAreaRatio { get; set; }
         public long EmbeddedMediaBytes { get; set; }
+        public int ImageWidth { get; set; }
+        public int ImageHeight { get; set; }
+        public bool ImageIsPng { get; set; }
+        public bool ImageIsGraphic { get; set; }
 
         public FileItem()
         {
@@ -238,6 +242,10 @@ namespace ConverterUnified
             PageCount = 1;
             AvgCharsPerPage = 1600.0;
             PageAreaRatio = 1.0;
+            ImageWidth = 0;
+            ImageHeight = 0;
+            ImageIsPng = false;
+            ImageIsGraphic = false;
         }
     }
 
@@ -267,6 +275,18 @@ namespace ConverterUnified
         public string ReportPath { get; set; }
         public string ImageFormat { get; set; }
         public int ImageQuality { get; set; }
+        public int ImageMaxSide { get; set; }
+        public int ImagePercent { get; set; }
+        public int ImageWidth { get; set; }
+        public int ImageHeight { get; set; }
+        public string ImageNameTemplate { get; set; }
+        public int ImageStartNumber { get; set; }
+        public int ImageDpi { get; set; }
+        public string ImageWatermarkText { get; set; }
+        public string ImageWatermarkFile { get; set; }
+        public string ImageWatermarkPosition { get; set; }
+        public int ImageWatermarkOpacity { get; set; }
+        public int ImageWatermarkScale { get; set; }
 
         public BatchOptions()
         {
@@ -294,6 +314,18 @@ namespace ConverterUnified
             ReportPath = string.Empty;
             ImageFormat = "jpeg";
             ImageQuality = 85;
+            ImageMaxSide = 0;
+            ImagePercent = 0;
+            ImageWidth = 0;
+            ImageHeight = 0;
+            ImageNameTemplate = string.Empty;
+            ImageStartNumber = 1;
+            ImageDpi = 0;
+            ImageWatermarkText = string.Empty;
+            ImageWatermarkFile = string.Empty;
+            ImageWatermarkPosition = "br";
+            ImageWatermarkOpacity = 60;
+            ImageWatermarkScale = 0;
         }
 
         public void ApplyPreset(ScanPreset preset)
@@ -309,11 +341,16 @@ namespace ConverterUnified
         {
             string payload = string.Format(
                 System.Globalization.CultureInfo.InvariantCulture,
-                "m={0}|wm={1}|dpi={2}|q={3}|int={4:0.###}|gray={5}|rot={6:0.###}|pg={7}|st={8}|sp={9}|odpi={10}|ol={11}|focr={12}|out={13}|kt={14}|imgFmt={15}|imgQ={16}|app={17}|cacheRev={18}",
+                "m={0}|wm={1}|dpi={2}|q={3}|int={4:0.###}|gray={5}|rot={6:0.###}|pg={7}|st={8}|sp={9}|odpi={10}|ol={11}|focr={12}|out={13}|kt={14}|imgFmt={15}|imgQ={16}|imgSide={17}|imgPct={18}|imgW={19}|imgH={20}|imgTpl={21}|imgStart={22}|imgDpi={23}|imgWmT={24}|imgWmF={25}|imgWmP={26}|imgWmO={27}|imgWmS={28}|app={29}|cacheRev={30}",
                 Mode, WordMode, Dpi, Quality, Intensity, Grayscale, MaxRotateDeg,
                 PageRange ?? string.Empty, StampText ?? string.Empty, SplitEvery,
                 OcrDpi, OcrLang, ForceOcr, OutputDir ?? string.Empty, KeepTree,
-                ImageFormat ?? "jpeg", ImageQuality, AppConstants.Version, AppConstants.CacheAlgorithmRevision);
+                ImageFormat ?? "jpeg", ImageQuality,
+                ImageMaxSide, ImagePercent, ImageWidth, ImageHeight,
+                ImageNameTemplate ?? string.Empty, ImageStartNumber, ImageDpi,
+                ImageWatermarkText ?? string.Empty, ImageWatermarkFile ?? string.Empty,
+                ImageWatermarkPosition ?? "br", ImageWatermarkOpacity, ImageWatermarkScale,
+                AppConstants.Version, AppConstants.CacheAlgorithmRevision);
             using (SHA256 sha = SHA256.Create())
             {
                 byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(payload));

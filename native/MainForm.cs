@@ -116,6 +116,20 @@ namespace ConverterUnified
         private Label _lblImageFormat;
         private ComboBox _cbImageFormat;
         private NumericUpDown _numImageQuality;
+        private Label _lblImageResizeMode;
+        private ComboBox _cbImageResizeMode;
+        private NumericUpDown _numImageResizeValue;
+        private Label _lblImageNameTemplate;
+        private TextBox _txtImageNameTemplate;
+        private Label _lblImageStartNumber;
+        private NumericUpDown _numImageStartNumber;
+        private Label _lblImageWatermark;
+        private TextBox _txtImageWatermark;
+        private Label _lblImageWmPos;
+        private ComboBox _cbImageWatermarkPos;
+        private Label _lblImageWmOpacity;
+        private NumericUpDown _numImageWatermarkOpacity;
+        private Label _lblImageHint;
 
         private GroupBox _grpMd;
         private TextBox _txtOcrLang;
@@ -1162,18 +1176,66 @@ namespace ConverterUnified
             _settingsHost.Controls.Add(_grpPdfRange);
 
             // 4. Сжатие и конвертация изображений
-            _grpImage = MakeGroup("Изображения JPEG / PNG", grpW, 108);
+            _grpImage = MakeGroup("Изображения JPEG / PNG", grpW, 312);
             _lblImageFormat = new Label { Text = "Выходной формат:", Location = new Point(12, 25), AutoSize = true };
             _grpImage.Controls.Add(_lblImageFormat);
             _cbImageFormat = new ComboBox { Location = new Point(132, 22), Width = 138, DropDownStyle = ComboBoxStyle.DropDownList };
             _cbImageFormat.Items.AddRange(new object[] { "JPEG", "PNG" });
             _cbImageFormat.SelectedIndex = 0;
-            _cbImageFormat.SelectedIndexChanged += delegate { UpdateSettingsVisibility(); };
+            _cbImageFormat.SelectedIndexChanged += delegate { UpdateSettingsVisibility(); UpdateSizeEstimate(); };
             _grpImage.Controls.Add(_cbImageFormat);
             _grpImage.Controls.Add(new Label { Text = "Качество JPEG:", Location = new Point(12, 55), AutoSize = true });
             _numImageQuality = new NumericUpDown { Location = new Point(132, 52), Width = 138, Minimum = 1, Maximum = 100, Value = 85 };
+            _numImageQuality.ValueChanged += delegate { UpdateSizeEstimate(); };
             _grpImage.Controls.Add(_numImageQuality);
-            _grpImage.Controls.Add(new Label { Text = "PNG без потерь; экономия не гарантируется.", Location = new Point(12, 80), AutoSize = true, ForeColor = _textMuted });
+
+            _lblImageResizeMode = new Label { Text = "Уменьшить размер:", Location = new Point(12, 85), AutoSize = true };
+            _grpImage.Controls.Add(_lblImageResizeMode);
+            _cbImageResizeMode = new ComboBox { Location = new Point(132, 82), Width = 82, DropDownStyle = ComboBoxStyle.DropDownList };
+            _cbImageResizeMode.Items.AddRange(new object[] { "не менять", "длинная сторона", "проценты", "ширина", "высота" });
+            _cbImageResizeMode.SelectedIndex = 0;
+            _cbImageResizeMode.SelectedIndexChanged += delegate { UpdateSettingsVisibility(); UpdateSizeEstimate(); };
+            _grpImage.Controls.Add(_cbImageResizeMode);
+            _numImageResizeValue = new NumericUpDown { Location = new Point(218, 82), Width = 52, Minimum = 0, Maximum = 100000, Value = 0 };
+            _numImageResizeValue.ValueChanged += delegate { UpdateSizeEstimate(); };
+            _grpImage.Controls.Add(_numImageResizeValue);
+
+            _lblImageNameTemplate = new Label { Text = "Шаблон имени:", Location = new Point(12, 113), AutoSize = true };
+            _grpImage.Controls.Add(_lblImageNameTemplate);
+            _txtImageNameTemplate = new TextBox { Location = new Point(132, 110), Width = 138 };
+            _lblImageStartNumber = new Label { Text = "Начальный №:", Location = new Point(12, 141), AutoSize = true };
+            _grpImage.Controls.Add(_lblImageStartNumber);
+            _numImageStartNumber = new NumericUpDown { Location = new Point(132, 138), Width = 60, Minimum = 0, Maximum = 999999, Value = 1 };
+            _grpImage.Controls.Add(_numImageStartNumber);
+            _grpImage.Controls.Add(_txtImageNameTemplate);
+
+            _lblImageWatermark = new Label { Text = "Водяной знак:", Location = new Point(12, 169), AutoSize = true };
+            _grpImage.Controls.Add(_lblImageWatermark);
+            _txtImageWatermark = new TextBox { Location = new Point(132, 166), Width = 138 };
+            _txtImageWatermark.TextChanged += delegate { UpdateSizeEstimate(); };
+            _txtImageNameTemplate.TextChanged += delegate { UpdateSizeEstimate(); };
+            _grpImage.Controls.Add(_txtImageWatermark);
+            _lblImageWmPos = new Label { Text = "Позиция:", Location = new Point(12, 197), AutoSize = true };
+            _grpImage.Controls.Add(_lblImageWmPos);
+            _cbImageWatermarkPos = new ComboBox { Location = new Point(132, 194), Width = 60, DropDownStyle = ComboBoxStyle.DropDownList };
+            _cbImageWatermarkPos.Items.AddRange(new object[] { "tl", "tc", "tr", "ml", "mc", "mr", "bl", "bc", "br" });
+            _cbImageWatermarkPos.SelectedIndex = 8;
+            _grpImage.Controls.Add(_cbImageWatermarkPos);
+            _lblImageWmOpacity = new Label { Text = "Прозрачность %:", Location = new Point(12, 225), AutoSize = true };
+            _grpImage.Controls.Add(_lblImageWmOpacity);
+            _numImageWatermarkOpacity = new NumericUpDown { Location = new Point(132, 222), Width = 60, Minimum = 0, Maximum = 100, Value = 60 };
+            _grpImage.Controls.Add(_numImageWatermarkOpacity);
+            _lblImageHint = new Label
+            {
+                Text = "Токены: * имя, $P папка, $Y $M $D $H $N $S дата, # номер.",
+                Location = new Point(12, 250),
+                AutoSize = false,
+                Size = new Size(grpW - 24, 30),
+                ForeColor = _textMuted,
+                Font = new Font("Segoe UI", 7.6f)
+            };
+            _grpImage.Controls.Add(_lblImageHint);
+            _grpImage.Controls.Add(new Label { Text = "PNG без потерь; экономия не гарантируется.", Location = new Point(12, 284), AutoSize = true, ForeColor = _textMuted });
             _settingsHost.Controls.Add(_grpImage);
 
             // 5. Markdown / OCR
@@ -1283,6 +1345,43 @@ namespace ConverterUnified
                 _chkForceOcr.Checked = s.ForceOcr;
                 _txtOutputDir.Text = s.OutputDir ?? string.Empty;
                 _chkKeepTree.Checked = s.KeepTree;
+                if (_cbImageFormat != null)
+                {
+                    _cbImageFormat.SelectedIndex = string.Equals(s.ImageFormat, "png", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+                }
+                if (_numImageQuality != null)
+                {
+                    _numImageQuality.Value = Math.Max(_numImageQuality.Minimum, Math.Min(_numImageQuality.Maximum, s.ImageQuality > 0 ? s.ImageQuality : 85));
+                }
+                if (_cbImageResizeMode != null)
+                {
+                    int rIdx = 0;
+                    string rm = s.ImageResizeMode ?? "none";
+                    if (rm == "max_side") rIdx = 1;
+                    else if (rm == "percent") rIdx = 2;
+                    else if (rm == "width") rIdx = 3;
+                    else if (rm == "height") rIdx = 4;
+                    _cbImageResizeMode.SelectedIndex = rIdx;
+                }
+                if (_numImageResizeValue != null)
+                {
+                    _numImageResizeValue.Value = Math.Max(_numImageResizeValue.Minimum, Math.Min(_numImageResizeValue.Maximum, s.ImageResizeValue));
+                }
+                if (_txtImageNameTemplate != null) _txtImageNameTemplate.Text = s.ImageNameTemplate ?? string.Empty;
+                if (_numImageStartNumber != null)
+                {
+                    _numImageStartNumber.Value = Math.Max(_numImageStartNumber.Minimum, Math.Min(_numImageStartNumber.Maximum, s.ImageStartNumber));
+                }
+                if (_txtImageWatermark != null) _txtImageWatermark.Text = s.ImageWatermarkText ?? string.Empty;
+                if (_cbImageWatermarkPos != null)
+                {
+                    int wpIdx = _cbImageWatermarkPos.Items.IndexOf((s.ImageWatermarkPos ?? "br").ToLowerInvariant());
+                    _cbImageWatermarkPos.SelectedIndex = wpIdx >= 0 ? wpIdx : 8;
+                }
+                if (_numImageWatermarkOpacity != null)
+                {
+                    _numImageWatermarkOpacity.Value = Math.Max(_numImageWatermarkOpacity.Minimum, Math.Min(_numImageWatermarkOpacity.Maximum, s.ImageWatermarkOpacity));
+                }
                 _chkUseCache.Checked = !s.NoCache;
                 _chkRecursive.Checked = s.Recursive;
                 _numThreads.Value = ClampDecimal(s.Threads > 0 ? s.Threads : 2, _numThreads);
@@ -1394,6 +1493,16 @@ namespace ConverterUnified
             s.ForceOcr = _chkForceOcr.Checked;
             s.OutputDir = _txtOutputDir.Text.Trim();
             s.KeepTree = _chkKeepTree.Checked;
+            s.ImageFormat = _cbImageFormat != null && _cbImageFormat.SelectedIndex == 1 ? "png" : "jpeg";
+            s.ImageQuality = _numImageQuality != null ? (int)_numImageQuality.Value : 85;
+            s.ImageResizeMode = GetImageResizeMode();
+            s.ImageResizeValue = _numImageResizeValue != null ? (int)_numImageResizeValue.Value : 0;
+            s.ImageNameTemplate = _txtImageNameTemplate != null ? _txtImageNameTemplate.Text.Trim() : string.Empty;
+            s.ImageStartNumber = _numImageStartNumber != null ? (int)_numImageStartNumber.Value : 1;
+            s.ImageWatermarkText = _txtImageWatermark != null ? _txtImageWatermark.Text.Trim() : string.Empty;
+            s.ImageWatermarkPos = _cbImageWatermarkPos != null && _cbImageWatermarkPos.SelectedItem != null
+                ? Convert.ToString(_cbImageWatermarkPos.SelectedItem) : "br";
+            s.ImageWatermarkOpacity = _numImageWatermarkOpacity != null ? (int)_numImageWatermarkOpacity.Value : 60;
             s.NoCache = !_chkUseCache.Checked;
             s.Recursive = _chkRecursive.Checked;
             s.Threads = (int)_numThreads.Value;
@@ -2043,6 +2152,19 @@ namespace ConverterUnified
             return o;
         }
 
+        private string GetImageResizeMode()
+        {
+            if (_cbImageResizeMode == null) return "none";
+            switch (_cbImageResizeMode.SelectedIndex)
+            {
+                case 1: return "max_side";
+                case 2: return "percent";
+                case 3: return "width";
+                case 4: return "height";
+                default: return "none";
+            }
+        }
+
         private string GetSelectedWordMode()
         {
             if (_rbWordSimple.Checked) return "simple";
@@ -2076,6 +2198,18 @@ namespace ConverterUnified
             o.MergeName = _currentMode == "merge" ? _txtMergePdfName.Text.Trim() : _txtMergeName.Text.Trim();
             o.ImageFormat = _cbImageFormat != null && _cbImageFormat.SelectedIndex == 1 ? "png" : "jpeg";
             o.ImageQuality = _numImageQuality != null ? (int)_numImageQuality.Value : 85;
+            int resizeValue = _numImageResizeValue != null ? (int)_numImageResizeValue.Value : 0;
+            string resizeMode = GetImageResizeMode();
+            o.ImageMaxSide = resizeMode == "max_side" && resizeValue > 0 ? resizeValue : 0;
+            o.ImagePercent = resizeMode == "percent" && resizeValue > 0 && resizeValue <= 100 ? resizeValue : 0;
+            o.ImageWidth = resizeMode == "width" && resizeValue > 0 ? resizeValue : 0;
+            o.ImageHeight = resizeMode == "height" && resizeValue > 0 ? resizeValue : 0;
+            o.ImageNameTemplate = _txtImageNameTemplate != null ? _txtImageNameTemplate.Text.Trim() : string.Empty;
+            o.ImageStartNumber = _numImageStartNumber != null ? (int)_numImageStartNumber.Value : 1;
+            o.ImageWatermarkText = _txtImageWatermark != null ? _txtImageWatermark.Text.Trim() : string.Empty;
+            o.ImageWatermarkPosition = _cbImageWatermarkPos != null && _cbImageWatermarkPos.SelectedItem != null
+                ? Convert.ToString(_cbImageWatermarkPos.SelectedItem) : "br";
+            o.ImageWatermarkOpacity = _numImageWatermarkOpacity != null ? (int)_numImageWatermarkOpacity.Value : 60;
             return o;
         }
 

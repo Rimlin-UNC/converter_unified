@@ -53,6 +53,15 @@ namespace ConverterUnified
         public bool NoCache { get; set; }
         public string OutputDir { get; set; }
         public string StampText { get; set; }
+        public string ImageFormat { get; set; }
+        public int ImageQuality { get; set; }
+        public string ImageResizeMode { get; set; }
+        public int ImageResizeValue { get; set; }
+        public string ImageNameTemplate { get; set; }
+        public int ImageStartNumber { get; set; }
+        public string ImageWatermarkText { get; set; }
+        public string ImageWatermarkPos { get; set; }
+        public int ImageWatermarkOpacity { get; set; }
         public int WindowWidth { get; set; }
         public int WindowHeight { get; set; }
         public string ThemeMode { get; set; }
@@ -75,6 +84,15 @@ namespace ConverterUnified
             NoCache = false;
             OutputDir = string.Empty;
             StampText = string.Empty;
+            ImageFormat = "jpeg";
+            ImageQuality = 85;
+            ImageResizeMode = "none";
+            ImageResizeValue = 0;
+            ImageNameTemplate = string.Empty;
+            ImageStartNumber = 1;
+            ImageWatermarkText = string.Empty;
+            ImageWatermarkPos = "br";
+            ImageWatermarkOpacity = 60;
             WindowWidth = 1120;
             WindowHeight = 770;
             ThemeMode = "system";

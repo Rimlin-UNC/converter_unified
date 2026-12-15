@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Calendar
+import java.util.Locale
 
 class FileSupportTest {
     @Test
@@ -31,5 +33,20 @@ class FileSupportTest {
         assertEquals("report_2.pdf", FileSupport.uniqueName("report.pdf", setOf("report.pdf", "report_1.pdf")))
         assertEquals("report_1.pdf", FileSupport.uniqueName("report.pdf", setOf("report.pdf")))
         assertEquals("my_file", FileSupport.safeStem("my/file.docx"))
+    }
+
+    @Test
+    fun imageNameTemplateRendersFastStoneTokensAndSanitizesWindowsSpecials() {
+        val takenAt = Calendar.getInstance(Locale.US).apply {
+            set(2025, Calendar.MARCH, 7, 9, 5, 4)
+            set(Calendar.MILLISECOND, 0)
+        }.time
+        val rendered = ImageProcessor.renderNameTemplate("foto_\$Y\$M\$D_\$H\$N\$S_##", "IMG 001.jpg", 2, 1, takenAt)
+        assertEquals("foto_20250307_090504_03", rendered)
+        assertEquals("IMG 001", ImageProcessor.renderNameTemplate("*", "IMG 001.jpg", 0, 1, takenAt))
+        assertEquals("a_b", ImageProcessor.renderNameTemplate("a<>:\"/\\|?b", "x.jpg", 0, 1, takenAt))
+        assertEquals("image", ImageProcessor.renderNameTemplate("   ", "x.jpg", 0, 1, takenAt))
+        assertEquals("_CON", ImageProcessor.renderNameTemplate("CON", "x.jpg", 0, 1, takenAt))
+        assertTrue(ImageProcessor.renderNameTemplate("#".repeat(200), "x.jpg", 0, 1, takenAt).length <= 120)
     }
 }

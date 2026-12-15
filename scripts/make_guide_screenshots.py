@@ -157,13 +157,14 @@ def draw_python(app_version: str):
         y += 21
     d.line((420, 432, 420, 612), fill=LINE, width=2)
     label(d, (448, 438), "ПАРАМЕТРЫ РЕЖИМА", 12, MUTED, True)
-    label(d, (450, 469), "Качество JPEG", 13, MUTED)
-    button(d, (554, 459, 1108, 493), "85 · высокое качество", small=True)
-    label(d, (450, 510), "PNG: оптимизация без потерь", 13, TEXT)
-    label(d, (450, 548), "JPEG: качество 1–100", 13, TEXT)
-    label(d, (720, 548), "Прозрачность → белый фон", 13, TEXT)
-    rounded(d, (448, 573, 1110, 615), ACCENT_LIGHT, ACCENT_BORDER, radius=9)
-    label(d, (463, 584), "Оригинал сохранён · копия только при экономии", 13, ACCENT, True)
+    label(d, (450, 461), "Качество JPEG", 12, MUTED)
+    button(d, (554, 452, 1108, 482), "85 · высокое качество", small=True)
+    label(d, (450, 491), "Уменьшить размер: длинная сторона / % / ширина / высота", 12, TEXT)
+    label(d, (450, 512), "Шаблон имени: foto_$Y$M$D_###", 12, TEXT)
+    label(d, (450, 533), "Водяной знак: текст · позиция br · прозрачность 60%", 12, TEXT)
+    label(d, (450, 554), "PNG без потерь · прозрачность JPEG → белый фон", 12, TEXT)
+    rounded(d, (448, 576, 1110, 616), ACCENT_LIGHT, ACCENT_BORDER, radius=9)
+    label(d, (463, 587), "Оригинал сохранён · копия только при экономии", 13, ACCENT, True)
 
     # Start and log
     button(d, (48, 650, 280, 693), "▶  Запустить обработку", filled=True)
@@ -192,60 +193,71 @@ def draw_native(app_version: str):
     button(d, (1012, 37, 1142, 72), "О программе", small=True)
 
     # Processing modes; the actual bar is horizontally scrollable
-    mode_boxes = [
-        (34, 115, 186, 150, "Word → PDF"),
-        (194, 115, 334, 150, "PDF → Скан"),
-        (342, 115, 480, 150, "Сжать PDF"),
-        (488, 115, 638, 150, "Склеить PDF"),
-        (646, 115, 808, 150, "Разделить PDF"),
-        (816, 115, 964, 150, "→ Markdown"),
-        (972, 115, 1138, 150, "Изображения →"),
+    mode_labels = [
+        ("Word → PDF", False),
+        ("PDF → Скан", False),
+        ("Сжать PDF", False),
+        ("Склеить PDF", False),
+        ("Разделить PDF", False),
+        ("→ Markdown", False),
+        ("PDF → Word", False),
+        ("PDF → Excel", False),
+        ("Сжать изображения", True),
     ]
-    for i, (x1, y1, x2, y2, text) in enumerate(mode_boxes):
-        button(d, (x1, y1, x2, y2), text, filled=(i == 6), small=True)
+    # Кнопки режимов подгоняются по ширине надписи, как в реальной горизонтальной полосе.
+    x = 34
+    for text, filled in mode_labels:
+        text_w = d.textlength(text, font=font(12, filled))
+        box_w = int(text_w) + 22
+        button(d, (x, 115, x + box_w, 150), text, filled=filled, small=True)
+        x += box_w + 6
 
     # Settings column
-    section_card(d, (32, 164, 336, 666), "Параметры изображений")
+    section_card(d, (32, 164, 336, 666), "Параметры")
     rounded(d, (48, 207, 320, 267), ACCENT_LIGHT, ACCENT_BORDER, radius=9)
     label(d, (60, 217), "ОПЕРАЦИЯ", 12, ACCENT, True)
     label(d, (60, 238), "Сжать JPEG / PNG", 13, TEXT, True)
-    label(d, (50, 285), "Формат результата", 13, TEXT, True)
-    button(d, (50, 307, 315, 339), "JPEG  ▾", small=True)
-    label(d, (50, 354), "Качество JPEG  85%", 12, TEXT)
-    label(d, (50, 385), "PNG: оптимизация без потерь", 12, TEXT)
-    label(d, (50, 414), "Прозрачность JPEG → белый фон", 11, MUTED)
-    d.line((49, 443, 318, 443), fill=LINE, width=1)
-    label(d, (50, 460), "Ориентация EXIF применяется", 11, TEXT)
-    label(d, (50, 483), "GPS / EXIF не копируются", 11, TEXT)
-    label(d, (50, 515), "Папка вывода: рядом с файлами", 11, MUTED)
-    label(d, (50, 544), "Оригиналы не перезаписываются", 11, GREEN, True)
-    label(d, (50, 575), "Лимит размера: 40 Мп", 11, MUTED)
-    label(d, (50, 604), "Изображения обрабатываются по одному", 10, MUTED)
+    label(d, (50, 278), "Формат результата", 12, TEXT, True)
+    button(d, (50, 298, 315, 328), "JPEG  ▾", small=True)
+    label(d, (50, 338), "Качество JPEG  85%", 12, TEXT)
+    label(d, (50, 360), "Уменьшить: не менять ▾", 12, TEXT)
+    label(d, (50, 382), "Шаблон имени: foto_$Y$M$D_###", 11, TEXT)
+    label(d, (50, 404), "Водяной знак: текст · br · 60%", 11, TEXT)
+    d.line((49, 424, 318, 424), fill=LINE, width=1)
+    label(d, (50, 436), "PNG без потерь · JPEG → белый фон", 10, MUTED)
+    label(d, (50, 456), "Ориентация EXIF применяется", 10, MUTED)
+    label(d, (50, 476), "GPS / EXIF не копируются", 10, MUTED)
+    label(d, (50, 504), "Папка вывода: рядом с файлами", 10, MUTED)
+    label(d, (50, 530), "Оригиналы не перезаписываются", 11, GREEN, True)
+    label(d, (50, 560), "Лимит размера: 40 Мп", 10, MUTED)
+    label(d, (50, 590), "До 8 потоков для JPEG/PNG", 10, MUTED)
+    label(d, (50, 616), "Шаблон задаёт имя только копии", 10, MUTED)
 
     # File selection card
-    section_card(d, (350, 164, 1148, 666), "Документы для обработки", "Перетащите файлы в окно или добавьте кнопками")
-    button(d, (545, 214, 625, 245), "+ Файлы", small=True)
-    button(d, (631, 214, 710, 245), "+ Папка", small=True)
-    button(d, (716, 214, 758, 245), "▲", small=True)
-    button(d, (764, 214, 806, 245), "▼", small=True)
-    button(d, (812, 214, 866, 245), "Все", small=True)
-    button(d, (872, 214, 930, 245), "Снять", small=True)
-    button(d, (936, 214, 1004, 245), "Убрать", small=True)
-    button(d, (1010, 214, 1129, 245), "Очистить", small=True)
-    d.rectangle((368, 253, 1129, 289), fill="#F4F4F6")
-    label(d, (381, 264), "□", 12, MUTED, True)
-    label(d, (411, 264), "Файл", 12, MUTED, True)
-    label(d, (670, 264), "Тип", 12, MUTED, True)
-    label(d, (752, 264), "Размер", 12, MUTED, True)
-    label(d, (842, 264), "Статус", 12, MUTED, True)
-    label(d, (955, 264), "Папка", 12, MUTED, True)
+    section_card(d, (350, 164, 1148, 666), "Документы для обработки")
+    label(d, (368, 198), "Перетащите файлы в окно или добавьте кнопками", 11, MUTED)
+    button(d, (545, 220, 625, 250), "+ Файлы", small=True)
+    button(d, (631, 220, 710, 250), "+ Папка", small=True)
+    button(d, (716, 220, 758, 250), "▲", small=True)
+    button(d, (764, 220, 806, 250), "▼", small=True)
+    button(d, (812, 220, 866, 250), "Все", small=True)
+    button(d, (872, 220, 930, 250), "Снять", small=True)
+    button(d, (936, 220, 1004, 250), "Убрать", small=True)
+    button(d, (1010, 220, 1129, 250), "Очистить", small=True)
+    d.rectangle((368, 259, 1129, 293), fill="#F4F4F6")
+    label(d, (381, 269), "□", 12, MUTED, True)
+    label(d, (411, 269), "Файл", 12, MUTED, True)
+    label(d, (670, 269), "Тип", 12, MUTED, True)
+    label(d, (752, 269), "Размер", 12, MUTED, True)
+    label(d, (842, 269), "Статус", 12, MUTED, True)
+    label(d, (955, 269), "Папка", 12, MUTED, True)
     rows = [
         ("☑", "Фото_улицы.jpg", "JPEG", "2.4 МБ", "В очереди", "Фото"),
         ("☑", "Скан_анкеты.png", "PNG", "3.1 МБ", "В очереди", "Сканы"),
         ("☑", "Архив.epub", "Другое", "410 КБ", "Не подходит", "Архив"),
         ("☐", "Лого.png", "PNG", "96 КБ", "Снято", "Входящие"),
     ]
-    y = 291
+    y = 296
     for i, row in enumerate(rows):
         if i == 2:
             d.rectangle((369, y, 1128, y + 42), fill=AMBER_LIGHT)
@@ -259,12 +271,13 @@ def draw_native(app_version: str):
         label(d, (842, y + 12), row[4], 11, AMBER if i == 2 else GREEN)
         label(d, (955, y + 12), row[5], 11, MUTED)
         y += 43
-    label(d, (370, 475), "JPEG и PNG подходят; оригиналы защищены от перезаписи.", 11, MUTED)
-    rounded(d, (370, 496, 1129, 622), "#FBFBFC", LINE, radius=9)
-    label(d, (386, 507), "ОБРАБОТКА", 11, MUTED, True)
-    label(d, (386, 530), "Копия создаётся с новым именем рядом с исходником.", 12, TEXT)
-    label(d, (386, 555), "Сжатие сохраняет результат только при фактической экономии.", 11, MUTED)
-    label(d, (386, 588), "JPEG: настройка качества  ·  PNG: без потерь", 11, MUTED)
+    label(d, (370, 487), "JPEG и PNG подходят; оригиналы защищены от перезаписи.", 11, MUTED)
+    rounded(d, (370, 506, 1129, 632), "#FBFBFC", LINE, radius=9)
+    label(d, (386, 517), "ОБРАБОТКА", 11, MUTED, True)
+    label(d, (386, 540), "Копия создаётся с новым именем рядом с исходником.", 12, TEXT)
+    label(d, (386, 565), "Сжатие сохраняет результат только при фактической экономии.", 11, MUTED)
+    label(d, (386, 590), "Ресайз, шаблон имени и водяной знак — только для копии.", 11, MUTED)
+    label(d, (386, 612), "JPEG: настройка качества  ·  PNG: без потерь", 11, MUTED)
 
     # Run / log area
     button(d, (34, 681, 246, 724), "▶  Запустить", filled=True)
@@ -276,14 +289,14 @@ def draw_native(app_version: str):
     label(d, (851, 683), "Прогресс пакета", 11, MUTED)
     rounded(d, (851, 704, 1132, 717), LINE, radius=7)
     rounded(d, (851, 704, 1008, 717), ACCENT, radius=7)
-    label(d, (851, 725), "2 из 3  ·  один файл пропущен", 11, MUTED)
+    label(d, (851, 721), "2 из 3  ·  один файл пропущен", 10, MUTED)
     rounded(d, (34, 741, 1148, 791), WHITE, LINE, radius=9)
     label(d, (51, 751), "ЖУРНАЛ", 11, MUTED, True)
     label(d, (51, 770), "[ГОТОВО] PDF создан. [ПРЕДУПРЕЖДЕНИЕ] Формат файла не поддерживается выбранным режимом.", 11, TEXT)
 
-    highlight(d, (27, 108, 975, 156), 1, (46, 119))
-    highlight(d, (40, 173, 328, 655), 2, (317, 188))
-    highlight(d, (359, 173, 1138, 466), 3, (1122, 188))
+    highlight(d, (27, 108, 1145, 156), 1, (1126, 119))
+    highlight(d, (40, 173, 328, 655), 2, (317, 206))
+    highlight(d, (359, 173, 1138, 480), 3, (1122, 188))
     highlight(d, (28, 674, 835, 733), 4, (48, 687))
     highlight(d, (842, 674, 1140, 732), 5, (1124, 687))
     save(image, "guide_native_main.png")

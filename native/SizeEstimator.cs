@@ -192,7 +192,92 @@ namespace ConverterUnified
                 return;
             }
 
+            if (ext == ".jpg" || ext == ".jpeg" || ext == ".png")
+            {
+                item.PageCount = 0;
+                int w, h;
+                bool isPng;
+                if (TryReadImageSize(item.FullPath, out w, out h, out isPng))
+                {
+                    item.ImageWidth = w;
+                    item.ImageHeight = h;
+                    item.ImageIsPng = isPng;
+                    long px = (long)w * h;
+                    if (isPng && px > 0)
+                    {
+                        // Плотный PNG (>1,2 байта на пиксель) — вероятно фото; меньше — графика/скриншот
+                        item.ImageIsGraphic = item.SizeBytes * 5L < px * 6L;
+                    }
+                }
+                else
+                {
+                    item.ImageIsPng = (ext == ".png");
+                }
+                return;
+            }
+
             item.PageCount = Math.Max(1, (int)Math.Round(item.SizeBytes / 3500.0));
+        }
+
+        private static bool TryReadImageSize(string path, out int width, out int height, out bool isPng)
+        {
+            width = 0;
+            height = 0;
+            isPng = false;
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+                using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (BinaryReader br = new BinaryReader(fs))
+                {
+                    if (fs.Length < 4) return false;
+                    byte[] head = br.ReadBytes(8);
+                    if (head.Length >= 8 && head[0] == 0x89 && head[1] == 0x50 && head[2] == 0x4E && head[3] == 0x47)
+                    {
+                        isPng = true;
+                        // PNG IHDR: длина(4) + "IHDR"(4) + width(4) + height(4)
+                        if (fs.Length < 24) return false;
+                        fs.Position = 16;
+                        byte[] dims = br.ReadBytes(8);
+                        if (dims.Length < 8) return false;
+                        width = (dims[0] << 24) | (dims[1] << 16) | (dims[2] << 8) | dims[3];
+                        height = (dims[4] << 24) | (dims[5] << 16) | (dims[6] << 8) | dims[7];
+                        return width > 0 && height > 0;
+                    }
+                    if (head.Length >= 2 && head[0] == 0xFF && head[1] == 0xD8)
+                    {
+                        // JPEG: ищем маркер SOF0..SOF15 (кроме DHT/DAC/JPG)
+                        fs.Position = 2;
+                        while (fs.Position + 4 <= fs.Length)
+                        {
+                            int b = fs.ReadByte();
+                            if (b != 0xFF) continue;
+                            int marker = fs.ReadByte();
+                            while (marker == 0xFF) marker = fs.ReadByte();
+                            if (marker < 0 || marker == 0xD9 || marker == 0xDA) break;
+                            if (marker >= 0xD0 && marker <= 0xD7) continue;
+                            if (fs.Position + 2 > fs.Length) break;
+                            int segLen = (fs.ReadByte() << 8) | fs.ReadByte();
+                            if (segLen < 2 || fs.Position + segLen - 2 > fs.Length) break;
+                            bool isSof = (marker >= 0xC0 && marker <= 0xC3) || (marker >= 0xC5 && marker <= 0xC7) ||
+                                (marker >= 0xC9 && marker <= 0xCB) || (marker >= 0xCD && marker <= 0xCF);
+                            if (isSof)
+                            {
+                                if (segLen < 7) break;
+                                fs.ReadByte(); // precision
+                                height = (fs.ReadByte() << 8) | fs.ReadByte();
+                                width = (fs.ReadByte() << 8) | fs.ReadByte();
+                                return width > 0 && height > 0;
+                            }
+                            fs.Position += segLen - 2;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return false;
         }
 
         private static bool TryProbeDocx(FileItem item)
@@ -360,6 +445,16 @@ namespace ConverterUnified
                     est.Headline = string.Format("По {0} стр. на файл (~без потерь)", Math.Max(1, opts.SplitEvery));
                     est.Detail = "Добавьте PDF для расчёта числа и размера частей";
                 }
+                else if (mode == "image-compress")
+                {
+                    est.Headline = "JPEG/PNG: ~70–95% от исходного";
+                    est.Detail = "Добавьте JPEG/PNG для расчёта размера";
+                }
+                else if (mode == "image-convert")
+                {
+                    est.Headline = "JPEG/PNG: зависит от формата";
+                    est.Detail = "Добавьте JPEG/PNG для расчёта размера";
+                }
                 else
                 {
                     est.Headline = "~2–5 КБ / стр. (UTF-8 .md)";
@@ -439,6 +534,11 @@ namespace ConverterUnified
                     FormatCompactSize(est.PerPageBytes),
                     string.IsNullOrEmpty(delta) ? string.Empty : (" • " + delta));
                 return est;
+            }
+
+            if (mode == "image-compress" || mode == "image-convert")
+            {
+                return EstimateImages(compat, opts, totalIn);
             }
 
             if (mode == "word")
@@ -601,6 +701,159 @@ namespace ConverterUnified
             est.Detail = string.Format("UTF-8 Markdown • {0} файлов{1}",
                 compat.Count,
                 totalIn > 0 ? (" • " + FormatDeltaPct(totalIn, mdExp)) : string.Empty);
+            return est;
+        }
+
+        private static readonly double[] ImgQKnots = new double[]
+        {
+            20, 35, 50, 60, 70, 75, 80, 85, 90, 95
+        };
+
+        private static readonly double[] ImgQVals = new double[]
+        {
+            0.15, 0.25, 0.35, 0.45, 0.56, 0.63, 0.72, 0.84, 0.96, 1.14
+        };
+
+        private static double InterpImgQ(double q)
+        {
+            if (q <= ImgQKnots[0]) return ImgQVals[0];
+            int last = ImgQKnots.Length - 1;
+            if (q >= ImgQKnots[last]) return ImgQVals[last];
+            for (int i = 0; i < last; i++)
+            {
+                if (q <= ImgQKnots[i + 1])
+                {
+                    double t = (q - ImgQKnots[i]) / (ImgQKnots[i + 1] - ImgQKnots[i]);
+                    return ImgQVals[i] + t * (ImgQVals[i + 1] - ImgQVals[i]);
+                }
+            }
+            return ImgQVals[last];
+        }
+
+        private static double ImageAreaScale(FileItem fi, BatchOptions opts)
+        {
+            if (fi.ImageWidth <= 0 || fi.ImageHeight <= 0) return 1.0;
+            int w = fi.ImageWidth;
+            int h = fi.ImageHeight;
+            double s = 1.0;
+            if (opts.ImageMaxSide > 0)
+            {
+                s = (double)opts.ImageMaxSide / Math.Max(w, h);
+            }
+            else if (opts.ImagePercent > 0)
+            {
+                s = opts.ImagePercent / 100.0;
+            }
+            else if (opts.ImageWidth > 0 && opts.ImageHeight > 0)
+            {
+                s = Math.Min((double)opts.ImageWidth / w, (double)opts.ImageHeight / h);
+            }
+            else if (opts.ImageWidth > 0)
+            {
+                s = (double)opts.ImageWidth / w;
+            }
+            else if (opts.ImageHeight > 0)
+            {
+                s = (double)opts.ImageHeight / h;
+            }
+            if (s > 1.0) s = 1.0;
+            if (s >= 0.999999) return 1.0;
+            return Math.Pow(s * s, 0.92);
+        }
+
+        private static void EstimateOneImage(string mode, string outFmt, int quality, FileItem fi,
+            double areaScale, out double exp, out double lo, out double hi)
+        {
+            double sz = Math.Max(0.0, (double)fi.SizeBytes);
+            bool inPng = fi.ImageIsPng;
+            bool isPhoto = inPng ? !fi.ImageIsGraphic : true;
+            double q = Math.Max(1.0, Math.Min(100.0, (double)quality));
+            double qf = InterpImgQ(q);
+            double q85 = InterpImgQ(85.0);
+
+            if (mode == "image-compress")
+            {
+                if (inPng)
+                {
+                    double expPng = sz * (isPhoto ? 0.97 : 0.90) * areaScale;
+                    exp = expPng; lo = expPng * 0.75; hi = sz * areaScale;
+                    return;
+                }
+                double expJpg = sz * 0.90 * (qf / q85) * areaScale;
+                exp = expJpg;
+                lo = expJpg * 0.62;
+                hi = Math.Min(sz * 1.15, expJpg * 1.45);
+                return;
+            }
+
+            if (outFmt == "png")
+            {
+                double expOut;
+                if (inPng)
+                {
+                    expOut = sz * (isPhoto ? 0.97 : 0.90) * areaScale;
+                }
+                else
+                {
+                    expOut = sz * (isPhoto ? 3.4 : 0.45) * areaScale;
+                }
+                exp = expOut; lo = expOut * 0.65; hi = expOut * 1.50;
+                return;
+            }
+
+            if (inPng)
+            {
+                double ratio = isPhoto ? 0.11 : 3.2;
+                double expFromPng = sz * ratio * qf / q85 * areaScale;
+                exp = expFromPng; lo = expFromPng * 0.45; hi = expFromPng * 2.1;
+                return;
+            }
+            double expConv = sz * 0.92 * (qf / q85) * areaScale;
+            exp = expConv;
+            lo = expConv * 0.55;
+            hi = Math.Min(sz * 1.30, expConv * 1.55);
+        }
+
+        private static SizeEstimate EstimateImages(List<FileItem> compat, BatchOptions opts, long totalIn)
+        {
+            string outFmt = opts.ImageFormat == null || opts.ImageFormat.Length == 0
+                ? "jpeg" : opts.ImageFormat.ToLowerInvariant();
+            if (outFmt == "jpg") outFmt = "jpeg";
+            double expS = 0.0;
+            double loS = 0.0;
+            double hiS = 0.0;
+            bool allPng = true;
+            for (int i = 0; i < compat.Count; i++)
+            {
+                FileItem fi = compat[i];
+                if (!fi.MetaProbed) ProbeFileItem(fi, i < MaxDeepProbeFiles);
+                if (!fi.ImageIsPng) allPng = false;
+                double exp, lo, hi;
+                EstimateOneImage(opts.Mode, outFmt, opts.ImageQuality, fi,
+                    ImageAreaScale(fi, opts), out exp, out lo, out hi);
+                expS += exp;
+                loS += lo;
+                hiS += hi;
+            }
+            SizeEstimate est = new SizeEstimate();
+            long expBytes = Math.Max(64L, (long)Math.Round(expS));
+            long minBytes = Math.Max(32L, Math.Min((long)Math.Round(loS), expBytes));
+            long maxBytes = Math.Max(expBytes, (long)Math.Round(hiS));
+            est.FileCount = compat.Count;
+            est.InputBytes = totalIn;
+            est.OutputFileCount = compat.Count;
+            est.ExpectedBytes = expBytes;
+            est.MinBytes = minBytes;
+            est.MaxBytes = maxBytes;
+            est.PerPageBytes = expBytes / Math.Max(1, compat.Count);
+            string verb = opts.Mode == "image-compress"
+                ? (allPng ? "Сжатие PNG без потерь" : "Пересохранение JPEG (часть файлов может не уменьшиться)")
+                : ("Конвертация в " + (outFmt == "png" ? "PNG" : "JPEG"));
+            est.Headline = string.Format("~{0}  ({1}–{2})",
+                FormatCompactSize(expBytes), FormatCompactSize(minBytes), FormatCompactSize(maxBytes));
+            string delta = FormatDeltaPct(totalIn, expBytes);
+            est.Detail = verb + " • оценка, зависит от содержимого" +
+                (string.IsNullOrEmpty(delta) ? string.Empty : (" • " + delta));
             return est;
         }
 

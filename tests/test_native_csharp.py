@@ -113,6 +113,102 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("ApplyExifOrientation(source)", processor)
         self.assertIn("MaxPixels = 40000000L", processor)
 
+    def test_image_resize_template_watermark_and_cli_parity_contracts(self):
+        models = (NATIVE_DIR / "Models.cs").read_text(encoding="utf-8")
+        main = (NATIVE_DIR / "MainForm.cs").read_text(encoding="utf-8")
+        batch = (NATIVE_DIR / "BatchProcessor.cs").read_text(encoding="utf-8")
+        processor = (NATIVE_DIR / "ImageProcessor.cs").read_text(encoding="utf-8")
+        cli = (NATIVE_DIR / "Program.cs").read_text(encoding="utf-8")
+        estimator = (NATIVE_DIR / "SizeEstimator.cs").read_text(encoding="utf-8")
+        settings = (NATIVE_DIR / "RuntimeProfile.cs").read_text(encoding="utf-8")
+
+        # BatchOptions + params hash + persisted user settings
+        for prop in (
+            "ImageMaxSide", "ImagePercent", "ImageWidth", "ImageHeight",
+            "ImageNameTemplate", "ImageStartNumber", "ImageDpi",
+            "ImageWatermarkText", "ImageWatermarkFile", "ImageWatermarkPosition",
+            "ImageWatermarkOpacity", "ImageWatermarkScale",
+        ):
+            self.assertIn(prop, models, prop)
+        self.assertIn("imgTpl={21}|imgStart={22}|imgDpi={23}|imgWmT={24}", models)
+        for prop in (
+            "ImageFormat", "ImageQuality", "ImageResizeMode", "ImageResizeValue",
+            "ImageNameTemplate", "ImageStartNumber", "ImageWatermarkText",
+            "ImageWatermarkPos", "ImageWatermarkOpacity",
+        ):
+            self.assertIn("public int " + prop + " { get; set; }" if prop in (
+                "ImageQuality", "ImageResizeValue", "ImageStartNumber", "ImageWatermarkOpacity"
+            ) else prop, settings, prop)
+
+        # Processor: resize without upscaling, template tokens, watermark, DPI
+        self.assertIn("ComputeResizeSize(", processor)
+        self.assertIn("RenderNameTemplate(", processor)
+        self.assertIn("SanitizeStem(", processor)
+        self.assertIn("DrawWatermark(", processor)
+        self.assertIn("ImageWatermarkOpacity", processor)
+        self.assertIn("SetResolutionSafe(", processor)
+        self.assertIn("case 'P': replacement = parentName;", processor)
+        self.assertIn("_сжатый", processor)
+        self.assertIn("ExifOrientationId", processor)
+        self.assertNotIn("=>", processor)
+
+        # UI + settings persistence + resize mode mapping
+        for token in (
+            "_cbImageResizeMode", "_numImageResizeValue", "_txtImageNameTemplate",
+            "_numImageStartNumber", "_txtImageWatermark", "_cbImageWatermarkPos",
+            "_numImageWatermarkOpacity", "GetImageResizeMode()",
+        ):
+            self.assertIn(token, main, token)
+        self.assertIn("s.ImageResizeMode = GetImageResizeMode();", main)
+        self.assertIn("o.ImageWatermarkOpacity", main)
+        # Group stays within fixed width: no control right edge beyond 286-12
+        self.assertIn('MakeGroup("Изображения JPEG / PNG", grpW, 312)', main)
+
+        # Batch engine: numbering order passed into processor, unique target always on
+        self.assertIn("imageSequence", batch)
+        self.assertIn("ImageProcessor.Process(item.FullPath, opts, outDir, true,", batch)
+
+        # CLI parity with Python (12 new flags)
+        for flag in (
+            "--image-max-side", "--image-percent", "--image-width", "--image-height",
+            "--image-name-template", "--image-start-number", "--image-dpi",
+            "--image-watermark-text", "--image-watermark-file", "--image-watermark-position",
+            "--image-watermark-opacity", "--image-watermark-scale",
+        ):
+            self.assertIn('"' + flag + '"', cli, flag)
+        self.assertIn("resizeKinds", cli)
+
+        # Size estimator covers image modes
+        self.assertIn("EstimateImages(", estimator)
+        self.assertIn("ImgQKnots", estimator)
+        self.assertIn("TryReadImageSize(", estimator)
+
+    def test_android_image_features_are_static_contracts(self):
+        root = ROOT / "android" / "app" / "src"
+        processor = (root / "main" / "java" / "com" / "rimlin" / "converterunified" / "ImageProcessor.kt").read_text(encoding="utf-8")
+        activity = (root / "main" / "java" / "com" / "rimlin" / "converterunified" / "MainActivity.kt").read_text(encoding="utf-8")
+        domain = (root / "main" / "java" / "com" / "rimlin" / "converterunified" / "Domain.kt").read_text(encoding="utf-8")
+        engine = (root / "main" / "java" / "com" / "rimlin" / "converterunified" / "ConversionEngine.kt").read_text(encoding="utf-8")
+        test = (root / "test" / "java" / "com" / "rimlin" / "converterunified" / "FileSupportTest.kt").read_text(encoding="utf-8")
+        for prop in (
+            "imageResizeMode", "imageResizeValue", "imageNameTemplate",
+            "imageStartNumber", "imageWatermarkText", "imageWatermarkPosition",
+            "imageWatermarkOpacity",
+        ):
+            self.assertIn(prop, domain, prop)
+            self.assertIn(prop, activity, prop)
+        self.assertIn("imageResizeMode, imageResizeValue, imageNameTemplate", domain)
+        self.assertIn("fun renderNameTemplate(", processor)
+        self.assertIn("private fun resize(", processor)
+        self.assertIn("private fun applyWatermark(", processor)
+        self.assertIn("Bitmap.createScaledBitmap", processor)
+        self.assertIn("fun sanitizeStem(", processor)
+        self.assertIn("sequenceIndex: Int = 0", engine)
+        self.assertIn("renderNameTemplate", test)
+        # Kotlin string templates must escape literal FastStone tokens (compile safety)
+        self.assertIn("\\$Y", activity)
+        self.assertIn("\\$Y", test)
+
     def test_all_cs_files_registered_in_build_script_and_csproj(self):
         cs_files = sorted(p.name for p in NATIVE_DIR.glob("*.cs"))
         self.assertGreaterEqual(len(cs_files), 10)
@@ -413,8 +509,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("Из кэша:", batch_cs)
         self.assertIn("RuntimeProfile.RequireValid()", batch_cs)
 
-        # Версия 7.9.21 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
-        self.assertIn('Version = "7.9.21"', models_cs)
+        # Версия 7.9.22 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
+        self.assertIn('Version = "7.9.22"', models_cs)
         self.assertIn("WordComSession", word_cs)
         self.assertIn("PdfiumLock", pdf_cs)
         self.assertIn("SplitPdfLossless", pdf_cs)
