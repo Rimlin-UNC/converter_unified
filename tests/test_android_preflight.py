@@ -20,10 +20,12 @@ class AndroidPreflightContracts(unittest.TestCase):
         section = source[source.index('fun probeDestination('):source.index('private fun saveToTree(')]
         self.assertIn('UUID.randomUUID()', section)
         self.assertIn('MediaStore.MediaColumns.IS_PENDING, 1', section)
-        self.assertIn('finally', section)
+        self.assertIn('DestinationProbe.verify(name, isCancelled', section)
         self.assertIn('DocumentsContract.deleteDocument(resolver, uri)', section)
         self.assertIn('resolver.delete(uri, null, null)', section)
-        self.assertIn('if (!deleted) throw IOException', section)
+        policy = (BASE / 'DestinationProbe.kt').read_text(encoding='utf-8')
+        self.assertIn('finally', policy)
+        self.assertIn('if (!deleted)', policy)
 
     def test_batch_uses_confirmed_destination_instead_of_live_form(self):
         source = (BASE / 'MainActivity.kt').read_text(encoding='utf-8')

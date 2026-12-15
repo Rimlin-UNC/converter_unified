@@ -10,5 +10,5 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyTrademark("ООО \"Ямастер\"")]
 [assembly: AssemblyCulture("")]
 [assembly: ComVisible(false)]
-[assembly: AssemblyVersion("16.14.37.0")]
-[assembly: AssemblyFileVersion("16.14.37.0")]
+[assembly: AssemblyVersion("16.15.38.0")]
+[assembly: AssemblyFileVersion("16.15.38.0")]

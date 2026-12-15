@@ -186,21 +186,15 @@ class OutputRepository(private val context: Context) {
             resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: throw IOException("Не удалось создать пробу Downloads")
         }
-        var failure: Throwable? = null
-        try {
-            if (isCancelled()) throw InterruptedException("Проверка отменена")
-            val output = resolver.openOutputStream(uri, "w") ?: throw IOException("Проба не открыта для записи")
-            output.use { it.write(1); it.flush() }
-        } catch (error: Throwable) {
-            failure = error
-            throw error
-        } finally {
-            val deleted = try {
+        DestinationProbe.verify(name, isCancelled,
+            write = {
+                val output = resolver.openOutputStream(uri, "w") ?: throw IOException("Проба не открыта для записи")
+                output.use { it.write(1); it.flush() }
+            },
+            delete = {
                 if (outputTree != null) DocumentsContract.deleteDocument(resolver, uri)
                 else resolver.delete(uri, null, null) > 0
-            } catch (_: Exception) { false }
-            if (!deleted) throw IOException("Провайдер не удалил пробу $name. Удалите её в выбранной папке; запуск остановлен.", failure)
-        }
+            })
     }
 
     private fun saveToTree(tempFile: File, proposedName: String, mimeType: String, treeUri: Uri): Pair<Uri, String> {

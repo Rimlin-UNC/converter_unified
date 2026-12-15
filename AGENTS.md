@@ -38,7 +38,7 @@
 
 ## 3. КОНТЕКСТ ПРОЕКТА И КАРТА РЕПОЗИТОРИЯ
 
-**Текущая версия:** `16.14.37` (Python, Windows native и Android). **Встроенная инструкция:** `16.14.37`.
+**Текущая версия:** `16.15.38` (Python, Windows native и Android). **Встроенная инструкция:** `16.15.38`.
 
 ### Поддерживаемые форматы и режимы
 - **Входные форматы:** Word/RTF (`.doc`, `.docx`, `.rtf`), PDF (`.pdf`), изображения JPEG/PNG (`.jpg`, `.jpeg`, `.png` в специальных режимах), HTML (`.html`, `.htm`), текст (`.txt`), данные (`.csv`, `.json`, `.xml`), книги (`.epub`). Временные файлы Word (`~$*`) игнорируются.
@@ -344,17 +344,21 @@ Linux 11.13.30: 228 тестов OK, 5 пропусков; дополнител�
 Отчёт с реальными синтетическими CER/WER и границами: docs/quality/windows-15.13.35.md. Не выдавать table_invoice CER 53.81% или общий CER 7.50% за принятый baseline качества.
 
 
-### 16.14.37 — native preflight
+### 16.15.38 — native preflight
 - [x] BatchPreflight.cs: читаемость совместимых входов, эксклюзивная DeleteOnClose-проба назначения/temp, место и Word COM registration без активации.
 - [x] StartBatch → фоновый inspect → подтверждение → StartApprovedBatch; отмена/ошибка не запускает обработку.
 - [x] Включён в оба build paths и EXE runtime self-test; Linux 270 тестов OK, 5 пропусков (новые headless wiring contracts не заменяют runtime).
 - [x] Windows reliability 49622187818 на 3ae9cd8: compile/native EXE self-test/Python/Job Objects success.
 - [ ] Полная упаковка 49622187704 и Android 49622187952 ещё выполняются; визуальная приёмка, полный native/Android parity и реальные Word/Android lifecycle остаются.
 
-### Android preflight — 16.14.37
+### Android preflight — 16.15.38
 
 - Реализована фоновая проверка чтения входов, записи/удаления пробы кэша и SAF/Downloads, предупреждения OCR/места/растеризации и подтверждение неизменяемого снимка задания. Ошибка удаления пробы блокирует запуск и записывается в журнал.
 - Локально: 273 Python-теста, 5 skipped; новые проверки wiring не заменяют тестирование ContentProvider. Kotlin unit-тесты политики и APK требуют Android CI; SAF/облако, блокирующий I/O и lifecycle — проверки на устройстве ещё открыты.
 - Предыдущая версия: Windows packaging 49622187704 и Android 49622187952 завершились success.
 
 Android CI 49624412489 (253fb96): success — Kotlin unit-тесты, debug APK и оптимизированный release APK собраны. Это не проверка SAF/Downloads на устройстве. После синхронизации числовой Windows-версии (3d3d84d) локально повторно: 273 tests OK, 5 skipped.
+
+### Отказные сценарии Android probe — 16.15.38
+
+Выделена транзакция DestinationProbe: отмена до/после записи, обязательная попытка удаления, сохранение обеих причин при ошибках записи и удаления. Семь Kotlin unit-тестов используют callback-fakes, не эмулируют реальный ContentProvider. Реальные SAF/облако/lifecycle остаются открыты.
