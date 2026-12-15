@@ -200,6 +200,7 @@ $csFiles = @(
     "MarkdownConverters.cs",
     "ImageProcessor.cs",
     "BatchProcessor.cs",
+    "BatchPreflight.cs",
     "MainForm.cs",
     "UserGuide.cs",
     "Updater.cs",

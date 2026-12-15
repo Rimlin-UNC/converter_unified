@@ -34,6 +34,7 @@
     <Compile Include="AssemblyInfo.cs" />
     <Compile Include="AppSupport.cs" />
     <Compile Include="BatchProcessor.cs" />
+    <Compile Include="BatchPreflight.cs" />
     <Compile Include="MainForm.cs" />
     <Compile Include="ImageProcessor.cs" />
     <Compile Include="MarkdownConverters.cs" />

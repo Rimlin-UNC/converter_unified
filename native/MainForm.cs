@@ -2249,6 +2249,52 @@ namespace ConverterUnified
             }
 
             BatchOptions opts = ReadOptionsFromUi();
+            SetRunningState(true);
+            _btnPause.Enabled = false;
+            _lblProgress.Text = "Проверка входов и назначения...";
+            _cancelEvent = new ManualResetEvent(false);
+            ManualResetEvent inspectionCancel = _cancelEvent;
+            _workerThread = new Thread(delegate()
+            {
+                PreflightResult plan = null;
+                Exception failure = null;
+                try { plan = BatchPreflight.Inspect(snapshot, opts, delegate { return inspectionCancel.WaitOne(0); }); }
+                catch (Exception ex) { failure = ex; }
+                SafeUi(delegate
+                {
+                    bool cancelled = inspectionCancel.WaitOne(0);
+                    if (_cancelEvent == inspectionCancel) _cancelEvent = null;
+                    inspectionCancel.Dispose();
+                    if (cancelled || failure is OperationCanceledException)
+                    {
+                        SetRunningState(false);
+                        _lblProgress.Text = "Проверка отменена";
+                        return;
+                    }
+                    if (failure != null || plan == null || plan.Errors.Count > 0)
+                    {
+                        SetRunningState(false);
+                        string error = failure != null ? failure.Message : (plan == null ? "Проверка не выполнена" : string.Join("\n", plan.Errors.ToArray()));
+                        AppendLogLine("[ОШИБКА] Preflight: " + error);
+                        MessageBox.Show(error, "Нельзя запустить пакет", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        return;
+                    }
+                    if (MessageBox.Show(plan.Summary() + "\nНачать обработку?", "Проверка перед запуском",
+                            MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    {
+                        SetRunningState(false);
+                        _lblProgress.Text = "Запуск отменён";
+                        return;
+                    }
+                    StartApprovedBatch(snapshot, opts, compat);
+                });
+            });
+            _workerThread.IsBackground = true;
+            _workerThread.Start();
+        }
+
+        private void StartApprovedBatch(List<FileItem> snapshot, BatchOptions opts, int compat)
+        {
             _lastOutputDir = !string.IsNullOrWhiteSpace(opts.OutputDir)
                 ? opts.OutputDir
                 : Path.GetDirectoryName(snapshot[0].FullPath);

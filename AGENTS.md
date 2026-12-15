@@ -38,7 +38,7 @@
 
 ## 3. КОНТЕКСТ ПРОЕКТА И КАРТА РЕПОЗИТОРИЯ
 
-**Текущая версия:** `15.13.35` (Python, Windows native и Android). **Встроенная инструкция:** `15.13.35`.
+**Текущая версия:** `16.13.36` (Python, Windows native и Android). **Встроенная инструкция:** `16.13.36`.
 
 ### Поддерживаемые форматы и режимы
 - **Входные форматы:** Word/RTF (`.doc`, `.docx`, `.rtf`), PDF (`.pdf`), изображения JPEG/PNG (`.jpg`, `.jpeg`, `.png` в специальных режимах), HTML (`.html`, `.htm`), текст (`.txt`), данные (`.csv`, `.json`, `.xml`), книги (`.epub`). Временные файлы Word (`~$*`) игнорируются.
@@ -342,3 +342,10 @@ Linux 11.13.30: 228 тестов OK, 5 пропусков; дополнител�
 - [ ] Реальные Word/Android lifecycle, визуальная/подписанная VM-приёмка, межклиентный перенос и реальный baseline не закрыты.
 
 Отчёт с реальными синтетическими CER/WER и границами: docs/quality/windows-15.13.35.md. Не выдавать table_invoice CER 53.81% или общий CER 7.50% за принятый baseline качества.
+
+
+### 16.13.36 — native preflight
+- [x] BatchPreflight.cs: читаемость совместимых входов, эксклюзивная DeleteOnClose-проба назначения/temp, место и Word COM registration без активации.
+- [x] StartBatch → фоновый inspect → подтверждение → StartApprovedBatch; отмена/ошибка не запускает обработку.
+- [x] Включён в оба build paths и EXE runtime self-test; Linux 270 тестов OK, 5 пропусков (новые headless wiring contracts не заменяют runtime).
+- [ ] Новый Windows compile/runtime; визуальная приёмка, полный native/Android parity и реальные Word/Android lifecycle остаются.

@@ -127,6 +127,7 @@ namespace ConverterUnified
                 File.WriteAllBytes(destination, edited);
                 if (new FileInfo(destination).Length != previousSize || cache.TryGetHit("source", "params", out hit))
                     throw new InvalidOperationException("Cache accepted a same-size edited result.");
+                BatchPreflight.SelfTest(cacheDirectory);
                 Console.WriteLine("SUPERVISOR_OK: process / job / timeout / cancellation / source preservation / cache fingerprint");
                 return 0;
             }
