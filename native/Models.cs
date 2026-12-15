@@ -11,7 +11,7 @@ namespace ConverterUnified
     internal static class AppConstants
     {
         public const string AppName = "Converter Unified";
-        public const string Version = "9.10.25";
+        public const string Version = "9.11.26";
         public const string DefaultMode = "word";
         public const string DefaultWordMode = "scan";
         public const int DefaultDpi = 150;
@@ -546,6 +546,7 @@ namespace ConverterUnified
     internal sealed class CacheEntry
     {
         public string OutputPath { get; set; }
+        public string OutputHash { get; set; }
         public long FileSize { get; set; }
         public string UpdatedAt { get; set; }
     }
@@ -649,11 +650,18 @@ namespace ConverterUnified
                     if (!string.IsNullOrEmpty(entry.OutputPath) && File.Exists(entry.OutputPath))
                     {
                         FileInfo fi = new FileInfo(entry.OutputPath);
-                        if (fi.Length > 0)
+                        try
                         {
-                            outputPath = entry.OutputPath;
-                            return true;
+                            if (fi.Length > 0 && fi.Length == entry.FileSize &&
+                                !string.IsNullOrEmpty(entry.OutputHash) &&
+                                string.Equals(ComputeFileHash(entry.OutputPath), entry.OutputHash, StringComparison.OrdinalIgnoreCase))
+                            {
+                                outputPath = entry.OutputPath;
+                                return true;
+                            }
                         }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
                     }
                 }
             }
@@ -662,12 +670,23 @@ namespace ConverterUnified
 
         public void Put(string fileHash, string paramsHash, string outputPath, long fileSize)
         {
+            string outputHash;
+            try
+            {
+                outputPath = Path.GetFullPath(outputPath);
+                fileSize = new FileInfo(outputPath).Length;
+                if (fileSize <= 0) return;
+                outputHash = ComputeFileHash(outputPath);
+            }
+            catch (IOException) { return; }
+            catch (UnauthorizedAccessException) { return; }
             string key = fileHash + ":" + paramsHash;
             bool shouldCheckpoint = false;
             lock (_sync)
             {
                 CacheEntry entry = new CacheEntry();
                 entry.OutputPath = outputPath;
+                entry.OutputHash = outputHash;
                 entry.FileSize = fileSize;
                 entry.UpdatedAt = DateTime.UtcNow.ToString("o");
                 _entries[key] = entry;

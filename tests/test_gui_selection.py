@@ -472,7 +472,12 @@ class GuiSelectionModelTests(unittest.TestCase):
                     for _, label in gui.WORD_MODE_ITEMS:
                         app.word_mode_var.set(label)
                         app._on_mode_change()
-                app._parse_params()
+                before_simple = app._parse_params()
+                app.simple_mode_var.set(True)
+                app._render_mode_options()
+                self.assertEqual(app._parse_params(), before_simple)
+                app.simple_mode_var.set(False)
+                app._render_mode_options()
 
 
 if __name__ == '__main__':

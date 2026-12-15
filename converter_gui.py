@@ -881,6 +881,7 @@ class ConverterApp:
         self.only_compatible_var = tk.BooleanVar(value=False)
         self.keep_tree_var = tk.BooleanVar(value=False)
         self.save_report_var = tk.BooleanVar(value=False)
+        self.simple_mode_var = tk.BooleanVar(value=False)
         self.filter_var = tk.StringVar(value="")
 
         self.dpi_var = tk.StringVar(value="100")
@@ -1432,6 +1433,8 @@ class ConverterApp:
         self.btn_stop.pack(side="left", padx=(0, 12))
         self.btn_jobs = ttk.Button(actions, text="Задания…", command=self._show_job_dialog)
         self.btn_jobs.pack(side="left", padx=(0, 8))
+        self.btn_trial = ttk.Button(actions, text="Проба…", command=self._start_trial)
+        self.btn_trial.pack(side="left", padx=(0, 8))
 
         self.btn_clear_cache = ttk.Button(
             actions, text="Очистить кэш", command=self._clear_cache_action,
@@ -1780,19 +1783,20 @@ class ConverterApp:
                 return key
         return DEFAULT_WORD_MODE
 
-    def _on_mode_change(self):
+    def _on_mode_change(self, reset_defaults=True):
         mode = self.mode_var.get()
-        if mode == "pdf":
-            self.dpi_var.set("100")
-            self.quality_var.set("50")
-        elif mode == "word":
-            wm = self._selected_word_mode_key()
-            if wm == "safe-flatten":
-                self.dpi_var.set("200")
-                self.quality_var.set("75")
-            elif wm == "scan":
+        if reset_defaults:
+            if mode == "pdf":
                 self.dpi_var.set("100")
                 self.quality_var.set("50")
+            elif mode == "word":
+                wm = self._selected_word_mode_key()
+                if wm == "safe-flatten":
+                    self.dpi_var.set("200")
+                    self.quality_var.set("75")
+                elif wm == "scan":
+                    self.dpi_var.set("100")
+                    self.quality_var.set("50")
         self._render_mode_options()
         self._refresh_tree()
 
@@ -1804,7 +1808,12 @@ class ConverterApp:
         mode = self.mode_var.get()
         ttk.Label(
             self.params_col, text="Параметры режима", style="CardTitle.TLabel"
-        ).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        ttk.Checkbutton(self.params_col, text="Простой режим", variable=self.simple_mode_var,
+                        command=self._render_mode_options).grid(row=0, column=2, columnspan=2, sticky="e")
+        if self.simple_mode_var.get():
+            self._render_simple_options(mode)
+            return
 
         if mode in ("image-compress", "image-convert"):
             row = 1
@@ -2143,6 +2152,37 @@ class ConverterApp:
             ).grid(row=row + 1, column=0, columnspan=4, sticky="w", pady=(3, 0))
 
     # ---- Управление таблицей файлов и галочками ----
+    def _render_simple_options(self, mode):
+        ttk = self.ttk
+        row = 1
+        def field(title, variable, choices=None):
+            nonlocal row
+            ttk.Label(self.params_col, text=title, style="Card.TLabel").grid(row=row, column=0, sticky="w", pady=5)
+            if choices is None:
+                widget = ttk.Entry(self.params_col, textvariable=variable, width=16)
+            else:
+                widget = ttk.Combobox(self.params_col, textvariable=variable, values=choices, state="readonly", width=32)
+            widget.grid(row=row, column=1, columnspan=3, sticky="w", pady=5)
+            row += 1
+            return widget
+        if mode == "word":
+            widget = field("Вид PDF", self.word_mode_var, [label for _, label in WORD_MODE_ITEMS])
+            widget.bind("<<ComboboxSelected>>", lambda _event: self._on_mode_change())
+        if mode == "pdf" or mode == "word" and self._selected_word_mode_key() in ("scan", "safe-flatten"):
+            field("Разрешение, DPI", self.dpi_var)
+            field("Качество JPEG, 0–100", self.quality_var)
+        if mode in ("image-compress", "image-convert"):
+            if mode == "image-convert":
+                field("Формат результата", self.image_format_var, ("jpeg", "png"))
+            field("Качество JPEG, 1–100", self.image_quality_var)
+        if mode in ("md", "pdfdocx", "pdfxlsx"):
+            field("Языки OCR", self.ocr_lang_var)
+            if mode == "md":
+                field("Движок OCR", self.ocr_engine_var, ("tesseract", "easyocr", "rapidocr"))
+        ttk.Label(self.params_col, text="Дополнительные настройки сохранены и продолжают действовать.\n"
+                  "Чтобы проверить их, снимите «Простой режим». Используйте «Проба…» перед большим пакетом.",
+                  style="CardMuted.TLabel", wraplength=490).grid(row=row, column=0, columnspan=4, sticky="w", pady=12)
+
     def _row_values_and_tag(self, entry, mode):
         compat = is_entry_compatible(entry, mode)
         mark = CHECK_ON if entry.checked else CHECK_OFF
@@ -2577,7 +2617,7 @@ class ConverterApp:
         tk, ttk = self.tk, self.ttk
         win = tk.Toplevel(self.root)
         win.title("База исправлений OCR")
-        win.geometry("640x400")
+        win.geometry("900x450")
         win.transient(self.root)
 
         frame = ttk.Frame(win, padding=10)
@@ -2585,12 +2625,14 @@ class ConverterApp:
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(0, weight=1)
 
-        cols = ("err", "corr", "eng", "freq")
+        cols = ("err", "corr", "eng", "freq", "enabled")
         tree = ttk.Treeview(frame, columns=cols, show="headings")
         tree.heading("err", text="Ошибка OCR")
         tree.heading("corr", text="Исправление")
         tree.heading("eng", text="Движок")
         tree.heading("freq", text="Частота")
+        tree.heading("enabled", text="Применяется")
+        tree.column("enabled", width=100, anchor="center")
         tree.column("err", width=210)
         tree.column("corr", width=210)
         tree.column("eng", width=100, anchor="center")
@@ -2601,16 +2643,22 @@ class ConverterApp:
         sb.grid(row=0, column=1, sticky="ns")
         tree.configure(yscrollcommand=sb.set)
 
+        rule_keys = {}
         def reload_rows():
+            rule_keys.clear()
             for item in tree.get_children():
                 tree.delete(item)
             try:
-                rows = cu.load_corrections()
-                for err, corr, eng, freq in rows:
+                rows = cu.load_corrections(include_disabled=True)
+                disabled = cu.disabled_correction_rules()
+                for index, (err, corr, eng, freq) in enumerate(rows):
+                    key = (err, corr, eng or "")
+                    rule_keys[str(index)] = key
                     tree.insert(
                         "",
-                        "end",
-                        values=(tk_safe(err), tk_safe(corr), tk_safe(eng or "любой"), freq),
+                        "end", iid=str(index),
+                        values=(tk_safe(err), tk_safe(corr), tk_safe(eng or "любой"), freq,
+                                "Нет" if key in disabled else "Да"),
                     )
             except Exception as exc:
                 messagebox.showerror("Ошибка", tk_safe(str(exc)), parent=win)
@@ -2634,6 +2682,9 @@ class ConverterApp:
             )
 
         def clear_rows():
+            if self._running:
+                messagebox.showwarning("Правила OCR", "Дождитесь завершения пакета.", parent=win)
+                return
             if not messagebox.askyesno(
                 "Очистить базу", "Удалить все сохранённые исправления OCR?", parent=win
             ):
@@ -2641,8 +2692,25 @@ class ConverterApp:
             cu.clear_corrections(log_callback=lambda m: self._ui_queue.put(("log", m)))
             reload_rows()
 
+        def switch_rule(enabled=None, undo=False):
+            if self._running:
+                messagebox.showwarning("Правила OCR", "Дождитесь завершения пакета, чтобы не менять правила во время работы.", parent=win)
+                return
+            selected = tree.selection()
+            if not selected:
+                return
+            try:
+                for iid in selected:
+                    cu.manage_correction_rule(*rule_keys[iid], enabled=enabled, undo=undo)
+                reload_rows()
+            except Exception as exc:
+                messagebox.showerror("Правило OCR", tk_safe(str(exc)), parent=win)
+
         bar = ttk.Frame(frame)
         bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        ttk.Button(bar, text="Включить", command=lambda: switch_rule(True)).pack(side="left")
+        ttk.Button(bar, text="Отключить", command=lambda: switch_rule(False)).pack(side="left", padx=4)
+        ttk.Button(bar, text="Откат переключения", command=lambda: switch_rule(undo=True)).pack(side="left", padx=4)
         ttk.Button(bar, text="Экспорт TSV", command=export_rows).pack(side="left")
         ttk.Button(bar, text="Очистить базу", command=clear_rows).pack(
             side="left", padx=(8, 0)
@@ -2789,6 +2857,7 @@ class ConverterApp:
             self.btn_clear_cache,
             self.btn_corrections,
             self.btn_jobs,
+            self.btn_trial,
             *self._mode_radios,
         ):
             widget.configure(state=state)
@@ -2912,6 +2981,7 @@ class ConverterApp:
                                  "\n\n".join(plan["errors"][:12]), parent=self.root)
             return
         summary = format_preflight(plan)
+        summary += f"\n\nРежим: {MODE_TITLES.get(params['mode'], params['mode'])}; DPI: {params['dpi']}; JPEG: {params['quality']}; OCR: {params['ocr_lang']}."
         if stats["checked_incompatible"]:
             summary += f"\n\nНесовместимых файлов будет пропущено: {stats['checked_incompatible']}"
         if not messagebox.askyesno("Проверить перед запуском", summary + "\n\nНачать обработку?",
@@ -2966,12 +3036,139 @@ class ConverterApp:
         )
         self._worker.start()
 
+    def _start_trial(self):
+        from tkinter import messagebox
+        from setting_profiles import PROFILE_FIELDS
+        if self._running or self._active_scans:
+            return
+        try:
+            params = self._parse_params()
+            files = self.model.get_runnable_files(params["mode"])
+            if not files:
+                raise ValueError("Отметьте подходящий файл для пробы")
+            highlighted = {self.model.get(key).path for key in self._selected_keys() if self.model.get(key)}
+            source = next((path for path in files if path in highlighted), files[0])
+            snapshot = {key: getattr(self, key + "_var").get() for key in PROFILE_FIELDS}
+            snapshot["word_mode"] = self._selected_word_mode_key()
+            if not messagebox.askyesno("Пробная обработка",
+                    f"Файл: {source}\nДля PDF — первая страница, для других форматов — один файл целиком.\n"
+                    "Исходник не изменяется, результат временный. Начать?", parent=self.root):
+                return
+        except ValueError as exc:
+            messagebox.showerror("Пробная обработка", str(exc), parent=self.root)
+            return
+        self._cancel_event.clear()
+        self._set_running(True)
+        self.status_var.set("Пробная обработка; результат не попадёт в обычный пакет…")
+        def worker():
+            from trial_conversion import build_trial
+            result = None
+            error = None
+            try:
+                result = build_trial(source, params, self._cancel_event)
+                if self._cancel_event.is_set():
+                    result.cleanup()
+                    result = None
+                    raise InterruptedError("Проба отменена")
+            except Exception as exc:
+                error = str(exc)
+            self._ui_queue.put(("trial_ready", (result, error, snapshot)))
+        self._worker = threading.Thread(target=worker, daemon=True)
+        self._worker.start()
+
+    def _finish_trial(self, result, error, snapshot):
+        from tkinter import messagebox
+        self._set_running(False)
+        self.status_var.set("Проба завершена" if result else (error or "Проба отменена"))
+        if result is None:
+            if not self._cancel_event.is_set():
+                messagebox.showerror("Проба", error or "Нет результата", parent=self.root)
+            return
+        if self._cancel_event.is_set():
+            result.cleanup()
+            return
+        from PIL import Image, ImageTk
+        tk, ttk = self.tk, self.ttk
+        window = tk.Toplevel(self.root)
+        window.title("Проба — до / после (временный результат)")
+        window.geometry("1100x780")
+        window.columnconfigure(0, weight=1)
+        window.columnconfigure(1, weight=1)
+        window.rowconfigure(1, weight=1)
+        ttk.Label(window, text=result.note + f"\nРазмер пробы: {result.input_bytes} → {result.output_bytes} байт.",
+                  wraplength=1040).grid(row=0, column=0, columnspan=2, padx=12, pady=10, sticky="w")
+        originals, canvases, photos = [], [], []
+        try:
+            for column, (title, path) in enumerate((("До", result.source_image), ("После", result.output_image))):
+                frame = ttk.Frame(window)
+                frame.grid(row=1, column=column, sticky="nsew", padx=6)
+                frame.columnconfigure(0, weight=1)
+                frame.rowconfigure(1, weight=1)
+                ttk.Label(frame, text=title if path else title + " — см. текст/оригинал отдельно").grid(row=0, column=0)
+                canvas = tk.Canvas(frame, width=460, height=420, background="white")
+                canvas.grid(row=1, column=0, sticky="nsew")
+                vs = ttk.Scrollbar(frame, orient="vertical", command=canvas.yview)
+                vs.grid(row=1, column=1, sticky="ns")
+                hs = ttk.Scrollbar(frame, orient="horizontal", command=canvas.xview)
+                hs.grid(row=2, column=0, sticky="ew")
+                canvas.configure(yscrollcommand=vs.set, xscrollcommand=hs.set)
+                canvases.append(canvas)
+                if path:
+                    with Image.open(path) as image:
+                        originals.append(image.copy())
+                else:
+                    originals.append(None)
+            zoom = [0.35]
+            def repaint(factor):
+                zoom[0] = max(0.1, min(1., zoom[0] * factor))
+                photos.clear()
+                for canvas, image in zip(canvases, originals):
+                    if image is None:
+                        continue
+                    view = image.resize((max(1, int(image.width * zoom[0])), max(1, int(image.height * zoom[0]))), Image.Resampling.LANCZOS)
+                    photo = ImageTk.PhotoImage(view, master=window)
+                    photos.append(photo)
+                    canvas.delete("all")
+                    canvas.create_image(0, 0, anchor="nw", image=photo)
+                    canvas.configure(scrollregion=(0, 0, view.width, view.height))
+            repaint(1)
+            if result.text:
+                text = tk.Text(window, height=9, wrap="word")
+                text.grid(row=2, column=0, columnspan=2, sticky="nsew", padx=10, pady=6)
+                text.insert("1.0", tk_safe(result.text))
+                text.configure(state="disabled")
+            actions = ttk.Frame(window)
+            actions.grid(row=3, column=0, columnspan=2, sticky="ew", padx=10, pady=8)
+            ttk.Button(actions, text="− Уменьшить", command=lambda: repaint(0.75)).pack(side="left", padx=4)
+            ttk.Button(actions, text="+ Увеличить", command=lambda: repaint(1.5)).pack(side="left", padx=4)
+            def apply():
+                if self._running:
+                    return
+                try:
+                    self._apply_settings_profile(snapshot)
+                    window.destroy()
+                except ValueError as exc:
+                    messagebox.showerror("Настройки пробы", str(exc), parent=window)
+            ttk.Button(actions, text="Использовать эти настройки (без запуска)", command=apply).pack(side="left", padx=8)
+            ttk.Button(actions, text="Закрыть", command=window.destroy).pack(side="right")
+            def cleanup(event):
+                if event.widget == window:
+                    for image in originals:
+                        if image is not None:
+                            image.close()
+                    result.cleanup()
+            window.bind("<Destroy>", cleanup, add="+")
+        except Exception:
+            result.cleanup()
+            window.destroy()
+            raise
+
     def _show_job_dialog(self):
         if self._running:
             return
         window = self.tk.Toplevel(self.root)
-        window.title("Задания Python")
-        window.geometry("500x210")
+        window.title("Задания и профили Python")
+        window.geometry("500x310")
         self.ttk.Label(window, text="Журнал доступен для Word/PDF/Markdown.\n"
             "Параметры и пути сохраняются локально в .cujob.", wraplength=460).pack(padx=16, pady=16)
         def create():
@@ -2982,6 +3179,62 @@ class ConverterApp:
             self._resume_job()
         self.ttk.Button(window, text="Запустить выбранные файлы с новым журналом", command=create).pack(padx=16, pady=6, fill="x")
         self.ttk.Button(window, text="Продолжить существующий .cujob…", command=resume).pack(padx=16, pady=6, fill="x")
+        self.ttk.Button(window, text="Сохранить настройки как профиль JSON…",
+                        command=self._export_settings_profile).pack(padx=16, pady=6, fill="x")
+        self.ttk.Button(window, text="Загрузить профиль настроек JSON…",
+                        command=self._import_settings_profile).pack(padx=16, pady=6, fill="x")
+
+    def _export_settings_profile(self):
+        from tkinter import filedialog, messagebox
+        from setting_profiles import PROFILE_FIELDS, save_profile
+        if self._running:
+            return
+        values = {key: getattr(self, key + "_var").get() for key in PROFILE_FIELDS}
+        values["word_mode"] = self._selected_word_mode_key()
+        path = filedialog.asksaveasfilename(parent=self.root, title="Сохранить профиль настроек",
+                                          defaultextension=".json", filetypes=[("JSON", "*.json")])
+        if path:
+            try:
+                save_profile(path, Path(path).stem, values)
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("Профиль настроек", str(exc), parent=self.root)
+
+    def _import_settings_profile(self):
+        from tkinter import filedialog, messagebox
+        from setting_profiles import load_profile
+        if self._running:
+            return
+        path = filedialog.askopenfilename(parent=self.root, title="Загрузить профиль настроек",
+                                         filetypes=[("JSON", "*.json")])
+        if not path:
+            return
+        try:
+            name, values = load_profile(path)
+            if not messagebox.askyesno("Загрузить профиль?",
+                    f"Профиль: {tk_safe(name)}\nБудут заменены настройки, но не список документов. Обработка не запускается.",
+                    parent=self.root):
+                return
+            self._apply_settings_profile(values)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Профиль настроек", str(exc), parent=self.root)
+
+    def _apply_settings_profile(self, values):
+        from setting_profiles import validate_settings
+        values = validate_settings(values)
+        snapshot = {key: getattr(self, key + "_var").get() for key in values}
+        try:
+            for key, value in values.items():
+                if key == "word_mode":
+                    value = dict(WORD_MODE_ITEMS)[value]
+                getattr(self, key + "_var").set(value)
+            self._parse_params()
+        except Exception:
+            for key, value in snapshot.items():
+                getattr(self, key + "_var").set(value)
+            self._on_mode_change(reset_defaults=False)
+            raise
+        self._on_mode_change(reset_defaults=False)
+        self.status_var.set("Профиль загружен; проверьте список и параметры перед запуском")
 
     def _resume_job(self):
         from tkinter import filedialog
@@ -3397,6 +3650,8 @@ class ConverterApp:
                 kind, payload = self._ui_queue.get_nowait()
                 if kind == "log":
                     self._append_log(payload)
+                elif kind == "trial_ready":
+                    self._finish_trial(*payload)
                 elif kind == "resume_ready":
                     self._finish_resume_preflight(*payload)
                 elif kind == "batch_results":

@@ -624,7 +624,7 @@ def _open_sqlite_with_fallback(filename):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "9.10.25"
+VERSION = "9.11.26"
 WORD_SESSION_RECYCLE_EVERY = 50
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
@@ -678,6 +678,8 @@ def init_corrections_db():
     user_version = cursor.fetchone()[0]
     if user_version != CORRECTIONS_SCHEMA_VERSION:
         cursor.execute("DROP TABLE IF EXISTS corrections")
+        cursor.execute("DROP TABLE IF EXISTS correction_switches")
+        cursor.execute("DROP TABLE IF EXISTS correction_switch_history")
         cursor.execute(f"PRAGMA user_version = {CORRECTIONS_SCHEMA_VERSION}")
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS corrections (
@@ -695,6 +697,8 @@ def init_corrections_db():
     ''')
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_error ON corrections(error_text)')
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_engine ON corrections(engine)')
+    from correction_controls import ensure_schema
+    ensure_schema(conn)
     conn.commit()
     return conn
 
@@ -747,7 +751,7 @@ def add_correction(error_text, correct_text, engine,
             conn.close()
 
 
-def load_corrections(engine=None, min_frequency=1, conn=None):
+def load_corrections(engine=None, min_frequency=1, conn=None, include_disabled=False):
     close_conn = False
     if conn is None:
         conn = init_corrections_db()
@@ -770,9 +774,42 @@ def load_corrections(engine=None, min_frequency=1, conn=None):
                     WHERE frequency >= ?
                     ORDER BY frequency DESC, LENGTH(error_text) DESC
                 ''', (min_frequency,))
-            return cursor.fetchall()
+            rows = cursor.fetchall()
+            if include_disabled:
+                return rows
+            from correction_controls import disabled_rules
+            disabled = disabled_rules(conn)
+            return [row for row in rows if (row[0], row[1], row[2] or '') not in disabled]
     finally:
         if close_conn:
+            conn.close()
+
+
+def manage_correction_rule(error, correction, engine=None, enabled=None, undo=False, conn=None):
+    """Toggle a saved replacement rule or undo its last switch; original text is not edited."""
+    close = conn is None
+    if close:
+        conn = init_corrections_db()
+    try:
+        from correction_controls import set_enabled, undo as undo_rule
+        with _CORRECTIONS_LOCK:
+            return (undo_rule(conn, error, correction, engine) if undo else
+                    set_enabled(conn, error, correction, engine, enabled))
+    finally:
+        if close:
+            conn.close()
+
+
+def disabled_correction_rules(conn=None):
+    close = conn is None
+    if close:
+        conn = init_corrections_db()
+    try:
+        from correction_controls import disabled_rules
+        with _CORRECTIONS_LOCK:
+            return disabled_rules(conn)
+    finally:
+        if close:
             conn.close()
 
 
@@ -858,6 +895,8 @@ def clear_corrections(engine=None, conn=None, log_callback=print):
             else:
                 cursor.execute('DELETE FROM corrections')
             count = cursor.rowcount
+            from correction_controls import clear_controls
+            clear_controls(conn, engine)
             conn.commit()
         log_callback(f"✅ Удалено записей: {count}")
     finally:
@@ -4144,6 +4183,8 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
             source=os.path.normcase(str(f.resolve())),
             converter_version=VERSION,
             cache_algorithm_revision=CACHE_ALGORITHM_REVISION,
+            corrections_revision=(get_params_hash(rules=load_corrections(conn=corrections_conn))
+                                  if corrections_conn is not None and ttype in ('pdf_md', 'file_md') else None),
             task=ttype,
             **({"pdf_md_revision": 2} if ttype == "pdf_md" else {}),
             smart_ocr=smart_ocr,

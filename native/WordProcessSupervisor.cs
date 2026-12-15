@@ -101,6 +101,7 @@ namespace ConverterUnified
         {
             string source = TempWorkspace.CreateFile("cu_probe_", ".txt");
             string destination = TempWorkspace.CreateFile("cu_probe_out_", ".txt");
+            string cacheDirectory = TempWorkspace.CreateDir("cu_cache_probe_");
             try
             {
                 File.WriteAllText(source, "source");
@@ -116,11 +117,21 @@ namespace ConverterUnified
                 catch (OperationCanceledException) { cancelled = true; }
                 if (!cancelled || File.ReadAllText(source) != "source" || File.ReadAllText(destination) != "SUPERVISOR_OK")
                     throw new InvalidOperationException("Cancellation or source preservation failed.");
-                Console.WriteLine("SUPERVISOR_OK: process / job / timeout / cancellation / source preservation");
+                ConversionCache cache = new ConversionCache(cacheDirectory);
+                cache.Put("source", "params", destination, new FileInfo(destination).Length);
+                string hit;
+                if (!cache.TryGetHit("source", "params", out hit)) throw new InvalidOperationException("Cache fingerprint hit failed.");
+                long previousSize = new FileInfo(destination).Length;
+                byte[] edited = File.ReadAllBytes(destination);
+                edited[edited.Length - 1] ^= 1;
+                File.WriteAllBytes(destination, edited);
+                if (new FileInfo(destination).Length != previousSize || cache.TryGetHit("source", "params", out hit))
+                    throw new InvalidOperationException("Cache accepted a same-size edited result.");
+                Console.WriteLine("SUPERVISOR_OK: process / job / timeout / cancellation / source preservation / cache fingerprint");
                 return 0;
             }
             catch (Exception ex) { Console.Error.WriteLine(ex.ToString()); return 1; }
-            finally { AtomicFile.TryDelete(source); AtomicFile.TryDelete(destination); }
+            finally { AtomicFile.TryDelete(source); AtomicFile.TryDelete(destination); AtomicFile.TryDeleteDirectory(cacheDirectory); }
         }
 
         private static void Run(string operation, string source, string destination, int retries,
