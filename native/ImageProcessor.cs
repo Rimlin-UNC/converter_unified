@@ -173,7 +173,7 @@ namespace ConverterUnified
             }
         }
 
-        private static void SetResolutionSafe(Image image, int dpi)
+        private static void SetResolutionSafe(Bitmap image, int dpi)
         {
             try
             {
