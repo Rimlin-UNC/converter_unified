@@ -446,6 +446,13 @@ class GuiSelectionModelTests(unittest.TestCase):
                 app._start()
                 self.assertEqual(app.mode_var.get(), 'pdf')
                 mock_thread.assert_called_once()
+                # Preflight runs off the UI thread; conversion starts only after confirmation.
+                _, check_kwargs = mock_thread.call_args
+                self.assertNotIn('args', check_kwargs)
+                check_kwargs['target']()
+                mock_thread.reset_mock()
+                app._poll_queue()
+                mock_thread.assert_called_once()
                 _, t_kwargs = mock_thread.call_args
                 self.assertEqual(t_kwargs['args'][0], [p1])
                 self.assertEqual(t_kwargs['args'][1]['mode'], 'pdf')

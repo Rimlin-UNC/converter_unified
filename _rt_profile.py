@@ -334,7 +334,7 @@ def write_csv_report(report_path, records):
             writer = csv.writer(fh, delimiter=";")
             writer.writerow([
                 "Файл", "Статус", "Вход (байт)", "Выход (байт)",
-                "Экономия %", "Время (с)", "Сообщение",
+                "Экономия %", "Время (с)", "Сообщение", "Путь результата",
             ])
             for rec in records:
                 in_b = int(rec.get("input_bytes", 0) or 0)
@@ -348,6 +348,7 @@ def write_csv_report(report_path, records):
                     f"{saved:.1f}",
                     f"{float(rec.get('elapsed', 0.0) or 0.0):.2f}",
                     rec.get("message", ""),
+                    rec.get("output_path", ""),
                 ])
         os.replace(str(tmp), str(dest))
     finally:

@@ -10,7 +10,7 @@
 #   .\scripts\build-windows.ps1 -Mode onefile            # только облегчённый Python ~36-45 МБ .exe
 #   .\scripts\build-windows.ps1 -Mode onedir -SkipTests
 #   .\scripts\build-windows.ps1 -Benchmark -SaveBaseline
-#   .\scripts\build-windows.ps1 -Benchmark -PublishTag v7.9.22
+#   .\scripts\build-windows.ps1 -Benchmark -PublishTag v9.10.25
 
 param(
     [ValidateSet('all', 'native', 'onefile', 'onedir')]

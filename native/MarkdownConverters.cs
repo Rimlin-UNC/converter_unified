@@ -82,7 +82,7 @@ namespace ConverterUnified
             else if (ext == ".doc")
             {
                 if (log != null) log("   [ИНФО] Извлечение .doc через Microsoft Word...");
-                string docText = WordInterop.ExtractPlainText(inputFile);
+                string docText = WordProcessSupervisor.ExtractPlainText(inputFile, isCancelled);
                 if (docText == null)
                 {
                     if (log != null) log("   [ОШИБКА] Для старого формата .doc нужен настольный Microsoft Word.");

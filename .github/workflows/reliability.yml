@@ -1,0 +1,38 @@
+name: Native and Python reliability
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-process-supervision:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-test.txt
+      - name: Python unit and real Windows Job Object tests
+        run: python -m unittest discover -s tests -v
+      - name: Compile native worker without optional PDFium download
+        shell: pwsh
+        run: ./native/build-native.ps1 -SkipPdfium -OutDir dist_reliability
+      - name: Exercise actual native executable process and job lifecycle
+        shell: pwsh
+        run: |
+          & ./dist_reliability/ConverterUnified-native.exe --self-test-word-supervisor
+          if ($LASTEXITCODE -ne 0) { throw 'Native supervision self-test failed' }
+      - name: Upload tested native binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-reliability-no-pdfium
+          path: dist_reliability/ConverterUnified-native.exe
+          if-no-files-found: error
+          retention-days: 7

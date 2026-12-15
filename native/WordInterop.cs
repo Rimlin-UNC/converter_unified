@@ -7,22 +7,24 @@ using System.Threading;
 namespace ConverterUnified
 {
     /// <summary>
-    /// Переиспользуемая изолированная COM-сессия Microsoft Word для пакетной обработки
-    /// 300–1000+ документов (в 5–10× быстрее перезапуска WINWORD.EXE на каждый файл).
-    /// Автоматически пересоздаёт экземпляр Word каждые N документов (защита от утечек памяти Office)
-    /// и восстанавливается после сбоя/зависания на битом файле.
+    /// Parent facade for supervised Word work. COM objects live only inside the
+    /// private worker after PID ownership has been acknowledged by its parent.
     /// </summary>
     internal sealed class WordComSession : IDisposable
     {
         private readonly int _recycleEvery;
+        private readonly Action<object> _claimWord;
         private object _word;
         private object _docs;
         private int _processedInInstance;
         private bool _disposed;
 
-        public WordComSession(int recycleEvery)
+        public WordComSession(int recycleEvery) : this(recycleEvery, null) { }
+
+        internal WordComSession(int recycleEvery, Action<object> claimWord)
         {
             _recycleEvery = Math.Max(5, recycleEvery);
+            _claimWord = claimWord;
         }
 
         private void EnsureStarted()
@@ -41,10 +43,18 @@ namespace ConverterUnified
                     "Настольный Microsoft Word не найден (ProgID Word.Application отсутствует).");
             }
             _word = Activator.CreateInstance(wordType);
+            try { _claimWord(_word); }
+            catch
+            {
+                object unowned = _word;
+                _word = null;
+                WordInterop.ReleaseCom(ref unowned); // Never Quit an unconfirmed instance.
+                throw;
+            }
             WordInterop.SetProp(_word, "Visible", false);
             WordInterop.TrySetProp(_word, "DisplayAlerts", 0);
             WordInterop.TrySetProp(_word, "ScreenUpdating", false);
-            WordInterop.TrySetProp(_word, "AutomationSecurity", WordInterop.MsoAutomationSecurityForceDisable);
+            WordInterop.SetProp(_word, "AutomationSecurity", WordInterop.MsoAutomationSecurityForceDisable);
             _docs = WordInterop.GetProp(_word, "Documents");
             _processedInInstance = 0;
         }
@@ -57,6 +67,18 @@ namespace ConverterUnified
 
         public void ConvertToPdf(string inputFile, string outputPdf, int retries, Action<string> log)
         {
+            ConvertToPdf(inputFile, outputPdf, retries, log, null, WordProcessSupervisor.DefaultTimeoutMilliseconds);
+        }
+
+        public void ConvertToPdf(string inputFile, string outputPdf, int retries, Action<string> log,
+            Func<bool> cancelled, int timeoutMilliseconds)
+        {
+            if (_disposed) throw new ObjectDisposedException("WordComSession");
+            if (_claimWord == null)
+            {
+                WordProcessSupervisor.ConvertToPdf(inputFile, outputPdf, retries, cancelled, timeoutMilliseconds);
+                return;
+            }
             string fullIn = AppConstants.SafeGetFullPath(inputFile);
             string fullOut = AppConstants.SafeGetFullPath(outputPdf);
             if (!File.Exists(fullIn))
@@ -162,11 +184,16 @@ namespace ConverterUnified
 
         public static string ExtractPlainText(string inputFile)
         {
+            return WordProcessSupervisor.ExtractPlainText(inputFile, null);
+        }
+
+        internal static string ExtractPlainTextInProcess(string inputFile, Action<object> claimWord)
+        {
             string fullIn = AppConstants.SafeGetFullPath(inputFile);
             string extracted = null;
             RunOnSta(delegate
             {
-                extracted = ExtractPlainTextCore(fullIn);
+                extracted = ExtractPlainTextCore(fullIn, claimWord);
             });
             return extracted;
         }
@@ -200,7 +227,7 @@ namespace ConverterUnified
             }
         }
 
-        private static string ExtractPlainTextCore(string inputFile)
+        private static string ExtractPlainTextCore(string inputFile, Action<object> claimWord)
         {
             Type wordType = Type.GetTypeFromProgID("Word.Application");
             if (wordType == null) return null;
@@ -212,9 +239,17 @@ namespace ConverterUnified
             try
             {
                 word = Activator.CreateInstance(wordType);
+                try { claimWord(word); }
+                catch
+                {
+                    object unowned = word;
+                    word = null;
+                    ReleaseCom(ref unowned);
+                    throw;
+                }
                 SetProp(word, "Visible", false);
                 TrySetProp(word, "DisplayAlerts", 0);
-                TrySetProp(word, "AutomationSecurity", MsoAutomationSecurityForceDisable);
+                SetProp(word, "AutomationSecurity", MsoAutomationSecurityForceDisable);
                 docs = GetProp(word, "Documents");
                 doc = OpenReadOnlyDocument(docs, inputFile);
                 if (doc == null) return null;

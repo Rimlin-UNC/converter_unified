@@ -239,3 +239,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Private job journals and per-journal OS lock files
+*.cujob
+*.cujob.lock
+.cu_job_*

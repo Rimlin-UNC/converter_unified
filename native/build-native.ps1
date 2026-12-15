@@ -196,6 +196,7 @@ $csFiles = @(
     "PdfOfficeExporter.cs",
     "SizeEstimator.cs",
     "WordInterop.cs",
+    "WordProcessSupervisor.cs",
     "MarkdownConverters.cs",
     "ImageProcessor.cs",
     "BatchProcessor.cs",

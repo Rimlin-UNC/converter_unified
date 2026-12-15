@@ -151,7 +151,7 @@ class CoreFixesTests(unittest.TestCase):
                     fake_word.reset_mock()
                     fake_doc.reset_mock()
                     fake_doc.ExportAsFixedFormat.side_effect = write_pdf
-                    self.assertTrue(cu.convert_word_to_pdf(src, dst, use_export=use_export))
+                    self.assertTrue(cu._convert_word_to_pdf_in_process(src, dst, use_export=use_export))
                     fake_client.DispatchEx.assert_called_once_with(cu.WORD_COM_APP_EX)
                     fake_client.Dispatch.assert_not_called()
                     self.assertEqual(fake_word.AutomationSecurity, cu.WORD_AUTOMATION_SECURITY)
@@ -178,7 +178,7 @@ class CoreFixesTests(unittest.TestCase):
             fake_wc = types.SimpleNamespace(client=fake_client)
             with patch.object(cu, '_ensure_win32com', return_value=(fake_wc, object())):
                 with self.assertRaisesRegex(RuntimeError, 'подключение к уже открытому Word запрещено'):
-                    cu.convert_word_to_pdf(src, dst, retries=1, use_export=False)
+                    cu._convert_word_to_pdf_in_process(src, dst, retries=1, use_export=False)
                 fake_client.Dispatch.assert_not_called()
                 self.assertFalse(dst.exists())
 
@@ -192,7 +192,7 @@ class CoreFixesTests(unittest.TestCase):
             fake_client.DispatchEx.side_effect = None
             fake_client.DispatchEx.return_value = fake_word
             with patch.object(cu, '_ensure_win32com', return_value=(fake_wc, object())):
-                self.assertTrue(cu.convert_word_to_pdf(src, dst, retries=1, use_export=False))
+                self.assertTrue(cu._convert_word_to_pdf_in_process(src, dst, retries=1, use_export=False))
                 fake_doc.SaveAs.assert_called_once()
                 fake_doc.Close.assert_called_once_with(False)
 
@@ -200,7 +200,7 @@ class CoreFixesTests(unittest.TestCase):
             fake_word.Documents.Open.return_value = None
             with patch.object(cu, '_ensure_win32com', return_value=(fake_wc, object())):
                 with self.assertRaises(RuntimeError) as ctx:
-                    cu.convert_word_to_pdf(src, dst, retries=1, use_export=False)
+                    cu._convert_word_to_pdf_in_process(src, dst, retries=1, use_export=False)
                 self.assertIn('Защищённый просмотр', str(ctx.exception))
 
             # Silent 0-byte output raises RuntimeError
@@ -210,7 +210,7 @@ class CoreFixesTests(unittest.TestCase):
             fake_word.Documents.Open.return_value = empty_doc
             with patch.object(cu, '_ensure_win32com', return_value=(fake_wc, object())):
                 with self.assertRaises(RuntimeError) as ctx:
-                    cu.convert_word_to_pdf(src, dst, retries=1, use_export=False)
+                    cu._convert_word_to_pdf_in_process(src, dst, retries=1, use_export=False)
                 self.assertIn('без создания PDF', str(ctx.exception))
 
     def test_scan_paths_continues_after_unreadable_subfolder(self):

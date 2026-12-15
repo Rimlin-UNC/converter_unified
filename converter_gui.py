@@ -1361,7 +1361,7 @@ class ConverterApp:
         ).grid(row=1, column=2, columnspan=2, sticky="w", padx=(16, 0), pady=(6, 0))
         ttk.Label(
             out_row,
-            text="Применяется к режимам изображений (и другим режимам, которые пишут результат в папку).",
+            text="В Python GUI папка вывода применяется только к JPEG/PNG.",
             style="CardMuted.TLabel",
         ).grid(row=2, column=0, columnspan=4, sticky="w", pady=(2, 0))
 
@@ -1430,6 +1430,8 @@ class ConverterApp:
             style="Danger.TButton", state="disabled",
         )
         self.btn_stop.pack(side="left", padx=(0, 12))
+        self.btn_jobs = ttk.Button(actions, text="Задания…", command=self._show_job_dialog)
+        self.btn_jobs.pack(side="left", padx=(0, 8))
 
         self.btn_clear_cache = ttk.Button(
             actions, text="Очистить кэш", command=self._clear_cache_action,
@@ -2786,11 +2788,12 @@ class ConverterApp:
             self.btn_uncheck_all,
             self.btn_clear_cache,
             self.btn_corrections,
+            self.btn_jobs,
             *self._mode_radios,
         ):
             widget.configure(state=state)
 
-    def _start(self):
+    def _start(self, journal_requested=False):
         from tkinter import messagebox
         if self._running:
             return
@@ -2868,12 +2871,51 @@ class ConverterApp:
             messagebox.showerror("Неверные параметры", str(exc), parent=self.root)
             return
 
+        if journal_requested and params["mode"] not in ("word", "pdf", "md"):
+            messagebox.showerror("Журнал задания", "Пока поддерживаются Word/PDF/Markdown.", parent=self.root)
+            return
+        params["_journal_requested"] = journal_requested
+
         if params["mode"] == "word" and sys.platform != "win32":
             messagebox.showerror(
                 "Недоступно",
                 "Экспорт Word → PDF требует Windows и настольный Microsoft Word.",
                 parent=self.root,
             )
+            return
+
+        self._cancel_event.clear()
+        self._set_running(True)
+        self.status_var.set("Проверка файлов и папок перед запуском…")
+
+        def check_worker():
+            from preflight import build_preflight
+            try:
+                plan = build_preflight(runnable, params["mode"], params.get("output_dir"),
+                                       params.get("word_mode"), self._cancel_event)
+            except Exception as exc:
+                plan = {"errors": [str(exc)]}
+            self._ui_queue.put(("preflight_done", (list(runnable), params, stats, plan)))
+
+        self._worker = threading.Thread(target=check_worker, daemon=True)
+        self._worker.start()
+
+    def _finish_preflight(self, runnable, params, stats, plan):
+        from tkinter import messagebox
+        from preflight import format_preflight
+        self._set_running(False)
+        if self._cancel_event.is_set():
+            self.status_var.set("Проверка отменена; обработка не запускалась")
+            return
+        if plan["errors"]:
+            messagebox.showerror("Проверка перед запуском",
+                                 "\n\n".join(plan["errors"][:12]), parent=self.root)
+            return
+        summary = format_preflight(plan)
+        if stats["checked_incompatible"]:
+            summary += f"\n\nНесовместимых файлов будет пропущено: {stats['checked_incompatible']}"
+        if not messagebox.askyesno("Проверить перед запуском", summary + "\n\nНачать обработку?",
+                                  parent=self.root):
             return
 
         if stats["checked_incompatible"] > 0:
@@ -2900,6 +2942,17 @@ class ConverterApp:
             else:
                 params["report_path"] = chosen
 
+        if params.get("_journal_requested"):
+            from tkinter import filedialog
+            chosen = filedialog.asksaveasfilename(parent=self.root, title="Новый журнал задания",
+                defaultextension=".cujob", filetypes=[("Задание Converter Unified", "*.cujob")])
+            if not chosen:
+                return
+            if Path(chosen).exists():
+                messagebox.showerror("Журнал уже существует", "Выберите новое имя или продолжите существующее задание.", parent=self.root)
+                return
+            params["journal_path"] = chosen
+
         self._cancel_event.clear()
         self._run_started = time.monotonic()
         self._run_errors = 0
@@ -2911,6 +2964,85 @@ class ConverterApp:
         self._worker = threading.Thread(
             target=self._run_worker, args=(list(runnable), params), daemon=True
         )
+        self._worker.start()
+
+    def _show_job_dialog(self):
+        if self._running:
+            return
+        window = self.tk.Toplevel(self.root)
+        window.title("Задания Python")
+        window.geometry("500x210")
+        self.ttk.Label(window, text="Журнал доступен для Word/PDF/Markdown.\n"
+            "Параметры и пути сохраняются локально в .cujob.", wraplength=460).pack(padx=16, pady=16)
+        def create():
+            window.destroy()
+            self._start(journal_requested=True)
+        def resume():
+            window.destroy()
+            self._resume_job()
+        self.ttk.Button(window, text="Запустить выбранные файлы с новым журналом", command=create).pack(padx=16, pady=6, fill="x")
+        self.ttk.Button(window, text="Продолжить существующий .cujob…", command=resume).pack(padx=16, pady=6, fill="x")
+
+    def _resume_job(self):
+        from tkinter import filedialog
+        if self._running or self._active_scans:
+            return
+        path = filedialog.askopenfilename(parent=self.root, title="Продолжить задание",
+            filetypes=[("Задание Converter Unified", "*.cujob")])
+        if not path:
+            return
+        self._cancel_event.clear()
+        self._set_running(True)
+        self.status_var.set("Проверка журнала и исходников…")
+        def inspect():
+            try:
+                from batch_journal import BatchJournal
+                from preflight import build_preflight
+                with BatchJournal(path) as journal:
+                    data = journal.load(cu.VERSION)
+                files = [Path(item["task"][2]) for item in data["items"]]
+                kinds = {item["task"][0] for item in data["items"]}
+                mode = "word" if kinds == {"word_pdf"} else ("pdf" if "pdf_scan" in kinds else "md")
+                plan = build_preflight(files, mode, cancel_event=self._cancel_event)
+                self._ui_queue.put(("resume_ready", (path, data, plan)))
+            except Exception as exc:
+                self._ui_queue.put(("resume_ready", (path, None, {"errors": [str(exc)]})))
+        self._worker = threading.Thread(target=inspect, daemon=True)
+        self._worker.start()
+
+    def _finish_resume_preflight(self, path, data, plan):
+        from tkinter import messagebox
+        from preflight import format_preflight
+        self._set_running(False)
+        if self._cancel_event.is_set():
+            self.status_var.set("Продолжение отменено")
+            return
+        if plan["errors"]:
+            messagebox.showerror("Невозможно продолжить", "\n".join(plan["errors"][:12]), parent=self.root)
+            return
+        summary = format_preflight(plan) + "\n\nБудут использованы сохранённые параметры, не текущие поля формы."
+        if not messagebox.askyesno("Продолжить задание?", summary, parent=self.root):
+            return
+        self.add_paths([item["task"][2] for item in data["items"]], sync=True)
+        self._cancel_event.clear()
+        self._run_started = time.monotonic()
+        self._run_errors = self._run_cache = 0
+        self.progress_var.set(0.0)
+        self._set_running(True)
+        def worker():
+            def progress(*values):
+                self._ui_queue.put(("progress", values))
+            try:
+                stats = cu.run_batch_tasks([], journal_path=path, resume=True,
+                    log_callback=lambda msg: self._ui_queue.put(("log", str(msg))),
+                    progress_callback=progress, cancel_event=self._cancel_event)
+                self._ui_queue.put(("batch_results", stats["records"]))
+                self._ui_queue.put(("done", (stats["total"], stats["success"], stats["cache_hits"],
+                    stats["cancelled"], stats["elapsed"])))
+            except Exception as exc:
+                self._ui_queue.put(("log", f"❌ Продолжение задания: {exc}"))
+                self._ui_queue.put(("done", (1, 0, 0, self._cancel_event.is_set(), time.monotonic() - self._run_started)))
+        self._worker = threading.Thread(target=worker, daemon=True)
         self._worker.start()
 
     def _stop(self):
@@ -3043,7 +3175,6 @@ class ConverterApp:
                     except InterruptedError:
                         break
                     except Exception as exc:
-                        self._run_errors += 1
                         log(f"❌ {source.name}: {exc}")
                         ok, message = False, str(exc)
                         records[str(source)] = {
@@ -3124,7 +3255,7 @@ class ConverterApp:
                 return
 
             stats = cu.run_batch_tasks(
-                tasks,
+                tasks, journal_path=params.get("journal_path"),
                 dpi=params["dpi"],
                 quality=params["quality"],
                 grayscale=params["grayscale"],
@@ -3141,6 +3272,7 @@ class ConverterApp:
                 progress_callback=on_progress,
                 cancel_event=self._cancel_event,
             )
+            self._ui_queue.put(("batch_results", stats["records"]))
             log(
                 f"✅ Готово: {stats['success']} из {stats['total']} "
                 f"(кэш: {stats['cache_hits']}, время: {stats['elapsed']:.1f} с)"
@@ -3162,6 +3294,69 @@ class ConverterApp:
             self._ui_queue.put(
                 ("done", (1, 0, 0, False, time.monotonic() - self._run_started))
             )
+
+    def _show_batch_results(self, records):
+        """Results for the common Python executor; paths, not names, identify inputs."""
+        from tkinter import messagebox, filedialog
+        if not records:
+            return
+        tk, ttk = self.tk, self.ttk
+        window = tk.Toplevel(self.root)
+        window.title("Результаты пакета")
+        window.geometry("1100x520")
+        window.rowconfigure(0, weight=1)
+        window.columnconfigure(0, weight=1)
+        columns = ("file", "status", "input", "output", "message", "destination")
+        table = ttk.Treeview(window, columns=columns, show="headings", selectmode="browse")
+        titles = ("Исходник", "Статус", "До, байт", "После, байт", "Подробности", "Результат")
+        for column, title in zip(columns, titles):
+            table.heading(column, text=title)
+            table.column(column, width=240 if column in ("file", "message", "destination") else 110)
+        table.grid(row=0, column=0, sticky="nsew")
+        vertical = ttk.Scrollbar(window, orient="vertical", command=table.yview)
+        vertical.grid(row=0, column=1, sticky="ns")
+        horizontal = ttk.Scrollbar(window, orient="horizontal", command=table.xview)
+        horizontal.grid(row=1, column=0, sticky="ew")
+        table.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        for index, record in enumerate(records):
+            values = (record.get("file", ""), record.get("status", ""),
+                      record.get("input_bytes", 0), record.get("output_bytes", 0),
+                      record.get("message", ""), record.get("output_path", ""))
+            table.insert("", "end", iid=str(index), values=tuple(tk_safe(str(v)) for v in values))
+        actions = ttk.Frame(window)
+        actions.grid(row=2, column=0, columnspan=2, sticky="ew", padx=8, pady=8)
+
+        def locate():
+            selected = table.selection()
+            if selected:
+                record = records[int(selected[0])]
+                _open_in_file_manager(record.get("output_path") or record["file"])
+
+        def export():
+            path = filedialog.asksaveasfilename(parent=window, defaultextension=".csv",
+                                               filetypes=[("CSV", "*.csv")])
+            if path:
+                try:
+                    _rtp.write_csv_report(path, records)
+                except OSError as exc:
+                    messagebox.showerror("Ошибка отчёта", str(exc), parent=window)
+
+        def mark_failed():
+            if self._running:
+                return
+            failed = {os.path.normcase(str(Path(r["file"]).resolve())) for r in records
+                      if r.get("status") in ("Ошибка", "Отменено")}
+            entries = self.model.entries
+            self.model.set_checked([e.key for e in entries], False)
+            self.model.set_checked([e.key for e in entries
+                                    if os.path.normcase(str(e.path.resolve())) in failed], True)
+            self._refresh_tree()
+            self.status_var.set("Отмечены ошибки предыдущего пакета; проверьте параметры и запустите снова")
+
+        ttk.Button(actions, text="Показать в папке", command=locate).pack(side="left", padx=4)
+        ttk.Button(actions, text="Сохранить CSV", command=export).pack(side="left", padx=4)
+        ttk.Button(actions, text="Отметить ошибки в основном списке", command=mark_failed).pack(side="left", padx=4)
+        ttk.Button(actions, text="Закрыть", command=window.destroy).pack(side="right", padx=4)
 
     # ---- Очередь UI и журнал ----
     def _append_log(self, msg):
@@ -3202,6 +3397,12 @@ class ConverterApp:
                 kind, payload = self._ui_queue.get_nowait()
                 if kind == "log":
                     self._append_log(payload)
+                elif kind == "resume_ready":
+                    self._finish_resume_preflight(*payload)
+                elif kind == "batch_results":
+                    self._show_batch_results(payload)
+                elif kind == "preflight_done":
+                    self._finish_preflight(*payload)
                 elif kind == "env_done":
                     self._env_info = payload
                     self._update_env_badge(payload)

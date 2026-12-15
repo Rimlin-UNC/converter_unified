@@ -35,8 +35,22 @@ Keep the existing CLI/UI imports stable while moving implementation. Each move s
 - Include application and algorithm revisions in cache keys; a cache hit must point to a non-empty output.
 - Treat language/model configuration as part of OCR model identity.
 - Native/Python compatibility tests should compare normalized structure and content, not only check for one marker string.
-- Word COM work needs process-level supervision before claiming a hard timeout or reliable cancellation.
+- Python Word PDF export uses `word_supervisor.py` (spawn + parent-owned Windows Job Object); native now uses `WordProcessSupervisor.cs`, and COM text extraction is supervised in both clients. Do not claim Windows acceptance from Linux worker tests. Activation before HWND/PID registration remains a documented ownership gap.
 
 ## Validation boundary
 
 Linux unit tests can exercise Python transformations and static C# contracts. They cannot validate WinForms painting, Word COM, Windows DPI behavior, or the packaged native executable. Those require the Windows workflow and the manual UI checklist.
+
+## Recovery boundary
+
+`batch_journal.py` owns versioned `.cujob` JSON, OS single-writer locking,
+source/output fingerprints and atomic checkpoints. `run_batch_tasks` preserves
+its prior signature and adds optional `journal_path`/`resume`; `_run_batch_tasks`
+is the existing executor. Task results remain four-tuples; an optional callback
+collects output metadata for reports and recovery. Recovery is at-least-once:
+a crash after publication but before checkpointing can create a uniquely named
+extra copy. No journal file contains executable serialized Python objects.
+
+Frozen Python entry points must call `multiprocessing.freeze_support()` before
+normal GUI/CLI dispatch. Word workers wait for parent job assignment before COM
+activation. Only the parent owns the kill-on-close job handle.

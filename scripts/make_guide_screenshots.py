@@ -169,6 +169,7 @@ def draw_python(app_version: str):
     # Start and log
     button(d, (48, 650, 280, 693), "▶  Запустить обработку", filled=True)
     button(d, (291, 650, 420, 693), "■  Остановить", small=True)
+    button(d, (432, 650, 558, 693), "Задания…", small=True)
     button(d, (974, 650, 1129, 693), "База OCR", small=True)
     section_card(d, (32, 705, 1148, 790), "Журнал и статус")
     d.rectangle((51, 746, 1129, 779), fill=LOG_BG)

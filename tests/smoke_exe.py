@@ -105,7 +105,7 @@ def main():
         ver = run_exe(exe, root, "--version")
         cold_ms = (time.perf_counter() - t0) * 1000.0
         assert "Converter Unified" in ver.stdout, ver.stdout
-        assert "7.9.22" in ver.stdout, ver.stdout
+        assert "9.10.25" in ver.stdout, ver.stdout
         assert "https://ymaster.ru/" in ver.stdout, ver.stdout
         assert "2026" in ver.stdout, ver.stdout
         is_native = "(native)" in ver.stdout.lower()
@@ -126,6 +126,10 @@ def main():
         chk = run_exe(exe, root, "--check")
         assert ("PyMuPDF" in chk.stdout) or ("PDFium" in chk.stdout), chk.stdout
         print("  [OK] --check")
+        if is_native:
+            supervised = run_exe(exe, root, "--self-test-word-supervisor", timeout=45)
+            assert "SUPERVISOR_OK" in supervised.stdout, supervised.stdout + supervised.stderr
+            print("  [OK] native process/job timeout and cancellation (no Word required)")
 
         # 2. GUI smoke test (verifies tkinter + ttk + widget creation inside .exe)
         gui = run_exe(exe, root, "--gui-smoke")

@@ -46,6 +46,8 @@ namespace ConverterUnified
         [STAThread]
         public static int Main(string[] args)
         {
+            if (args.Length == 1 && args[0] == WordProcessSupervisor.WorkerFlag)
+                return WordProcessSupervisor.RunWorker();
             // Первым делом: безопасный поиск DLL, очистка временных файлов, журнал ошибок.
             AppSupport.Init();
             TryEnableDpiAwareness();
@@ -68,6 +70,12 @@ namespace ConverterUnified
                     MessageBox.Show(errMsg, AppConstants.AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
                 return RuntimeProfile.IntegrityExitCode;
+            }
+
+            if (args.Length == 1 && args[0] == "--self-test-word-supervisor")
+            {
+                PrepareConsoleOutput();
+                return WordProcessSupervisor.SelfTest();
             }
 
             if (!isCli || forceGui)
