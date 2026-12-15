@@ -139,7 +139,9 @@ def build_trial(source, params, cancel_event=None):
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("Проба отменена")
         output = Path(output)
-        validate_output(output)
+        review_warnings = validate_output(output)
+        if review_warnings:
+            note += " Проверка результата: " + " ".join(review_warnings[:10])
         output_image = None
         text = ""
         if output.suffix.lower() in (".pdf", ".jpg", ".jpeg", ".png"):

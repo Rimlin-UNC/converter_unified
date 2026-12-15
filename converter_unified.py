@@ -624,7 +624,7 @@ def _open_sqlite_with_fallback(filename):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "9.13.28"
+VERSION = "10.13.29"
 WORD_SESSION_RECYCLE_EVERY = 50
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
@@ -4208,7 +4208,8 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
                     log_callback(f"   ⏩ [КЭШ] {f.name}")
                     if result_callback:
                         result_callback({"output_path": str(Path(cached_output).resolve()),
-                                         "output_bytes": Path(cached_output).stat().st_size})
+                                         "output_bytes": Path(cached_output).stat().st_size,
+                                         "warnings": validate_output(cached_output)})
                     return (True, ttype, f.name, "из кэша")
             except Exception as e:
                 log_callback(f"   ⚠️  Кэш: {e}")
@@ -4221,6 +4222,11 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
                 output_path = process_word_file(f, wm, dpi, rot, art, quality,
                                                 grayscale, log_callback,
                                                 cancel_event=cancel_event, raise_errors=True)
+            ok = bool(output_path)
+
+        elif ttype in ('pdf_docx', 'pdf_xlsx'):
+            output_path = pdf_to_office(f, excel=ttype == 'pdf_xlsx',
+                cancel_event=cancel_event, ocr_lang=ocr_lang, log_callback=log_callback)
             ok = bool(output_path)
 
         elif ttype == 'pdf_scan':
@@ -5003,8 +5009,8 @@ def main(argv=None):
         except (OSError, ValueError, RuntimeError) as exc:
             print(f"❌ Продолжение задания: {exc}", file=sys.stderr)
             return 1
-    if args.journal and (args.mode not in ('word', 'pdf', 'md') or args.learn or args.stamp):
-        parser.error("--journal поддерживает --mode word/pdf/md без --learn и --stamp")
+    if args.journal and (args.mode not in ('word', 'pdf', 'md', 'pdfdocx', 'pdfxlsx') or args.learn or args.stamp):
+        parser.error("--journal поддерживает --mode word/pdf/md/pdfdocx/pdfxlsx без --learn и --stamp")
 
 
     if args.preset:
@@ -5155,6 +5161,14 @@ def main(argv=None):
         if not pdfs:
             print("❌ PDF-файлы не найдены.")
             return 1
+        if args.journal:
+            if args.output:
+                parser.error("PDF → Office с журналом сохраняется рядом с исходниками; не указывайте --output")
+            stats = run_batch_tasks(
+                [("pdf_xlsx" if args.mode == 'pdfxlsx' else "pdf_docx", None, source, 0., 0.) for source in pdfs],
+                journal_path=args.journal, ocr_lang=args.ocr_lang, use_cache=False,
+                report_path=args.report)
+            return 1 if stats["failed"] else 0
         failed = 0
         for source in pdfs:
             try:

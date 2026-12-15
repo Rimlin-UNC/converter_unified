@@ -54,3 +54,21 @@ class QualityPreflightTests(unittest.TestCase):
             self.assertIn('не проверены', ' '.join(limited['warnings']))
             self.assertEqual(source.read_bytes(), snapshot)
             self.assertEqual(existing.read_bytes(), b'old')
+
+    def test_real_ocr_page_loop_reports_blank_page_and_keeps_useful_text(self):
+        from unittest.mock import patch
+        import converter_unified as cu
+        with tempfile.TemporaryDirectory() as root:
+            source, output = Path(root) / 'input.pdf', Path(root) / 'output.md'
+            with pymupdf.open() as doc:
+                doc.new_page(width=72, height=72)
+                doc.new_page(width=72, height=72)
+                doc.save(source)
+            logs = []
+            with patch.object(cu, '_engine_installed', return_value=True), \
+                 patch.object(cu, 'perform_ocr', side_effect=['Useful recognized text', '']):
+                self.assertTrue(cu.pdf_to_markdown_ocr(source, output, dpi=72,
+                    preprocess=False, log_callback=logs.append))
+            self.assertTrue(any('Страница 2' in log and 'пуст' in log for log in logs))
+            self.assertTrue(any('Страница 2' in warning for warning in validate_output(output)))
+            self.assertIn('Useful recognized text', output.read_text(encoding='utf-8'))

@@ -121,6 +121,8 @@ def build_resume_preflight(data, cancel_event=None):
            (task[0] == "word_pdf" and task[1] == "scan") for task in tasks):
         plan["warnings"].append("Сохранённое задание содержит режим скана: страницы растеризуются; "
                                 "поиск, редактирование и интерактивные элементы могут быть потеряны.")
+    if any(task[0] in ("pdf_docx", "pdf_xlsx") for task in tasks):
+        plan["warnings"].append("PDF → Office: извлечение приблизительное; текст, числа и вёрстку нужно сверить с оригиналом.")
     params = data["params"]
     plan["warnings"].append(
         f"Параметры задания: DPI={params['dpi']}, JPEG={params['quality']}, "

@@ -200,3 +200,31 @@ cu.run_batch_tasks(tasks, journal_path=sys.argv[1], threads=1,
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OfficeJournalTests(unittest.TestCase):
+    def test_real_office_output_resume_and_same_size_edit(self):
+        import pymupdf
+        for task_type in ('pdf_docx', 'pdf_xlsx'):
+            with self.subTest(task_type=task_type), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                source, journal = root / 'input.pdf', root / 'job.cujob'
+                with pymupdf.open() as doc:
+                    doc.new_page().insert_text((30, 30), 'Invoice 123 amount 42.50 EUR')
+                    doc.save(source)
+                original = source.read_bytes()
+                stats = cu.run_batch_tasks([(task_type, None, source, 0., 0.)], journal_path=journal,
+                    use_cache=False, log_callback=lambda *_: None)
+                self.assertEqual(stats['success'], 1)
+                output = Path(stats['records'][0]['output_path'])
+                reused = cu.run_batch_tasks([], journal_path=journal, resume=True, log_callback=lambda *_: None)
+                self.assertEqual(reused['journal_reused'], 1)
+                edited = bytearray(output.read_bytes())
+                edited[-1] ^= 1
+                output.write_bytes(edited)
+                repeated = cu.run_batch_tasks([], journal_path=journal, resume=True, log_callback=lambda *_: None)
+                self.assertEqual(repeated['journal_reused'], 0)
+                self.assertEqual(repeated['success'], 1)
+                self.assertNotEqual(repeated['records'][0]['output_path'], str(output.resolve()))
+                self.assertEqual(output.read_bytes(), edited)
+                self.assertEqual(source.read_bytes(), original)
