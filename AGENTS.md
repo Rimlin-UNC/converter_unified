@@ -259,7 +259,7 @@ $LASTEXITCODE
 - [x] Python: отключение/включение и откат переключений правил OCR; действующие правила участвуют в ключе кэша.
 - [x] Native: SHA-256/размер результата в кэше и runtime self-test изменения без смены размера.
 - [x] Linux: 203 теста OK, 5 пропусков; справка, иллюстрации, PyInstaller обновлены.
-- [ ] Новый Windows CI на всём наборе после push; baseline bb086ad уже зелёный (49582738105).
+- [x] Windows reliability на d43bc2c: 49584151201 успешно завершён (Python units/Job Objects, native compile и runtime EXE self-test, без Word).
 - [ ] Остаток roadmap: журнал/preflight для всех путей, приёмка с настоящим Word, Android lifecycle и семантический/CER baseline; не объявлять закрытыми без доказательств.
 
 - [x] Проверка восстановления GUI учитывает Word scan в смешанном пакете; 206 Linux-тестов OK, 5 пропусков.

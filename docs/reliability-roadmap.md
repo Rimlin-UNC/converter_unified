@@ -109,3 +109,5 @@
 Linux: **203 теста OK, 5 пропущено**, включая реальные конвертации PDF/Office/изображений, изоляцию пробы, профиль с откатом, переключение правил и cache invalidation. Упаковка включает новые модули; справка/схемы обновлены. Windows baseline на bb086ad (ещё до новых функций): run 49582738105 полностью зелёный, включая Python Job Objects, native compile и runtime supervisor self-test без Word. Новый push должен повторно проверить новые функции и native hash-cache. Это не заменяет приёмку с настоящим Word и Android lifecycle на устройстве.
 
 Дополнительно: восстановление GUI проверяет каждый сохранённый тип задачи, включая Word scan в смешанном пакете; в подтверждении показаны сохранённые DPI/JPEG/OCR и ограничение по несохранённым моделям/базе замен. Linux: 206 тестов OK, 5 пропусков.
+
+Подтверждён Windows reliability на d43bc2c: [49584151201](https://github.com/Rimlin-UNC/converter_unified/actions/runs/49584151201), все шаги успешны, включая Python units/Job Objects, native compile и runtime self-test SHA-256 кэша. Реальный Word этим прогоном не проверялся. Подробный протокол оставшейся приёмки: [reliability-acceptance.md](reliability-acceptance.md).
