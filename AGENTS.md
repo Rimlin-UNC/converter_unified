@@ -338,4 +338,7 @@ Linux 11.13.30: 228 тестов OK, 5 пропусков; дополнител�
 - [x] Windows reliability 49618370303 success; Android build/unit 49618370169 success на dbe967c.
 - [x] Полный Windows 49618370284 выявил preprocess/noisy OCR failure: CER 100% в одном профиле; gate корректно остановил сборку.
 - [x] Повтор оригинального изображения при пустом препроцессированном OCR; тесты успеха/повторного пустого результата. Linux 267 тестов OK, 5 пропусков.
-- [ ] Повторный полный Windows/OCR CI; реальные Word/Android lifecycle и оставшийся паритет не закрыты.
+- [x] e12e246: полный Windows/OCR CI 49619194669, reliability 49619194668, Android 49619194951 — success; EXE smoke/parity/MSI install проверены.
+- [ ] Реальные Word/Android lifecycle, визуальная/подписанная VM-приёмка, межклиентный перенос и реальный baseline не закрыты.
+
+Отчёт с реальными синтетическими CER/WER и границами: docs/quality/windows-15.13.35.md. Не выдавать table_invoice CER 53.81% или общий CER 7.50% за принятый baseline качества.

@@ -93,7 +93,7 @@
 | Новое подтверждение preflight этого этапа | Python GUI | Не перенесено | Не перенесено |
 | SHA-256 и размер результата в кэше | Да | Да, проверяется self-test EXE | Отдельного кэша нет |
 | Проба до/после, простой режим, JSON-профили, переключатели правил | Да | Не перенесено | Не перенесено |
-| Восстановление задания после аварии | CLI/API для word/pdf/md | Не перенесено | Не перенесено |
+| Восстановление задания после аварии | Word/PDF/MD, Office, compress, JPEG/PNG и merge/split; GUI/CLI | Не перенесено | Не перенесено |
 
 Испытания: Linux unit-тесты проверяют Python и статические native-контракты. WinForms, PDFium/COM на Windows, подписанный установщик и Android на устройстве этой средой не проверяются.
 
@@ -186,3 +186,10 @@ Linux 266 тестов OK, 5 пропусков. Это проверки лог�
 Рабочее дерево сохранено в удалённой истории текущей ветки: dbe967c поверх 1294e42, без force-push. На dbe967c Windows reliability [49618370303](https://github.com/Rimlin-UNC/converter_unified/actions/runs/49618370303) и Android build [49618370169](https://github.com/Rimlin-UNC/converter_unified/actions/runs/49618370169) успешны. Полный Windows [49618370284](https://github.com/Rimlin-UNC/converter_unified/actions/runs/49618370284) прошёл unit-тесты с OCR, но новый gate остановил его на пустом результате preprocess для noisy_low_contrast. По аннотациям реального запуска default CER=7.50%, WER=13.70%; preprocess CER=19.78%, WER=25.19%. Это результаты синтетики, не принятый baseline реальных документов. Артефакт ocr-quality-report создан; скачивание из текущей среды ограничено сетевым доступом.
 
 Исправление: только при пустом OCR после препроцессинга повторяется исходное изображение. Если повтор пуст, прежняя ошибка остаётся. Linux 267 тестов OK, 5 пропусков. Требуется повтор полного Windows CI и последующая сборка EXE/semantic parity/installer. Реальные Word/Android lifecycle/визуальная приёмка и межклиентный перенос остаются открытыми.
+
+
+### Подтверждение 15.13.35 на целевой среде
+
+[e12e246: полный Windows 49619194669](https://github.com/Rimlin-UNC/converter_unified/actions/runs/49619194669), [reliability 49619194668](https://github.com/Rimlin-UNC/converter_unified/actions/runs/49619194668) и [Android 49619194951](https://github.com/Rimlin-UNC/converter_unified/actions/runs/49619194951) завершены success. Включены настоящие Tesseract-измерения, onefile/onedir/native EXE smoke, MSBuild, semantic CLI parity и unsigned MSI install checks. Это закрывает пробел CI для накопленных Python merge/split/GUI/benchmark изменений, но не реальную Word/Android-device/визуальную приёмку и не перенос всех функций между клиентами.
+
+Подробные измерения и ограничения: [quality/windows-15.13.35.md](quality/windows-15.13.35.md). Синтетический default CER 7.50%, WER 13.70%; table_invoice CER 53.81%, baseline качества реального корпуса не принят. Артефакты сборок созданы в CI, публичного релиза/подписи не выполнялось.
