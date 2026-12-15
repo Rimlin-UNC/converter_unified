@@ -11,7 +11,7 @@ namespace ConverterUnified
     internal static class AppConstants
     {
         public const string AppName = "Converter Unified";
-        public const string Version = "9.12.27";
+        public const string Version = "9.13.28";
         public const string DefaultMode = "word";
         public const string DefaultWordMode = "scan";
         public const int DefaultDpi = 150;

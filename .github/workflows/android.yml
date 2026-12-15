@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Optional release version; must match Android and desktop version, for example 9.12.27"
+        description: "Optional release version; must match Android and desktop version, for example 9.13.28"
         required: false
         type: string
 

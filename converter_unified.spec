@@ -49,6 +49,7 @@ hiddenimports = [
     "setting_profiles",
     "trial_conversion",
     "operation_results",
+    "ocr_quality",
     "multiprocessing.spawn",
     "multiprocessing.popen_spawn_win32",
     "image_ops",
@@ -309,8 +310,8 @@ if os.name == "nt":
         )
         _win_version_info = VSVersionInfo(
             ffi=FixedFileInfo(
-                filevers=(9, 12, 27, 0),
-                prodvers=(9, 12, 27, 0),
+                filevers=(9, 13, 28, 0),
+                prodvers=(9, 13, 28, 0),
                 mask=0x3F,
                 flags=0x0,
                 OS=0x40004,
@@ -325,12 +326,12 @@ if os.name == "nt":
                         [
                             StringStruct("CompanyName", 'ООО "Ямастер"'),
                             StringStruct("FileDescription", "Converter Unified — пакетная обработка документов, PDF и OCR"),
-                            StringStruct("FileVersion", "9.12.27.0"),
+                            StringStruct("FileVersion", "9.13.28.0"),
                             StringStruct("InternalName", "ConverterUnified"),
                             StringStruct("LegalCopyright", '© 2026 ООО "Ямастер" — https://ymaster.ru/'),
                             StringStruct("OriginalFilename", "ConverterUnified.exe"),
                             StringStruct("ProductName", "Converter Unified"),
-                            StringStruct("ProductVersion", "9.12.27.0"),
+                            StringStruct("ProductVersion", "9.13.28.0"),
                         ],
                     )
                 ]),

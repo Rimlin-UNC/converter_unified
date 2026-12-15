@@ -418,7 +418,10 @@ class GuiSelectionModelTests(unittest.TestCase):
                 p1 = tdir / 'скан.pdf'
                 d1.write_bytes(b'PK')
                 d2.write_bytes(b'PK')
-                p1.write_bytes(b'%PDF-1.4')
+                import pymupdf
+                with pymupdf.open() as document:
+                    document.new_page()
+                    document.save(p1)
 
                 app.add_paths([str(tdir)], sync=True)
                 self.assertEqual(len(app.file_tree.get_children()), 3)

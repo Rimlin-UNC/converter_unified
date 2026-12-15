@@ -624,7 +624,7 @@ def _open_sqlite_with_fallback(filename):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "9.12.27"
+VERSION = "9.13.28"
 WORD_SESSION_RECYCLE_EVERY = 50
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
@@ -2942,6 +2942,9 @@ def pdf_to_markdown_ocr(input_pdf, output_md, dpi=300,
                                                 conn=corrections_conn,
                                                 log_callback=log_callback)
 
+                from ocr_quality import text_warnings
+                for warning in text_warnings(text):
+                    log_callback(f"   ⚠️ Страница {page_num + 1}: {warning}")
                 if native_pages is not None and not text.strip() and page.get_image_info():
                     log_callback(f"   ❌ Страница {page_num + 1}: "
                                  f"OCR не извлёк текст из изображения.")

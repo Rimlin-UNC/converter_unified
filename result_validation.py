@@ -48,4 +48,6 @@ def validate_output(path, expected_pages=None):
         text = path.read_text(encoding="utf-8")
         if not text.strip():
             warnings.append("Текст результата пуст; требуется ручная проверка.")
+        from ocr_quality import markdown_page_warnings
+        warnings.extend(markdown_page_warnings(text))
     return warnings

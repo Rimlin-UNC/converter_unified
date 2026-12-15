@@ -2,9 +2,11 @@
 from pathlib import Path
 import shutil
 import tempfile
+import time
 
 
-def build_preflight(files, mode, output_dir=None, word_mode=None, cancel_event=None):
+def build_preflight(files, mode, output_dir=None, word_mode=None, cancel_event=None,
+                    metadata_limit=32, metadata_bytes=32 * 1024 * 1024, metadata_seconds=2.0):
     """Return errors/warnings and the actual destination policy.
 
     Write probes are removed immediately. Missing output folders are not created.
@@ -27,6 +29,41 @@ def build_preflight(files, mode, output_dir=None, word_mode=None, cancel_event=N
                 handle.read(1)
         except OSError as exc:
             errors.append(f"Невозможно прочитать {source.name}: {exc}")
+    # Metadata only: no page rendering, OCR, signature cryptography or file writes.
+    # Budget is checked between opens; a blocked filesystem/parser call is not interruptible.
+    deadline = time.monotonic() + metadata_seconds
+    examined = consumed = 0
+    for source in files:
+        if source.suffix.lower() != ".pdf" or not source.is_file():
+            continue
+        if cancel_event is not None and cancel_event.is_set():
+            return {"errors": ["Проверка отменена"]}
+        try:
+            size = source.stat().st_size
+            if examined >= metadata_limit or consumed + size > metadata_bytes or time.monotonic() >= deadline:
+                warnings.append("Анализ PDF ограничен бюджетом файлов/байт/времени; остальные документы не проверены.")
+                break
+            examined += 1
+            consumed += size
+            import pymupdf
+            with pymupdf.open(source) as document:
+                if document.needs_pass:
+                    errors.append(f"{source.name}: PDF требует пароль; этот запуск не сможет его обработать.")
+                    continue
+                if not document.page_count:
+                    errors.append(f"{source.name}: PDF не содержит страниц.")
+                if document.get_sigflags() > 0:
+                    warnings.append(f"{source.name}: обнаружены поля подписи. Подлинность не проверялась; производная копия не сохраняет действительность подписи.")
+                if document.is_repaired:
+                    warnings.append(f"{source.name}: структура PDF восстановлена парсером; проверьте результат вручную.")
+                if document.is_encrypted:
+                    warnings.append(f"{source.name}: PDF зашифрован; ограничения доступа могут препятствовать обработке.")
+                if mode == "compress" and (document.get_sigflags() > 0 or document.is_repaired):
+                    errors.append(f"{source.name}: сжатие подписанного/восстановленного PDF запрещено.")
+            if mode == "compress" and source.with_stem(source.stem + "_сжатый").exists():
+                warnings.append(f"{source.name}: сжатая копия уже существует и будет пропущена без перезаписи.")
+        except Exception as exc:
+            errors.append(f"Не удалось проверить PDF {source.name}: {exc}")
     disk_info = []
     for target in sorted(destinations):
         if cancel_event is not None and cancel_event.is_set():
@@ -46,6 +83,13 @@ def build_preflight(files, mode, output_dir=None, word_mode=None, cancel_event=N
                 warnings.append(f"Мало места: {target} ({free // (1024 * 1024)} МБ).")
         except OSError as exc:
             errors.append(f"Папка назначения недоступна: {target}: {exc}")
+    try:
+        temporary_free = shutil.disk_usage(tempfile.gettempdir()).free
+        warnings.append(f"Системная временная папка: свободно {temporary_free // (1024 * 1024)} МБ. Это не оценка потребности.")
+        if temporary_free < 512 * 1024 * 1024:
+            warnings.append("Мало места в системной временной папке; обработка может завершиться ошибкой.")
+    except OSError as exc:
+        warnings.append(f"Свободное место временной папки не проверено: {exc}")
     if mode == "pdf" or (mode == "word" and word_mode == "scan"):
         warnings.append("Режим скана растеризует страницы: поиск по тексту, "
                         "редактирование и интерактивные элементы могут быть потеряны.")
