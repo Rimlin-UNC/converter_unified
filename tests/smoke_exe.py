@@ -105,7 +105,7 @@ def main():
         ver = run_exe(exe, root, "--version")
         cold_ms = (time.perf_counter() - t0) * 1000.0
         assert "Converter Unified" in ver.stdout, ver.stdout
-        assert "10.13.29" in ver.stdout, ver.stdout
+        assert "11.13.30" in ver.stdout, ver.stdout
         assert "https://ymaster.ru/" in ver.stdout, ver.stdout
         assert "2026" in ver.stdout, ver.stdout
         is_native = "(native)" in ver.stdout.lower()

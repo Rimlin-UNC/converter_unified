@@ -2941,8 +2941,8 @@ class ConverterApp:
             messagebox.showerror("Неверные параметры", str(exc), parent=self.root)
             return
 
-        if journal_requested and params["mode"] not in ("word", "pdf", "md", "pdfdocx", "pdfxlsx"):
-            messagebox.showerror("Журнал задания", "Поддерживаются Word/PDF/Markdown и PDF → Office.", parent=self.root)
+        if journal_requested and params["mode"] not in ("word", "pdf", "md", "pdfdocx", "pdfxlsx", "compress"):
+            messagebox.showerror("Журнал задания", "Поддерживаются Word/PDF/Markdown, PDF → Office и compress.", parent=self.root)
             return
         params["_journal_requested"] = journal_requested
 
@@ -3170,7 +3170,7 @@ class ConverterApp:
         window = self.tk.Toplevel(self.root)
         window.title("Задания и профили Python")
         window.geometry("500x310")
-        self.ttk.Label(window, text="Журнал: Word/PDF/Markdown и PDF → Office.\n"
+        self.ttk.Label(window, text="Журнал: Word/PDF/Markdown, PDF → Office, compress.\n"
             "Параметры и пути сохраняются локально в .cujob.", wraplength=460).pack(padx=16, pady=16)
         def create():
             window.destroy()
@@ -3434,7 +3434,7 @@ class ConverterApp:
                                            self._cancel_event.is_set(), elapsed)))
                 return
 
-            if mode == "compress":
+            if mode == "compress" and not params.get("journal_path"):
                 started = time.monotonic()
                 results = OperationResults(existing_files)
                 cu.compress_batch(
@@ -3474,6 +3474,9 @@ class ConverterApp:
             elif mode in ("pdfdocx", "pdfxlsx"):
                 tasks = [("pdf_xlsx" if mode == "pdfxlsx" else "pdf_docx", None, f, 0., 0.)
                          for f in existing_files]
+
+            elif mode == "compress":
+                tasks = [("pdf_compress", None, f, 0., 0.) for f in existing_files]
 
             if not tasks:
                 log("⚠️  Нет подходящих файлов для выбранного режима.")

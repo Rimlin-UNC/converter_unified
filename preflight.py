@@ -61,7 +61,7 @@ def build_preflight(files, mode, output_dir=None, word_mode=None, cancel_event=N
                 if mode == "compress" and (document.get_sigflags() > 0 or document.is_repaired):
                     errors.append(f"{source.name}: сжатие подписанного/восстановленного PDF запрещено.")
             if mode == "compress" and source.with_stem(source.stem + "_сжатый").exists():
-                warnings.append(f"{source.name}: сжатая копия уже существует и будет пропущена без перезаписи.")
+                warnings.append(f"{source.name}: сжатая копия уже существует: обычное сжатие её пропустит; с журналом используется новое уникальное имя.")
         except Exception as exc:
             errors.append(f"Не удалось проверить PDF {source.name}: {exc}")
     disk_info = []

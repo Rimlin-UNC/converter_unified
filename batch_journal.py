@@ -120,14 +120,14 @@ class BatchJournal:
         for item in data["items"]:
             task = item.get("task") if isinstance(item, dict) else None
             if (not isinstance(task, list) or len(task) != 5 or task[0] not in
-                    ("word_pdf", "pdf_scan", "pdf_md", "file_md", "pdf_docx", "pdf_xlsx") or not isinstance(task[2], str)
+                    ("word_pdf", "pdf_scan", "pdf_md", "file_md", "pdf_docx", "pdf_xlsx", "pdf_compress") or not isinstance(task[2], str)
                     or not Path(task[2]).is_absolute()):
                 raise ValueError("Некорректная задача в журнале")
             if (any(type(v) not in (int, float) or not math.isfinite(v) for v in task[3:])
                     or (task[0] == "word_pdf" and task[1] not in
                         ("normal", "scan", "safe-flatten", "safe-asis", "safe-transparent"))
                     or (task[0] == "pdf_md" and type(task[1]) is not bool)
-                    or (task[0] in ("pdf_docx", "pdf_xlsx") and
+                    or (task[0] in ("pdf_docx", "pdf_xlsx", "pdf_compress") and
                         (task[1] is not None or task[3:] != [0, 0]))):
                 raise ValueError("Некорректные параметры задачи в журнале")
             if fingerprint(task[2]) != item.get("source_hash"):
@@ -138,6 +138,10 @@ class BatchJournal:
     def reusable(self, index):
         item = self.data["items"][index]
         result = item.get("result")
+        if (item.get("state") == "no_output" and isinstance(result, dict)
+                and item["task"][0] == "pdf_compress" and result.get("completion_reason") == "no_savings"
+                and not result.get("output_path")):
+            return True
         if item.get("state") != "success" or not isinstance(result, dict):
             return False
         try:
@@ -153,10 +157,14 @@ class BatchJournal:
         result = dict(result)
         if ok and result.get("output_path"):
             result["output_hash"] = fingerprint(result["output_path"])
-        item.update(state="success" if ok and result.get("output_hash") else "failed", result=result)
+        state = "success" if ok and result.get("output_hash") else "failed"
+        if (ok and item["task"][0] == "pdf_compress" and not result.get("output_path")
+                and result.get("completion_reason") == "no_savings"):
+            state = "no_output"
+        item.update(state=state, result=result)
         self.data["finished"] = False
         self._write()
 
     def finish(self):
-        self.data["finished"] = all(item["state"] == "success" for item in self.data["items"])
+        self.data["finished"] = all(item["state"] in ("success", "no_output") for item in self.data["items"])
         self._write()

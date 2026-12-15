@@ -624,7 +624,7 @@ def _open_sqlite_with_fallback(filename):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "10.13.29"
+VERSION = "11.13.30"
 WORD_SESSION_RECYCLE_EVERY = 50
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
@@ -4198,7 +4198,7 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
             preprocess=not no_preprocess, clean_regex=clean_regex,
         )
 
-        if use_cache and cache_conn:
+        if use_cache and cache_conn and ttype != 'pdf_compress':
             try:
                 file_hash = get_file_hash(f)
                 cached_output, _ = check_cache(
@@ -4223,6 +4223,22 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
                                                 grayscale, log_callback,
                                                 cancel_event=cancel_event, raise_errors=True)
             ok = bool(output_path)
+
+        elif ttype == 'pdf_compress':
+            compressed = []
+            rc = compress_batch([f], log_callback=log_callback, cancel_event=cancel_event,
+                result_callback=lambda index, record: compressed.append(record), unique_output=True)
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Обработка отменена")
+            if rc or not compressed:
+                raise ValueError(compressed[0]["message"] if compressed else "Сжатие не выполнено")
+            output_path = compressed[0]["output_path"]
+            if output_path is None:
+                if result_callback:
+                    result_callback({"completion_reason": "no_savings", "output_path": "",
+                                     "output_bytes": 0})
+                return (True, ttype, f.name, "пропущено (без экономии)")
+            ok = True
 
         elif ttype in ('pdf_docx', 'pdf_xlsx'):
             output_path = pdf_to_office(f, excel=ttype == 'pdf_xlsx',
@@ -4290,7 +4306,7 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
                              "output_bytes": Path(output_path).stat().st_size,
                              "warnings": output_warnings})
 
-        if ok and use_cache and cache_conn and output_path:
+        if ok and use_cache and cache_conn and output_path and ttype != 'pdf_compress':
             try:
                 file_hash = get_file_hash(f)
                 save_to_cache(cache_conn, file_hash, params_hash, f,
@@ -4350,7 +4366,7 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
 # СЖАТИЕ PDF БЕЗ ПОТЕРИ КАЧЕСТВА
 # ============================================================
 def compress_batch(files, log_callback=print, progress_callback=None,
-                   cancel_event=None, result_callback=None):
+                   cancel_event=None, result_callback=None, unique_output=False):
     files = [Path(p) for p in files]
     if not files:
         log_callback('Нет PDF для сжатия.')
@@ -4374,7 +4390,7 @@ def compress_batch(files, log_callback=print, progress_callback=None,
             before = source.stat().st_size
             if not source.is_file():
                 raise ValueError('Исходник не является файлом')
-            if target.exists():
+            if target.exists() and not unique_output:
                 skipped += 1
                 msg = 'пропущено (уже существует)'
                 log_callback(
@@ -4402,15 +4418,25 @@ def compress_batch(files, log_callback=print, progress_callback=None,
                             '  Оригинал не больше результата — копия не создана.'
                         )
                     else:
-                        # Эксклюзивное создание защищает от перезаписи файла другим процессом.
-                        with tmp.open('rb') as src, target.open('xb') as dst:
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise InterruptedError('Обработка отменена')
+                        if unique_output:
+                            target = reserve_output_path(source.parent, source.stem + '_сжатый', source.suffix)
                             try:
-                                shutil.copyfileobj(src, dst)
-                                dst.flush()
+                                os.replace(tmp, target)
                             except BaseException:
-                                dst.close()
                                 target.unlink(missing_ok=True)
                                 raise
+                        else:
+                            # Exclusive creation preserves the established non-journal policy.
+                            with tmp.open('rb') as src, target.open('xb') as dst:
+                                try:
+                                    shutil.copyfileobj(src, dst)
+                                    dst.flush()
+                                except BaseException:
+                                    dst.close()
+                                    target.unlink(missing_ok=True)
+                                    raise
                         output_path = target
                         written += 1
                         saved += before - after
@@ -4488,7 +4514,9 @@ def run_batch_tasks(tasks, dpi=200, quality=75, grayscale=False,
         reused = [i for i in range(len(tasks)) if journal.reusable(i)] if resume else []
         reused_set = set(reused)
         pending = [i for i in range(len(tasks)) if i not in reused_set]
-        saved_records = [dict(journal.data["items"][i]["result"], status="Из журнала") for i in reused]
+        saved_records = [dict(journal.data["items"][i]["result"],
+                              status="Пропущено (из журнала)" if journal.data["items"][i]["state"] == "no_output" else "Из журнала")
+                         for i in reused]
         _validate_report_destination(report_path, tasks, saved_records)
         for n, i in enumerate(reused, 1):
             log_callback(f"⏩ [ЖУРНАЛ] {tasks[i][2]}")
@@ -4622,6 +4650,8 @@ def _run_batch_tasks(tasks, dpi=200, quality=75, grayscale=False,
                     "message": message,
                     **details[task_index],
                 })
+                if ok and details[task_index].get("completion_reason") == "no_savings":
+                    records[-1]["status"] = "Пропущено"
                 if ok and details[task_index].get("warnings"):
                     records[-1]["status"] = "Готово с предупреждениями"
                     records[-1]["message"] = "; ".join(details[task_index]["warnings"])
@@ -5009,8 +5039,8 @@ def main(argv=None):
         except (OSError, ValueError, RuntimeError) as exc:
             print(f"❌ Продолжение задания: {exc}", file=sys.stderr)
             return 1
-    if args.journal and (args.mode not in ('word', 'pdf', 'md', 'pdfdocx', 'pdfxlsx') or args.learn or args.stamp):
-        parser.error("--journal поддерживает --mode word/pdf/md/pdfdocx/pdfxlsx без --learn и --stamp")
+    if args.journal and (args.mode not in ('word', 'pdf', 'md', 'pdfdocx', 'pdfxlsx', 'compress') or args.learn or args.stamp):
+        parser.error("--journal поддерживает --mode word/pdf/md/pdfdocx/pdfxlsx/compress без --learn и --stamp")
 
 
     if args.preset:
@@ -5180,6 +5210,15 @@ def main(argv=None):
         return 1 if failed else 0
 
     if args.mode == 'compress':
+        if args.journal:
+            if args.output:
+                parser.error("Сжатие с журналом сохраняется рядом с исходниками; не указывайте --output")
+            if not scan_result['pdf']:
+                print("Нет PDF для сжатия.")
+                return 1
+            stats = run_batch_tasks([('pdf_compress', None, source, 0., 0.) for source in scan_result['pdf']],
+                                    journal_path=args.journal, use_cache=False, report_path=args.report)
+            return 1 if stats['failed'] else 0
         try:
             return compress_batch(scan_result['pdf'])
         except RuntimeError as exc:
