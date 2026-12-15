@@ -99,7 +99,7 @@ def _save_image_pdf(images, out_pdf, dpi=200):
             h_pt = img.height * 72.0 / dpi
             page = doc.new_page(width=w_pt, height=h_pt)
             page.insert_image(page.rect, stream=buf.getvalue())
-        doc.save(out_pdf)
+        doc.save(out_pdf, no_new_id=True)
 
 
 def _degrade_noisy_low_contrast(img, rng):
@@ -306,7 +306,7 @@ def build_synthetic_corpus(output_dir, seed=42):
         h_pt = scan_img.height * 72.0 / 200.0
         p_scan = doc.new_page(width=w_pt, height=h_pt)
         p_scan.insert_image(p_scan.rect, stream=scan_buf.getvalue())
-        doc.save(p6)
+        doc.save(p6, no_new_id=True)
 
     mixed_ref = []
     for block in native_blocks:

@@ -114,7 +114,7 @@ def format_preflight(plan):
 def build_resume_preflight(data, cancel_event=None):
     """Check recorded tasks, not current GUI fields or one inferred batch mode."""
     tasks = [item["task"] for item in data["items"]]
-    plan = build_preflight([task[2] for task in tasks if task[0] != "image"], "md", cancel_event=cancel_event)
+    plan = build_preflight([task[2] for task in tasks if task[0] not in ("image", "pdf_split", "pdf_merge")], "md", cancel_event=cancel_event)
     plan["count"] = len(tasks)
     if plan["errors"]:
         return plan
@@ -137,6 +137,27 @@ def build_resume_preflight(data, cancel_event=None):
                 plan['warnings'].extend(extra['warnings'])
                 plan['destinations'].extend(pair for pair in extra['destinations'] if pair not in plan['destinations'])
         plan['warnings'].append("JPEG/PNG: будут использованы сохранённые параметры, папки и номера последовательности, не текущая форма.")
+    for task in tasks:
+        if task[0] == 'pdf_merge':
+            from pdf_job import validate_merge_spec
+            spec = validate_merge_spec(task[1])
+            extra = build_preflight(spec['inputs'], 'image-convert', str(Path(spec['output_path']).parent),
+                                    cancel_event=cancel_event)
+            plan['errors'].extend(extra['errors'])
+            if not extra['errors']:
+                plan['destinations'].extend(pair for pair in extra['destinations'] if pair not in plan['destinations'])
+                plan['warnings'].extend(extra['warnings'])
+            plan['warnings'].append(f"Merge: {len(spec['inputs'])} входов, используется сохранённый порядок; результат получает уникальное имя.")
+        if task[0] == 'pdf_split':
+            from pdf_job import validate_split_spec
+            spec = validate_split_spec(task[1])
+            target = spec['output_dir'] or str(Path(task[2]).parent / (Path(task[2]).stem + '_части'))
+            extra = build_preflight([task[2]], 'image-convert', target, cancel_event=cancel_event)
+            plan['errors'].extend(extra['errors'])
+            if not extra['errors']:
+                plan['destinations'].extend(pair for pair in extra['destinations'] if pair not in plan['destinations'])
+                plan['warnings'].extend(extra['warnings'])
+            plan['warnings'].append('Split: проверяется каждая часть; повтор создаёт уникальные имена, не заменяя прежние файлы.')
     if any(task[0] == "pdf_scan" or
            (task[0] == "word_pdf" and task[1] == "scan") for task in tasks):
         plan["warnings"].append("Сохранённое задание содержит режим скана: страницы растеризуются; "

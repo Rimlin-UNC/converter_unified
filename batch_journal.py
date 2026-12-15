@@ -100,10 +100,22 @@ class BatchJournal:
             if task[0] == "image":
                 from image_job import validate_spec
                 validate_spec(task[1])
+            if task[0] == "pdf_split":
+                from pdf_job import validate_split_spec
+                validate_split_spec(task[1])
+            if task[0] == 'pdf_merge':
+                from pdf_job import validate_merge_spec
+                spec = validate_merge_spec(task[1])
+                if spec['inputs'][0] != str(Path(task[2]).resolve()):
+                    raise ValueError('Первый вход merge не совпадает с задачей')
+                if any(Path(path).resolve() in (self.path, Path(str(self.path) + '.lock')) for path in spec['inputs']):
+                    raise ValueError('Журнал не должен совпадать с входом merge')
             stored = list(task)
             stored[2] = str(Path(task[2]).resolve())
             items.append({"task": stored, "source_hash": fingerprint(stored[2]),
                           "state": "pending", "result": None})
+            if task[0] == 'pdf_merge':
+                items[-1]['source_hashes'] = {path: fingerprint(path) for path in task[1]['inputs']}
         self.data = {"schema": SCHEMA_VERSION, "app_version": version,
                      "params": params, "items": items, "finished": False}
         self._write()  # Must succeed before any conversion is scheduled.
@@ -123,7 +135,7 @@ class BatchJournal:
         for item in data["items"]:
             task = item.get("task") if isinstance(item, dict) else None
             if (not isinstance(task, list) or len(task) != 5 or task[0] not in
-                    ("word_pdf", "pdf_scan", "pdf_md", "file_md", "pdf_docx", "pdf_xlsx", "pdf_compress", "image") or not isinstance(task[2], str)
+                    ("word_pdf", "pdf_scan", "pdf_md", "file_md", "pdf_docx", "pdf_xlsx", "pdf_compress", "image", "pdf_split", "pdf_merge") or not isinstance(task[2], str)
                     or not Path(task[2]).is_absolute()):
                 raise ValueError("Некорректная задача в журнале")
             if (any(type(v) not in (int, float) or not math.isfinite(v) for v in task[3:])
@@ -138,6 +150,21 @@ class BatchJournal:
                 validate_spec(task[1])
                 if task[3:] != [0, 0]:
                     raise ValueError("Некорректные параметры изображения")
+            if task[0] == "pdf_split":
+                from pdf_job import validate_split_spec
+                validate_split_spec(task[1])
+                if task[3:] != [0, 0]:
+                    raise ValueError("Некорректные параметры split")
+            if task[0] == 'pdf_merge':
+                from pdf_job import validate_merge_spec
+                spec = validate_merge_spec(task[1])
+                hashes = item.get('source_hashes')
+                if (spec['inputs'][0] != task[2] or task[3:] != [0, 0]
+                        or not isinstance(hashes, dict) or set(hashes) != set(spec['inputs'])):
+                    raise ValueError('Неполный список отпечатков merge')
+                for path in spec['inputs']:
+                    if fingerprint(path) != hashes[path]:
+                        raise ValueError(f'Исходник изменён: {path}; создайте новое задание')
             if fingerprint(task[2]) != item.get("source_hash"):
                 raise ValueError(f"Исходник изменён: {task[2]}; создайте новое задание")
         self.data = data
@@ -153,6 +180,13 @@ class BatchJournal:
         if item.get("state") != "success" or not isinstance(result, dict):
             return False
         try:
+            if item['task'][0] == 'pdf_split':
+                paths = result.get('output_paths')
+                hashes = result.get('output_hashes')
+                return bool(isinstance(paths, list) and paths and isinstance(hashes, dict)
+                    and len(paths) == len(set(paths)) == len(hashes)
+                    and paths[0] == result.get('output_path')
+                    and all(fingerprint(path) == hashes.get(path) for path in paths))
             return bool(result.get("output_hash") and
                         fingerprint(result["output_path"]) == result["output_hash"])
         except (OSError, KeyError, TypeError):
@@ -162,9 +196,18 @@ class BatchJournal:
         item = self.data["items"][index]
         if fingerprint(item["task"][2]) != item["source_hash"]:
             raise ValueError("Исходник изменился во время выполнения; результат нельзя считать завершённым")
+        if item['task'][0] == 'pdf_merge':
+            for path, digest in item['source_hashes'].items():
+                if fingerprint(path) != digest:
+                    raise ValueError('Вход merge изменился во время выполнения')
         result = dict(result)
         if ok and result.get("output_path"):
             result["output_hash"] = fingerprint(result["output_path"])
+        if ok and item['task'][0] == 'pdf_split':
+            paths = result.get('output_paths')
+            if not isinstance(paths, list) or not paths or paths[0] != result.get('output_path'):
+                raise ValueError('Неполный список частей PDF для checkpoint')
+            result['output_hashes'] = {path: fingerprint(path) for path in paths}
         state = "success" if ok and result.get("output_hash") else "failed"
         if (ok and item["task"][0] in ("pdf_compress", "image") and not result.get("output_path")
                 and result.get("completion_reason") == "no_savings"):

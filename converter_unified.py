@@ -624,7 +624,7 @@ def _open_sqlite_with_fallback(filename):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "12.13.31"
+VERSION = "15.13.34"
 WORD_SESSION_RECYCLE_EVERY = 50
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
@@ -3378,7 +3378,7 @@ def assemble_final_pdf(processed_images, output_path, dpi, quality=50,
         # sensitive-end
 
 
-def merge_pdfs_lossless(pdf_files, output_path, log_callback=print):
+def merge_pdfs_lossless(pdf_files, output_path, log_callback=print, cancel_event=None):
     """Объединяет список PDF в один файл без растрирования (через PyMuPDF)."""
     _rtp.require_valid()
     _ensure_fitz()
@@ -3403,6 +3403,8 @@ def merge_pdfs_lossless(pdf_files, output_path, log_callback=print):
     total_pages = 0
     try:
         for idx, p in enumerate(files, 1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError('Объединение отменено')
             with fitz.open(str(p)) as src:
                 if src.needs_pass:
                     raise RuntimeError(f"PDF защищён паролем: {p.name}")
@@ -3417,6 +3419,9 @@ def merge_pdfs_lossless(pdf_files, output_path, log_callback=print):
         except Exception:
             pass
         merged.save(str(tmp_path), garbage=3, deflate=True)
+        validate_output(tmp_path, expected_pages=total_pages)
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError('Объединение отменено')
         os.replace(str(tmp_path), str(out_path))
         return out_path, total_pages
     except BaseException:
@@ -3428,8 +3433,8 @@ def merge_pdfs_lossless(pdf_files, output_path, log_callback=print):
 
 
 def split_pdf_lossless(input_pdf, output_dir=None, split_every=1,
-                       page_range=None, log_callback=print):
-    """Разделяет PDF на части по split_every страниц без потерь."""
+                       page_range=None, log_callback=print, cancel_event=None):
+    """Split into unique, validated parts; roll back this invocation on failure."""
     _rtp.require_valid()
     _ensure_fitz()
     src_path = Path(input_pdf)
@@ -3438,42 +3443,53 @@ def split_pdf_lossless(input_pdf, output_dir=None, split_every=1,
     dest_dir.mkdir(parents=True, exist_ok=True)
     created = []
     producer = _rtp.format_pdf_producer(VERSION)
-    with fitz.open(str(src_path)) as src:
-        if src.needs_pass:
-            raise RuntimeError(f"PDF защищён паролем: {src_path.name}")
-        total = len(src)
-        if total == 0:
-            raise RuntimeError(f"PDF пуст: {src_path.name}")
-        selected = _rtp.parse_page_range(page_range, total)
-        indices = list(range(total)) if selected is None else selected
-        if not indices:
-            raise ValueError(
-                f"Диапазон страниц '{page_range}' пуст для документа ({total} стр.)."
-            )
-        digits = max(2, len(str(total)))
-        for pos in range(0, len(indices), chunk):
-            group = indices[pos:pos + chunk]
-            p_first, p_last = group[0] + 1, group[-1] + 1
-            suffix = (
-                f"_стр_{p_first:0{digits}d}"
-                if p_first == p_last
-                else f"_стр_{p_first:0{digits}d}-{p_last:0{digits}d}"
-            )
-            part_path = dest_dir / f"{src_path.stem}{suffix}.pdf"
-            tmp_part = dest_dir / f".{part_path.name}.tmp_{os.getpid()}"
-            part_doc = fitz.open()
-            try:
-                for pi in group:
-                    part_doc.insert_pdf(src, from_page=pi, to_page=pi)
+    try:
+        with fitz.open(str(src_path)) as src:
+            if src.needs_pass:
+                raise RuntimeError(f"PDF защищён паролем: {src_path.name}")
+            total = len(src)
+            if total == 0:
+                raise RuntimeError(f"PDF пуст: {src_path.name}")
+            selected = _rtp.parse_page_range(page_range, total)
+            indices = list(range(total)) if selected is None else selected
+            if not indices:
+                raise ValueError(f"Диапазон страниц '{page_range}' пуст для документа ({total} стр.).")
+            digits = max(2, len(str(total)))
+            for pos in range(0, len(indices), chunk):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError('Разделение отменено')
+                group = indices[pos:pos + chunk]
+                p_first, p_last = group[0] + 1, group[-1] + 1
+                suffix = (f"_стр_{p_first:0{digits}d}" if p_first == p_last
+                          else f"_стр_{p_first:0{digits}d}-{p_last:0{digits}d}")
+                part_path = reserve_output_path(dest_dir, src_path.stem + suffix, '.pdf')
+                tmp_part = None
                 try:
-                    part_doc.set_metadata({"creator": producer, "producer": producer})
-                except Exception:
-                    pass
-                part_doc.save(str(tmp_part), garbage=3, deflate=True)
-            finally:
-                part_doc.close()
-            os.replace(str(tmp_part), str(part_path))
-            created.append(part_path)
+                    fd, name = tempfile.mkstemp(prefix='.cu_split_', suffix='.pdf', dir=dest_dir)
+                    os.close(fd)
+                    tmp_part = Path(name)
+                    with fitz.open() as part_doc:
+                        for pi in group:
+                            if cancel_event is not None and cancel_event.is_set():
+                                raise InterruptedError('Разделение отменено')
+                            part_doc.insert_pdf(src, from_page=pi, to_page=pi)
+                        part_doc.set_metadata({'creator': producer, 'producer': producer})
+                        part_doc.save(str(tmp_part), garbage=3, deflate=True)
+                    validate_output(tmp_part, expected_pages=len(group))
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InterruptedError('Разделение отменено')
+                    os.replace(tmp_part, part_path)
+                    created.append(part_path)
+                except BaseException:
+                    part_path.unlink(missing_ok=True)
+                    raise
+                finally:
+                    if tmp_part is not None:
+                        tmp_part.unlink(missing_ok=True)
+    except BaseException:
+        for part in created:
+            part.unlink(missing_ok=True)
+        raise
     log_callback(f"  ✅ {src_path.name} → {len(created)} частей в {dest_dir}")
     return created
 
@@ -4198,7 +4214,7 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
             preprocess=not no_preprocess, clean_regex=clean_regex,
         )
 
-        if use_cache and cache_conn and ttype not in ('pdf_compress', 'image'):
+        if use_cache and cache_conn and ttype not in ('pdf_compress', 'image', 'pdf_split', 'pdf_merge'):
             try:
                 file_hash = get_file_hash(f)
                 cached_output, _ = check_cache(
@@ -4215,6 +4231,7 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
                 log_callback(f"   ⚠️  Кэш: {e}")
 
         output_path = None
+        extra_details = {}
         ocr_text_for_learning = None
 
         if ttype == 'word_pdf':
@@ -4223,6 +4240,25 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
                                                 grayscale, log_callback,
                                                 cancel_event=cancel_event, raise_errors=True)
             ok = bool(output_path)
+
+        elif ttype == 'pdf_merge':
+            from pdf_job import validate_merge_spec
+            spec = validate_merge_spec(wm)
+            inputs = [Path(path) for path in spec['inputs']]
+            output_path, _ = merge_pdfs_lossless(inputs, spec['output_path'],
+                log_callback=log_callback, cancel_event=cancel_event)
+            extra_details = {'input_paths': spec['inputs'],
+                             'input_bytes': sum(path.stat().st_size for path in inputs)}
+            ok = True
+
+        elif ttype == 'pdf_split':
+            from pdf_job import validate_split_spec
+            parts = split_pdf_lossless(f, cancel_event=cancel_event, log_callback=log_callback,
+                                      **validate_split_spec(wm))
+            output_path = parts[0]
+            extra_details = {'output_paths': [str(part.resolve()) for part in parts],
+                             'output_bytes': sum(part.stat().st_size for part in parts)}
+            ok = True
 
         elif ttype == 'image':
             from image_job import validate_spec
@@ -4315,9 +4351,9 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
         if ok and output_path and result_callback:
             result_callback({"output_path": str(Path(output_path).resolve()),
                              "output_bytes": Path(output_path).stat().st_size,
-                             "warnings": output_warnings})
+                             "warnings": output_warnings, **extra_details})
 
-        if ok and use_cache and cache_conn and output_path and ttype not in ('pdf_compress', 'image'):
+        if ok and use_cache and cache_conn and output_path and ttype not in ('pdf_compress', 'image', 'pdf_split', 'pdf_merge'):
             try:
                 file_hash = get_file_hash(f)
                 save_to_cache(cache_conn, file_hash, params_hash, f,
@@ -4557,8 +4593,14 @@ def _validate_report_destination(report_path, tasks, records=()):
         return
     destination = Path(report_path).resolve()
     protected = {Path(task[2]).resolve() for task in tasks}
+    for task in tasks:
+        if task[0] == 'pdf_merge':
+            protected.update(Path(path).resolve() for path in task[1]['inputs'])
     protected.update(Path(record["output_path"]).resolve() for record in records
                      if record.get("output_path"))
+    for record in records:
+        for key in ('input_paths', 'output_paths'):
+            protected.update(Path(path).resolve() for path in (record.get(key) or []))
     if destination in protected:
         raise ValueError("CSV-отчёт не должен заменять исходник или результат")
 
@@ -5061,8 +5103,8 @@ def main(argv=None):
         except (OSError, ValueError, RuntimeError) as exc:
             print(f"❌ Продолжение задания: {exc}", file=sys.stderr)
             return 1
-    if args.journal and (args.mode not in ('word', 'pdf', 'md', 'pdfdocx', 'pdfxlsx', 'compress', 'image-compress', 'image-convert') or args.learn or args.stamp):
-        parser.error("--journal поддерживает --mode word/pdf/md/pdfdocx/pdfxlsx/compress/image-compress/image-convert без --learn и --stamp")
+    if args.journal and (args.mode not in ('word', 'pdf', 'md', 'pdfdocx', 'pdfxlsx', 'compress', 'image-compress', 'image-convert', 'split', 'merge') or args.learn or args.stamp):
+        parser.error("--journal поддерживает --mode word/pdf/md/pdfdocx/pdfxlsx/compress/image-compress/image-convert/split/merge без --learn и --stamp")
 
 
     if args.preset:
@@ -5259,6 +5301,13 @@ def main(argv=None):
         out_dir = Path(args.output) if args.output else pdfs[0].parent
         stem = Path(args.merge_name or "PDF_объединённый").stem
         out_pdf = out_dir / f"{stem}.pdf"
+        if args.journal:
+            from pdf_job import validate_merge_spec
+            spec = validate_merge_spec({'inputs': [str(source.resolve()) for source in pdfs],
+                                        'output_path': str(out_pdf.resolve())})
+            stats = run_batch_tasks([('pdf_merge', spec, pdfs[0], 0., 0.)],
+                journal_path=args.journal, use_cache=False, report_path=args.report)
+            return 1 if stats['failed'] else 0
         t0 = time.monotonic()
         try:
             res_path, pages_n = merge_pdfs_lossless(pdfs, out_pdf, log_callback=print)
@@ -5282,6 +5331,13 @@ def main(argv=None):
         if not pdfs:
             print("❌ PDF-файлы для разделения не найдены.")
             return 1
+        if args.journal:
+            from pdf_job import validate_split_spec
+            tasks = [('pdf_split', validate_split_spec({
+                'output_dir': str((Path(args.output) / f'{source.stem}_части').resolve()) if args.output else None,
+                'split_every': args.split_every, 'page_range': args.pages}), source, 0., 0.) for source in pdfs]
+            stats = run_batch_tasks(tasks, journal_path=args.journal, use_cache=False, report_path=args.report)
+            return 1 if stats['failed'] else 0
         split_records = []
         failed_n = 0
         for p in pdfs:

@@ -64,3 +64,5 @@ normal GUI/CLI dispatch. Word workers wait for parent job assignment before COM
 activation. Only the parent owns the kill-on-close job handle.
 
 `image_job.py` validates self-contained image journal task specifications; external watermark files are rejected until resource snapshotting is available. Common batch execution owns image checkpoints; normal image processing still delegates to image_ops.py.
+
+`pdf_job.py` validates self-contained split/merge task settings. BatchJournal stores all merge source hashes and all split output hashes; normal engine entry points preserve source/output safety independently of journal use.

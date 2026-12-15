@@ -3169,7 +3169,7 @@ class ConverterApp:
             return
         window = self.tk.Toplevel(self.root)
         window.title("Задания и профили Python")
-        window.geometry("500x310")
+        window.geometry("540x410")
         self.ttk.Label(window, text="Журнал: Word/PDF/Markdown, PDF → Office, compress, JPEG/PNG.\n"
             "Параметры и пути сохраняются локально в .cujob.", wraplength=460).pack(padx=16, pady=16)
         def create():
@@ -3180,10 +3180,121 @@ class ConverterApp:
             self._resume_job()
         self.ttk.Button(window, text="Запустить выбранные файлы с новым журналом", command=create).pack(padx=16, pady=6, fill="x")
         self.ttk.Button(window, text="Продолжить существующий .cujob…", command=resume).pack(padx=16, pady=6, fill="x")
+        def pdf_job(mode):
+            window.destroy()
+            self._start_pdf_structure_job(mode)
+        self.ttk.Button(window, text="Объединить отмеченные PDF с журналом…",
+                        command=lambda: pdf_job('merge')).pack(padx=16, pady=6, fill="x")
+        self.ttk.Button(window, text="Разделить отмеченные PDF с журналом…",
+                        command=lambda: pdf_job('split')).pack(padx=16, pady=6, fill="x")
         self.ttk.Button(window, text="Сохранить настройки как профиль JSON…",
                         command=self._export_settings_profile).pack(padx=16, pady=6, fill="x")
         self.ttk.Button(window, text="Загрузить профиль настроек JSON…",
                         command=self._import_settings_profile).pack(padx=16, pady=6, fill="x")
+
+    def _start_pdf_structure_job(self, mode):
+        from tkinter import filedialog, messagebox, simpledialog
+        from pdf_job import validate_merge_spec, validate_split_spec
+        if self._running or self._active_scans:
+            return
+        files = sorted((entry.path.resolve() for entry in self.model.entries
+                        if entry.checked and entry.category == 'pdf'), key=lambda path: str(path).lower())
+        try:
+            if not files:
+                raise ValueError('Отметьте PDF в основном списке. Текущий режим формы не важен.')
+            if mode == 'merge':
+                preview = '\n'.join(f'{i + 1}. {path}' for i, path in enumerate(files))
+                order = simpledialog.askstring('Порядок PDF',
+                    'Укажите номера через запятую, каждый ровно один раз:\n' + preview,
+                    initialvalue=','.join(str(i + 1) for i in range(len(files))), parent=self.root)
+                if order is None:
+                    return
+                indices = [int(part.strip()) - 1 for part in order.split(',')]
+                if len(indices) != len(files) or set(indices) != set(range(len(files))):
+                    raise ValueError('Порядок должен содержать каждый номер PDF ровно один раз')
+                files = [files[index] for index in indices]
+                target = filedialog.asksaveasfilename(parent=self.root, title='Имя объединённого PDF',
+                    initialfile='PDF_объединённый.pdf', defaultextension='.pdf', filetypes=[('PDF', '*.pdf')])
+                if not target:
+                    return
+                spec = validate_merge_spec({'inputs': [str(path) for path in files],
+                                            'output_path': str(Path(target).resolve())})
+                tasks = [('pdf_merge', spec, files[0], 0., 0.)]
+                summary = 'Порядок объединения:\n' + '\n'.join(str(path) for path in files)
+            elif mode == 'split':
+                chunk = simpledialog.askinteger('Разделение PDF', 'Страниц в каждой части:',
+                    initialvalue=1, minvalue=1, maxvalue=100000, parent=self.root)
+                if chunk is None:
+                    return
+                pages = simpledialog.askstring('Диапазон страниц',
+                    'Например 1-5,8,12-. Пусто — все страницы:', initialvalue='', parent=self.root)
+                if pages is None:
+                    return
+                directory = filedialog.askdirectory(parent=self.root, title='Папка для частей PDF')
+                if not directory:
+                    return
+                tasks = [('pdf_split', validate_split_spec({
+                    'output_dir': str((Path(directory) / (path.stem + '_части')).resolve()),
+                    'split_every': chunk, 'page_range': pages.strip() or None}), path, 0., 0.) for path in files]
+                summary = f'Разделение {len(files)} PDF: частей по {chunk} стр.; диапазон {pages or "все"}.'
+            else:
+                raise ValueError('Неизвестная операция PDF')
+            journal = filedialog.asksaveasfilename(parent=self.root, title='Новый журнал PDF-задания',
+                defaultextension='.cujob', filetypes=[('Задание', '*.cujob')])
+            if not journal:
+                return
+            if Path(journal).exists():
+                raise ValueError('Выберите новое имя журнала. Для старого используйте «Продолжить».')
+        except (ValueError, OSError) as exc:
+            messagebox.showerror('PDF-задание', str(exc), parent=self.root)
+            return
+        self._cancel_event.clear()
+        self._set_running(True)
+        self.status_var.set('Проверка PDF-задания…')
+        def inspect():
+            try:
+                from preflight import build_resume_preflight
+                data = {'items': [{'task': task} for task in tasks],
+                        'params': {'dpi': 200, 'quality': 75, 'ocr_engine': 'tesseract', 'ocr_lang': 'rus+eng'}}
+                plan = build_resume_preflight(data, self._cancel_event)
+            except Exception as exc:
+                plan = {'errors': [str(exc)]}
+            self._ui_queue.put(('pdf_job_ready', (tasks, journal, summary, plan)))
+        self._worker = threading.Thread(target=inspect, daemon=True)
+        self._worker.start()
+
+    def _finish_pdf_structure_job(self, tasks, journal, summary, plan):
+        from tkinter import messagebox
+        from preflight import format_preflight
+        self._set_running(False)
+        if self._cancel_event.is_set():
+            self.status_var.set('PDF-задание отменено до запуска')
+            return
+        if plan['errors']:
+            messagebox.showerror('PDF-задание', '\n'.join(plan['errors'][:12]), parent=self.root)
+            return
+        if not messagebox.askyesno('Запустить PDF-задание?', summary + '\n\n' + format_preflight(plan)
+                + '\n\nБудут созданы уникальные имена без замены старых файлов. Журнал: ' + str(journal), parent=self.root):
+            return
+        self._run_started = time.monotonic()
+        self._run_errors = self._run_cache = 0
+        self.progress_var.set(0.)
+        self._set_running(True)
+        def worker():
+            try:
+                stats = cu.run_batch_tasks(tasks, journal_path=journal, use_cache=False, threads=1,
+                    cancel_event=self._cancel_event,
+                    log_callback=lambda message: self._ui_queue.put(('log', str(message))),
+                    progress_callback=lambda *values: self._ui_queue.put(('progress', values)))
+                self._ui_queue.put(('batch_results', stats['records']))
+                self._ui_queue.put(('done', (stats['total'], stats['success'], stats['cache_hits'],
+                    stats['cancelled'], stats['elapsed'])))
+            except Exception as exc:
+                self._ui_queue.put(('log', f'Ошибка PDF-задания: {exc}'))
+                self._ui_queue.put(('done', (len(tasks), 0, 0, self._cancel_event.is_set(),
+                                            time.monotonic() - self._run_started)))
+        self._worker = threading.Thread(target=worker, daemon=True)
+        self._worker.start()
 
     def _export_settings_profile(self):
         from tkinter import filedialog, messagebox
@@ -3612,6 +3723,22 @@ class ConverterApp:
             self._refresh_tree()
             self.status_var.set("Отмечены ошибки предыдущего пакета; проверьте параметры и запустите снова")
 
+        def details():
+            selected = table.selection()
+            if not selected:
+                return
+            record = records[int(selected[0])]
+            detail_window = tk.Toplevel(window)
+            detail_window.title('Все файлы задачи')
+            detail_window.geometry('900x500')
+            text = tk.Text(detail_window, wrap='none')
+            text.pack(fill='both', expand=True)
+            content = ('Входы:\n' + '\n'.join(record.get('input_paths') or [record.get('file', '')])
+                       + '\n\nРезультаты:\n' + '\n'.join(record.get('output_paths') or [record.get('output_path', '')])
+                       + '\n\n' + record.get('message', ''))
+            text.insert('1.0', tk_safe(content))
+            text.configure(state='disabled')
+        ttk.Button(actions, text="Все файлы задачи", command=details).pack(side="left", padx=4)
         ttk.Button(actions, text="Показать в папке", command=locate).pack(side="left", padx=4)
         ttk.Button(actions, text="Сохранить CSV", command=export).pack(side="left", padx=4)
         ttk.Button(actions, text="Отметить ошибки в основном списке", command=mark_failed).pack(side="left", padx=4)
@@ -3658,6 +3785,8 @@ class ConverterApp:
                     self._append_log(payload)
                 elif kind == "trial_ready":
                     self._finish_trial(*payload)
+                elif kind == "pdf_job_ready":
+                    self._finish_pdf_structure_job(*payload)
                 elif kind == "resume_ready":
                     self._finish_resume_preflight(*payload)
                 elif kind == "batch_results":
