@@ -4,7 +4,7 @@
 converter_gui.py — лёгкий графический интерфейс Converter Unified (tkinter/ttk).
 
 Использует общую логику converter_unified.py без дублирования обработки.
-По умолчанию выбран режим Word / RTF → PDF с эффектами сканера (scan).
+По умолчанию выбран режим Word / Excel → PDF с эффектами сканера (scan).
 """
 
 from dataclasses import dataclass
@@ -33,8 +33,8 @@ DEFAULT_WORD_MODE = "scan"
 MODE_ITEMS = [
     (
         "word",
-        "Word / RTF → PDF (скан)",
-        "Экспорт .docx, .doc, .rtf через Microsoft Word (Windows)",
+        "Word / Excel → PDF (скан)",
+        "DOC/DOCX/RTF и XLS/XLSX/XLSM/XLSB через Microsoft Office (Windows)",
     ),
     (
         "pdf",
@@ -53,7 +53,6 @@ MODE_ITEMS = [
     ),
     ("pdfdocx", "PDF → Word", "Текстовые PDF и сканы через локальный OCR"),
     ("pdfxlsx", "PDF → Excel", "Текстовые PDF и сканы; таблицы приблизительные"),
-    ("image-compress", "Сжать JPEG/PNG", "Сохранить копию; показывать результат только при экономии"),
     ("image-convert", "Изменить формат изображения", "Преобразовать JPEG ↔ PNG пакетно"),
 ]
 
@@ -69,6 +68,7 @@ WORD_MODE_ITEMS = [
 
 CATEGORY_LABELS = {
     "word": "Word/RTF",
+    "excel": "Excel",
     "pdf": "PDF",
     "text": "TXT",
     "html": "HTML",
@@ -77,18 +77,18 @@ CATEGORY_LABELS = {
     "image": "JPEG/PNG",
 }
 
-CATEGORY_ORDER = ("word", "pdf", "image", "text", "html", "data", "epub")
+CATEGORY_ORDER = ("word", "excel", "pdf", "image", "text", "html", "data", "epub")
 
 SUPPORTED_EXTS_DISPLAY = (
-    ".docx, .doc, .rtf, .pdf, .jpg, .jpeg, .png, .txt, .html, .htm, .csv, .json, .xml, .epub"
+    ".docx, .doc, .rtf, .xls, .xlsx, .xlsm, .xlsb, .pdf, .jpg, .jpeg, .png, .txt, .html, .htm, .csv, .json, .xml, .epub"
 )
 
 SUPPORTED_DIALOG_TYPES = [
     (
         "Поддерживаемые документы",
-        "*.docx *.doc *.rtf *.pdf *.txt *.html *.htm *.csv *.json *.xml *.epub",
+        "*.docx *.doc *.rtf *.xls *.xlsx *.xlsm *.xlsb *.pdf *.txt *.html *.htm *.csv *.json *.xml *.epub",
     ),
-    ("Word / RTF", "*.docx *.doc *.rtf"),
+    ("Word / RTF", "*.docx *.doc *.rtf *.xls *.xlsx *.xlsm *.xlsb"),
     ("PDF", "*.pdf"),
     ("Текст и веб", "*.txt *.html *.htm *.csv *.json *.xml *.epub"),
     ("Все файлы", "*.*"),
@@ -278,7 +278,7 @@ class FileEntry:
 def is_entry_compatible(entry, mode):
     """Проверяет, подходит ли файл под выбранный режим обработки."""
     if mode == "word":
-        return entry.category == "word"
+        return entry.category in ("word", "excel")
     if mode in ("image-compress", "image-convert"):
         return entry.category == "image"
     if mode in ("pdfdocx", "pdfxlsx"):
@@ -290,7 +290,7 @@ def is_entry_compatible(entry, mode):
             entry.explicit or not entry.is_compressed_artifact
         )
     if mode == "md":
-        return entry.category in CATEGORY_LABELS and (
+        return entry.category in CATEGORY_LABELS and entry.category != "excel" and (
             entry.explicit or not entry.is_scan_artifact
         )
     return False
@@ -331,10 +331,10 @@ def suggest_mode_for_entries(entries, current_mode):
     if not entries:
         return None
     cats = {e.category for e in entries}
-    if cats == {"word"} and current_mode != "word":
+    if cats <= {"word", "excel"} and current_mode != "word":
         return "word", MODE_TITLES["word"]
     if cats == {"image"} and current_mode not in ("image-compress", "image-convert"):
-        return "image-compress", MODE_TITLES["image-compress"]
+        return "image-convert", MODE_TITLES["image-convert"]
     if cats == {"pdf"}:
         if current_mode == "compress" and any(
             not e.is_compressed_artifact or e.explicit for e in entries
@@ -866,7 +866,7 @@ class ConverterApp:
         self.font_family = "Segoe UI" if sys.platform == "win32" else "TkDefaultFont"
         self.mono_family = "Consolas" if sys.platform == "win32" else "TkFixedFont"
 
-        # Переменные формы — по умолчанию Word / RTF → PDF с эффектом скана
+        # Переменные формы — по умолчанию Word / Excel → PDF с эффектом скана
         self.mode_var = tk.StringVar(value=DEFAULT_MODE)
         self.word_mode_var = tk.StringVar(value=WORD_MODE_ITEMS[0][1])
         self.ocr_engine_var = tk.StringVar(value="tesseract")
@@ -2906,7 +2906,7 @@ class ConverterApp:
             if suggestion is not None:
                 sug_key, sug_title = suggestion
                 if sug_key == "word" and self._selected_word_mode_key() != "scan":
-                    sug_title = f"Word / RTF → PDF ({self._selected_word_mode_key()})"
+                    sug_title = f"Word / Excel → PDF ({self._selected_word_mode_key()})"
                 if messagebox.askyesno(
                     "Другой формат файлов",
                     f"Для режима «{cur_title}» нет подходящих файлов.\n"
@@ -2949,7 +2949,7 @@ class ConverterApp:
         if params["mode"] == "word" and sys.platform != "win32":
             messagebox.showerror(
                 "Недоступно",
-                "Экспорт Word → PDF требует Windows и настольный Microsoft Word.",
+                "Экспорт Word/Excel → PDF требует Windows и соответствующий Microsoft Word или Excel.",
                 parent=self.root,
             )
             return

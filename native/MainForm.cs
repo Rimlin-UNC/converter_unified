@@ -624,7 +624,7 @@ namespace ConverterUnified
             modeFlow.AutoScroll = true;
             modeFlow.BackColor = _surface;
 
-            AddModeButton(modeFlow, "word", "Word → PDF", 118);
+            AddModeButton(modeFlow, "word", "Word / Excel → PDF", 156);
             AddModeButton(modeFlow, "pdf", "PDF → Скан", 112);
             AddModeButton(modeFlow, "compress", "Сжать PDF", 108);
             AddModeButton(modeFlow, "merge", "Склеить PDF", 116);
@@ -632,7 +632,6 @@ namespace ConverterUnified
             AddModeButton(modeFlow, "md", "→ Markdown", 114);
             AddModeButton(modeFlow, "pdfdocx", "PDF → Word", 118);
             AddModeButton(modeFlow, "pdfxlsx", "PDF → Excel", 118);
-            AddModeButton(modeFlow, "image-compress", "Сжать изображения", 142);
             AddModeButton(modeFlow, "image-convert", "Формат изображений", 152);
             modeBar.Controls.Add(modeFlow);
 
@@ -1070,7 +1069,7 @@ namespace ConverterUnified
             _settingsHost.Controls.Add(_estCard);
 
             // 1. Word -> PDF
-            _grpWord = MakeGroup("Подрежим Word → PDF", grpW, 152);
+            _grpWord = MakeGroup("Подрежим Word / Excel → PDF", grpW, 152);
             _rbWordScan = new RadioButton { Text = "Со сканом (по умолчанию)", Location = new Point(12, 22), AutoSize = true, Checked = true };
             _rbWordSimple = new RadioButton { Text = "Обычный векторный PDF", Location = new Point(12, 44), AutoSize = true };
             _rbWordMerge = new RadioButton { Text = "Объединить все в 1 PDF", Location = new Point(12, 66), AutoSize = true };
@@ -1709,8 +1708,8 @@ namespace ConverterUnified
                 dlg.Title = "Выберите документы или изображения";
                 dlg.Multiselect = true;
                 dlg.Filter =
-                    "Все поддерживаемые|*.doc;*.docx;*.rtf;*.pdf;*.html;*.htm;*.txt;*.csv;*.json;*.xml;*.epub;*.png;*.jpg;*.jpeg;*.tif;*.tiff;*.bmp;*.webp|" +
-                    "Документы Word (*.doc;*.docx;*.rtf)|*.doc;*.docx;*.rtf|" +
+                    "Все поддерживаемые|*.doc;*.docx;*.rtf;*.xls;*.xlsx;*.xlsm;*.xlsb;*.pdf;*.html;*.htm;*.txt;*.csv;*.json;*.xml;*.epub;*.png;*.jpg;*.jpeg;*.tif;*.tiff;*.bmp;*.webp|" +
+                    "Документы Word (*.doc;*.docx;*.rtf;*.xls;*.xlsx;*.xlsm;*.xlsb)|*.doc;*.docx;*.rtf;*.xls;*.xlsx;*.xlsm;*.xlsb|" +
                     "PDF (*.pdf)|*.pdf|" +
                     "Все файлы (*.*)|*.*";
                 if (dlg.ShowDialog(this) == DialogResult.OK && dlg.FileNames.Length > 0)
@@ -2055,7 +2054,7 @@ namespace ConverterUnified
                 totalBytes += fi.SizeBytes;
                 if (AppConstants.IsCategorySupportedInMode(fi.Category, _currentMode)) compatibleChecked++;
                 if (fi.Category == "pdf") pdfChecked++;
-                else if (fi.Category == "word") wordChecked++;
+                else if (fi.Category == "word" || fi.Category == "excel") wordChecked++;
                 else if (fi.Category == "image") imageChecked++;
                 else otherChecked++;
             }
@@ -2076,7 +2075,7 @@ namespace ConverterUnified
             if (checkedCount > 0 && compatibleChecked == 0)
             {
                 if (imageChecked > 0 && wordChecked == 0 && pdfChecked == 0 && otherChecked == 0)
-                    _suggestedMode = "image-compress";
+                    _suggestedMode = "image-convert";
                 else if (wordChecked > 0 && pdfChecked == 0 && imageChecked == 0 && otherChecked == 0)
                     _suggestedMode = "word";
                 else if (pdfChecked > 0 && wordChecked == 0 && imageChecked == 0 && otherChecked == 0)

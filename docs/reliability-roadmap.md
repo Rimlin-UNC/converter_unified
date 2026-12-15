@@ -216,3 +216,9 @@ Android CI 49624412489 (253fb96): success — Kotlin unit-тесты, debug APK 
 Выделена транзакция DestinationProbe: отмена до/после записи, обязательная попытка удаления, сохранение обеих причин при ошибках записи и удаления. Семь Kotlin unit-тестов используют callback-fakes, не эмулируют реальный ContentProvider. Реальные SAF/облако/lifecycle остаются открыты.
 
 Проверка 9184969: локально 273 Python tests OK (5 skipped); Android CI 49625319639 success — Kotlin unit-тесты (включая 7 новых DestinationProbeTest) и обе APK-сборки. Провайдерные и lifecycle-тесты на устройстве не выполнялись.
+
+### Word / Excel и единый режим изображений — 17.15.39
+- Windows Python/native: XLS/XLSX/XLSM/XLSB → PDF через отдельный Excel COM в существующем supervised worker (PID ownership, Job Object, отмена/тайм-аут). Экспорт всей книги уважает области печати; не меняет PageSetup, не обновляет ссылки и не пересчитывает формулы. Макросы/события отключены; ReadOnly, Close без сохранения. Word-путь не изменён.
+- Кнопка image-compress скрыта на всех UI, автоподбор ведёт в image-convert; CLI/legacy обработчик сохранён. Android восстанавливает старый выбранный режим в IMAGE_CONVERT.
+- Android Excel не добавлен: нет точного локального движка печати XLS/XLSX. Не выдавать упрощённое извлечение текста за Excel-скан.
+- Локально: 281 Python tests OK, 5 skipped, включая 8 новых Excel контрактных/COM fake тестов. Реальный Excel, пароль, Protected View, печатные области, UI и mixed merge требуют Windows-приёмки. Новые APK/EXE пока требуют CI.

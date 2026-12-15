@@ -15,6 +15,13 @@ def build_preflight(files, mode, output_dir=None, word_mode=None, cancel_event=N
     files = [Path(p) for p in files]
     errors, warnings = [], []
     image_mode = mode in ("image-compress", "image-convert")
+    if mode == "word":
+        from excel_export import EXCEL_EXTENSIONS
+        if any(p.suffix.lower() in EXCEL_EXTENSIONS for p in files):
+            warnings.append("Excel требует настольный Microsoft Excel: используются сохранённые области печати, "
+                            "скрытые листы не печатаются, внешние ссылки не обновляются. "
+                            "Формулы не пересчитываются: перед конвертацией сохраните актуальные значения в Excel. "
+                            "Сверьте страницы и числа в PDF.")
     if output_dir and not image_mode:
         errors.append("В Python GUI выбранная папка вывода поддерживается только для JPEG/PNG. "
                       "Очистите поле: в этом режиме результат сохраняется рядом с исходником.")

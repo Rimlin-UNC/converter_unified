@@ -142,7 +142,7 @@ class GuiSelectionModelTests(unittest.TestCase):
     def test_explicit_unsupported_and_lock_files_emit_clear_warnings(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            xlsx = root / 'table.xlsx'
+            xlsx = root / 'table.ods'
             lock = root / '~$draft.docx'
             empty_dir = root / 'empty'
             xlsx.write_bytes(b'PK')
@@ -155,7 +155,7 @@ class GuiSelectionModelTests(unittest.TestCase):
             ])
             self.assertEqual(added, 0)
             joined = '\n'.join(warnings)
-            self.assertIn('.xlsx', joined)
+            self.assertIn('.ods', joined)
             self.assertIn('~$draft.docx', joined)
             self.assertIn('не найдено поддерживаемых', joined)
             self.assertIn('Путь не найден', joined)

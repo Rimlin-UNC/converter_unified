@@ -59,7 +59,7 @@ class ImageProcessingTests(unittest.TestCase):
             entry = gui.FileEntry(root / "three.png", "three.png", "image", 10, True, "test")
             self.assertTrue(gui.is_entry_compatible(entry, "image-compress"))
             self.assertTrue(gui.is_entry_compatible(entry, "image-convert"))
-            self.assertEqual(gui.suggest_mode_for_entries([entry], "word")[0], "image-compress")
+            self.assertEqual(gui.suggest_mode_for_entries([entry], "word")[0], "image-convert")
             scanned = cu.scan_paths([root])
             self.assertEqual([p.name for p in scanned["image"]], ["one.jpg", "three.png", "two.jpeg"])
 

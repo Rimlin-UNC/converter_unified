@@ -624,7 +624,7 @@ def _open_sqlite_with_fallback(filename):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "16.15.38"
+VERSION = "17.15.39"
 WORD_SESSION_RECYCLE_EVERY = 50
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
@@ -638,6 +638,7 @@ CORRECTIONS_SCHEMA_VERSION = 1
 # ------------------------------------------------------------
 # sensitive-start
 WORD_EXTS = {".doc", ".docx", ".rtf"}
+from excel_export import EXCEL_EXTENSIONS
 HTML_EXTS = {".html", ".htm"}
 TEXT_EXTS = {".txt"}
 DATA_EXTS = {".csv", ".json", ".xml"}
@@ -2137,7 +2138,7 @@ def is_valid_word_file(file_path):
     p = Path(file_path)
     if not p.is_file() or p.name.startswith('~$'):
         return False
-    return p.suffix.lower() in WORD_EXTS
+    return p.suffix.lower() in WORD_EXTS | EXCEL_EXTENSIONS
 
 
 def is_valid_pdf_file(file_path):
@@ -2171,6 +2172,8 @@ def classify_file_category(file_path):
     if p.name.startswith('~$'):
         return None
     ext = p.suffix.lower()
+    if ext in EXCEL_EXTENSIONS:
+        return 'excel'
     if ext in WORD_EXTS:
         return 'word'
     if ext == '.pdf':
@@ -2222,7 +2225,7 @@ def _iter_dir_files_safe(root_dir, on_error=None):
 
 
 def scan_paths(paths, compress=False):
-    result = {'word': [], 'pdf': [], 'image': [], 'html': [], 'text': [],
+    result = {'word': [], 'excel': [], 'pdf': [], 'image': [], 'html': [], 'text': [],
               'data': [], 'epub': []}
     seen = set()
     for p_str in paths:
@@ -2266,7 +2269,7 @@ def print_scan_report(scan_result):
     print("📊 РЕЗУЛЬТАТЫ СКАНИРОВАНИЯ")
     print("─" * 60)
     labels = {
-        'word': '📄 Word/RTF', 'pdf': '📕 PDF', 'image': '🖼️ JPEG/PNG', 'html': '🌐 HTML',
+        'word': '📄 Word/RTF', 'excel': '📊 Excel', 'pdf': '📕 PDF', 'image': '🖼️ JPEG/PNG', 'html': '🌐 HTML',
         'text': '📝 Текст', 'data': '📊 Данные (CSV/JSON/XML)',
         'epub': '📖 EPUB',
     }
@@ -3679,7 +3682,7 @@ def process_word_file(input_file, word_mode, dpi, rotation,
                       cancel_event=None, word_timeout=180.0, raise_errors=False):
     input_file = Path(input_file)
     if not is_valid_word_file(input_file):
-        log_callback(f"[ОШИБКА] Не Word/RTF: {input_file}")
+        log_callback(f"[ОШИБКА] Не Word/Excel: {input_file}")
         return False
     base_name = input_file.stem
     input_dir = input_file.parent
@@ -5392,7 +5395,7 @@ def main(argv=None):
 
     print_scan_report(scan_result)
 
-    word_files = scan_result['word']
+    word_files = scan_result['word'] + (scan_result['excel'] if args.mode == 'word' else [])
     pdf_files = scan_result['pdf']
     other_md_files = (scan_result['html'] + scan_result['text'] +
                       scan_result['data'] + scan_result['epub'])
@@ -5406,7 +5409,7 @@ def main(argv=None):
 
     if args.mode == 'word':
         if not word_files:
-            print("\n❌ Word/RTF не найдено.")
+            print("\n❌ Word/Excel не найдено.")
             if not args.auto:
                 input("\nEnter...")
             return 1

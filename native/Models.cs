@@ -11,7 +11,7 @@ namespace ConverterUnified
     internal static class AppConstants
     {
         public const string AppName = "Converter Unified";
-        public const string Version = "16.15.38";
+        public const string Version = "17.15.39";
         public const string DefaultMode = "word";
         public const string DefaultWordMode = "scan";
         public const int DefaultDpi = 150;
@@ -73,10 +73,17 @@ namespace ConverterUnified
             @"_(сжатый|jpg|png)(_\d+)?\.(jpg|jpeg|png)$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+        public static bool IsExcel(string path)
+        {
+            string ext = Path.GetExtension(path).ToLowerInvariant();
+            return ext == ".xls" || ext == ".xlsx" || ext == ".xlsm" || ext == ".xlsb";
+        }
+
         public static string ClassifyExtension(string path)
         {
             string ext = Path.GetExtension(path);
             if (string.IsNullOrEmpty(ext)) return "other";
+            if (IsExcel(path)) return "excel";
             if (WordExts.Contains(ext)) return "word";
             if (PdfExts.Contains(ext)) return "pdf";
             if (ImageExts.Contains(ext)) return "image";
@@ -89,6 +96,7 @@ namespace ConverterUnified
 
         public static string CategoryLabel(string category)
         {
+            if (category == "excel") return "Excel";
             if (category == "word") return "Word";
             if (category == "pdf") return "PDF";
             if (category == "html") return "HTML";
@@ -101,7 +109,7 @@ namespace ConverterUnified
 
         public static bool IsCategorySupportedInMode(string category, string mode)
         {
-            if (mode == "word") return category == "word";
+            if (mode == "word") return category == "word" || category == "excel";
             if (mode == "image-compress" || mode == "image-convert") return category == "image";
             if (mode == "pdf" || mode == "compress" || mode == "merge" || mode == "split" || mode == "pdfdocx" || mode == "pdfxlsx")
             {
@@ -124,7 +132,7 @@ namespace ConverterUnified
 
         public static string ModeDisplayName(string mode)
         {
-            if (mode == "word") return "Word -> PDF";
+            if (mode == "word") return "Word / Excel -> PDF";
             if (mode == "pdf") return "PDF -> PDF (эффект скана)";
             if (mode == "compress") return "Сжатие PDF (без потерь)";
             if (mode == "merge") return "Объединить PDF (без потерь)";

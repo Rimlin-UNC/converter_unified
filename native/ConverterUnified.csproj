@@ -48,6 +48,7 @@
     <Compile Include="ScanEffects.cs" />
     <Compile Include="SizeEstimator.cs" />
     <Compile Include="WordInterop.cs" />
+    <Compile Include="ExcelInterop.cs" />
     <Compile Include="WordProcessSupervisor.cs" />
     <Compile Include="UserGuide.cs" />
     <Compile Include="Updater.cs" />

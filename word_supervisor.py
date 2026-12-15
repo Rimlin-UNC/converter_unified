@@ -118,7 +118,12 @@ def _word_worker(connection, source, output, retries, use_export, operation="pdf
             if operation == "text":
                 Path(output).write_text(_extract_word_text_in_process(cu, source, claim), encoding="utf-8")
             else:
-                cu._convert_word_to_pdf_in_process(source, output, retries, use_export, claim_word=claim)
+                from excel_export import EXCEL_EXTENSIONS, export_excel_pdf
+                if Path(source).suffix.lower() in EXCEL_EXTENSIONS:
+                    wc, _ = cu._ensure_win32com()
+                    export_excel_pdf(wc.client, source, output, claim)
+                else:
+                    cu._convert_word_to_pdf_in_process(source, output, retries, use_export, claim_word=claim)
         finally:
             pythoncom.CoUninitialize()
         connection.send(("ok", ""))

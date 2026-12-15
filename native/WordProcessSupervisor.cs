@@ -60,7 +60,8 @@ namespace ConverterUnified
                 if (fields[0] == "PROBE") File.WriteAllText(destination, "SUPERVISOR_OK", Encoding.UTF8);
                 else if (fields[0] == "PDF")
                 {
-                    using (WordComSession session = new WordComSession(AppConstants.WordSessionRecycleEvery, ClaimWord))
+                    if (AppConstants.IsExcel(source)) ExcelInterop.Export(source, destination, ClaimWord);
+                    else using (WordComSession session = new WordComSession(AppConstants.WordSessionRecycleEvery, ClaimWord))
                         session.ConvertToPdf(source, destination, retries, null);
                 }
                 else

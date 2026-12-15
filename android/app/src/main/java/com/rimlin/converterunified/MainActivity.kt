@@ -243,7 +243,7 @@ class MainActivity : Activity() {
 
     private fun buildModeSelector() {
         val card = createCard("Режим обработки", "Выберите, что нужно сделать с документами")
-        ConversionMode.entries.chunked(2).forEach { rowModes ->
+        ConversionMode.entries.filter { it != ConversionMode.IMAGE_COMPRESS }.chunked(2).forEach { rowModes ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             rowModes.forEach { mode ->
                 val modeCard = modeCard(mode)
@@ -1322,6 +1322,7 @@ class MainActivity : Activity() {
             outputTreeUri = preferences.getString("output_tree", "")?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
             selectedMode = runCatching { ConversionMode.valueOf(preferences.getString("mode", "WORD") ?: "WORD") }
                 .getOrDefault(ConversionMode.WORD)
+            if (selectedMode == ConversionMode.IMAGE_COMPRESS) selectedMode = ConversionMode.IMAGE_CONVERT
             wordMode = runCatching { WordMode.valueOf(preferences.getString("word_mode", "SCAN") ?: "SCAN") }.getOrDefault(WordMode.SCAN)
             dpi = preferences.getInt("dpi", 200).coerceIn(72, 400)
             jpegQuality = preferences.getInt("jpeg_quality", 75).coerceIn(10, 100)

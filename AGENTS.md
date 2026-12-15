@@ -38,7 +38,7 @@
 
 ## 3. КОНТЕКСТ ПРОЕКТА И КАРТА РЕПОЗИТОРИЯ
 
-**Текущая версия:** `16.15.38` (Python, Windows native и Android). **Встроенная инструкция:** `16.15.38`.
+**Текущая версия:** `17.15.39` (Python, Windows native и Android). **Встроенная инструкция:** `17.15.39`.
 
 ### Поддерживаемые форматы и режимы
 - **Входные форматы:** Word/RTF (`.doc`, `.docx`, `.rtf`), PDF (`.pdf`), изображения JPEG/PNG (`.jpg`, `.jpeg`, `.png` в специальных режимах), HTML (`.html`, `.htm`), текст (`.txt`), данные (`.csv`, `.json`, `.xml`), книги (`.epub`). Временные файлы Word (`~$*`) игнорируются.
@@ -344,14 +344,14 @@ Linux 11.13.30: 228 тестов OK, 5 пропусков; дополнител�
 Отчёт с реальными синтетическими CER/WER и границами: docs/quality/windows-15.13.35.md. Не выдавать table_invoice CER 53.81% или общий CER 7.50% за принятый baseline качества.
 
 
-### 16.15.38 — native preflight
+### 17.15.39 — native preflight
 - [x] BatchPreflight.cs: читаемость совместимых входов, эксклюзивная DeleteOnClose-проба назначения/temp, место и Word COM registration без активации.
 - [x] StartBatch → фоновый inspect → подтверждение → StartApprovedBatch; отмена/ошибка не запускает обработку.
 - [x] Включён в оба build paths и EXE runtime self-test; Linux 270 тестов OK, 5 пропусков (новые headless wiring contracts не заменяют runtime).
 - [x] Windows reliability 49622187818 на 3ae9cd8: compile/native EXE self-test/Python/Job Objects success.
 - [ ] Полная упаковка 49622187704 и Android 49622187952 ещё выполняются; визуальная приёмка, полный native/Android parity и реальные Word/Android lifecycle остаются.
 
-### Android preflight — 16.15.38
+### Android preflight — 17.15.39
 
 - Реализована фоновая проверка чтения входов, записи/удаления пробы кэша и SAF/Downloads, предупреждения OCR/места/растеризации и подтверждение неизменяемого снимка задания. Ошибка удаления пробы блокирует запуск и записывается в журнал.
 - Локально: 273 Python-теста, 5 skipped; новые проверки wiring не заменяют тестирование ContentProvider. Kotlin unit-тесты политики и APK требуют Android CI; SAF/облако, блокирующий I/O и lifecycle — проверки на устройстве ещё открыты.
@@ -359,8 +359,14 @@ Linux 11.13.30: 228 тестов OK, 5 пропусков; дополнител�
 
 Android CI 49624412489 (253fb96): success — Kotlin unit-тесты, debug APK и оптимизированный release APK собраны. Это не проверка SAF/Downloads на устройстве. После синхронизации числовой Windows-версии (3d3d84d) локально повторно: 273 tests OK, 5 skipped.
 
-### Отказные сценарии Android probe — 16.15.38
+### Отказные сценарии Android probe — 17.15.39
 
 Выделена транзакция DestinationProbe: отмена до/после записи, обязательная попытка удаления, сохранение обеих причин при ошибках записи и удаления. Семь Kotlin unit-тестов используют callback-fakes, не эмулируют реальный ContentProvider. Реальные SAF/облако/lifecycle остаются открыты.
 
 Проверка 9184969: локально 273 Python tests OK (5 skipped); Android CI 49625319639 success — Kotlin unit-тесты (включая 7 новых DestinationProbeTest) и обе APK-сборки. Провайдерные и lifecycle-тесты на устройстве не выполнялись.
+
+### Word / Excel и единый режим изображений — 17.15.39
+- Windows Python/native: XLS/XLSX/XLSM/XLSB → PDF через отдельный Excel COM в существующем supervised worker (PID ownership, Job Object, отмена/тайм-аут). Экспорт всей книги уважает области печати; не меняет PageSetup, не обновляет ссылки и не пересчитывает формулы. Макросы/события отключены; ReadOnly, Close без сохранения. Word-путь не изменён.
+- Кнопка image-compress скрыта на всех UI, автоподбор ведёт в image-convert; CLI/legacy обработчик сохранён. Android восстанавливает старый выбранный режим в IMAGE_CONVERT.
+- Android Excel не добавлен: нет точного локального движка печати XLS/XLSX. Не выдавать упрощённое извлечение текста за Excel-скан.
+- Локально: 281 Python tests OK, 5 skipped, включая 8 новых Excel контрактных/COM fake тестов. Реальный Excel, пароль, Protected View, печатные области, UI и mixed merge требуют Windows-приёмки. Новые APK/EXE пока требуют CI.

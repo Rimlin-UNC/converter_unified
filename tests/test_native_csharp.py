@@ -103,7 +103,7 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         processor = (NATIVE_DIR / "ImageProcessor.cs").read_text(encoding="utf-8")
         cli = (NATIVE_DIR / "Program.cs").read_text(encoding="utf-8")
         self.assertIn('".jpg", ".jpeg", ".png"', models)
-        self.assertIn('AddModeButton(modeFlow, "image-compress"', main)
+        self.assertNotIn('AddModeButton(modeFlow, "image-compress"', main)
         self.assertIn('AddModeButton(modeFlow, "image-convert"', main)
         self.assertIn("Math.Min(1360, Math.Max(minWidth, workWidthDip - 12))", main)
         self.assertIn("modeFlow.AutoScroll = true;", main)
@@ -509,8 +509,8 @@ class TestNativeCSharp5Compatibility(unittest.TestCase):
         self.assertIn("Из кэша:", batch_cs)
         self.assertIn("RuntimeProfile.RequireValid()", batch_cs)
 
-        # Версия 16.15.38 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
-        self.assertIn('Version = "16.15.38"', models_cs)
+        # Версия 17.15.39 + встроенная инструкция + SendToHelper/_btnSendTo + потоковая проверка PDF
+        self.assertIn('Version = "17.15.39"', models_cs)
         self.assertIn("WordComSession", word_cs)
         self.assertIn("PdfiumLock", pdf_cs)
         self.assertIn("SplitPdfLossless", pdf_cs)

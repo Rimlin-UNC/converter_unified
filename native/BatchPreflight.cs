@@ -62,12 +62,24 @@ namespace ConverterUnified
                 result.Warnings.Add("PDF → Office — приблизительное извлечение. Числа, таблицы и вёрстку сверьте с оригиналом.");
             if (options.Mode == "word")
             {
-                try
+                bool needsExcel = false, needsWord = false;
+                foreach (FileItem item in items)
                 {
-                    if (Type.GetTypeFromProgID("Word.Application") == null)
-                        result.Errors.Add("Microsoft Word COM не зарегистрирован.");
+                    if (!item.Checked || !AppConstants.IsCategorySupportedInMode(item.Category, options.Mode)) continue;
+                    if (AppConstants.IsExcel(item.FullPath)) needsExcel = true;
+                    else needsWord = true;
                 }
-                catch (Exception ex) { result.Errors.Add("Проверка регистрации Word: " + ex.Message); }
+                foreach (string application in new string[] { "Word", "Excel" })
+                {
+                    if ((application == "Word" && !needsWord) || (application == "Excel" && !needsExcel)) continue;
+                    try
+                    {
+                        if (Type.GetTypeFromProgID(application + ".Application") == null)
+                            result.Errors.Add("Microsoft " + application + " COM не зарегистрирован.");
+                    }
+                    catch (Exception ex) { result.Errors.Add("Проверка регистрации " + application + ": " + ex.Message); }
+                }
+                if (needsExcel) result.Warnings.Add("Excel: используются сохранённые области печати и разбиение страниц; ссылки не обновляются, формулы не пересчитываются. Скрытые листы не печатаются. Сверьте PDF перед отправкой.");
             }
             return result;
         }
