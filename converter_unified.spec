@@ -312,8 +312,8 @@ if os.name == "nt":
         )
         _win_version_info = VSVersionInfo(
             ffi=FixedFileInfo(
-                filevers=(16, 13, 36, 0),
-                prodvers=(16, 13, 36, 0),
+                filevers=(16, 14, 37, 0),
+                prodvers=(16, 14, 37, 0),
                 mask=0x3F,
                 flags=0x0,
                 OS=0x40004,
