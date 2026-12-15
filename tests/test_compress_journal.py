@@ -97,3 +97,35 @@ class CompressJournalTests(unittest.TestCase):
         self.assertEqual(old.read_bytes(), b'user copy')
         self.assertEqual(list(self.root.glob('*сжатый*')), [old])
         self.assertEqual(self.source.read_bytes(), self.original)
+
+    def test_gui_journal_uses_common_executor_and_emits_results(self):
+        import queue
+        import converter_gui as gui
+        app = object.__new__(gui.ConverterApp)
+        app._ui_queue = queue.Queue()
+        app._cancel_event = threading.Event()
+        params = dict(mode='compress', journal_path=self.journal, dpi=200, quality=75,
+            grayscale=False, ocr_engine='tesseract', clean_regex=True, use_cache=False,
+            rules=None, ocr_lang='eng', smart_ocr=False, preprocess_tesseract=False,
+            auto_source=False, threads=1)
+        app._run_worker([self.source], params)
+        events = list(app._ui_queue.queue)
+        records = next(payload for kind, payload in events if kind == 'batch_results')
+        self.assertEqual(len(records), 1)
+        self.assertTrue(records[0]['output_path'])
+        self.assertTrue(self.journal.exists())
+        done = next(payload for kind, payload in events if kind == 'done')
+        self.assertEqual(done[:2], (1, 1))
+
+    def test_checkpoint_failure_is_fatal_and_published_copy_is_preserved(self):
+        with patch.object(BatchJournal, 'record', side_effect=OSError('checkpoint disk failure')):
+            with self.assertRaisesRegex(OSError, 'checkpoint disk failure'):
+                self.run_job()
+        outputs = list(self.root.glob('*сжатый*.pdf'))
+        self.assertEqual(len(outputs), 1)
+        preserved = outputs[0].read_bytes()
+        resumed = self.run_job(True)
+        self.assertEqual(resumed['success'], 1)
+        self.assertEqual(resumed['journal_reused'], 0)
+        self.assertEqual(outputs[0].read_bytes(), preserved)
+        self.assertEqual(len(list(self.root.glob('*сжатый*.pdf'))), 2)
