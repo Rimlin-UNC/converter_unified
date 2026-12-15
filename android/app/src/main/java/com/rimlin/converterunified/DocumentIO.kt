@@ -166,6 +166,43 @@ class OutputRepository(private val context: Context) {
         else throw IOException("Выберите папку результата")
     }
 
+    /** Creates only its own unique probe; cleanup failure blocks preflight explicitly. */
+    fun probeDestination(outputTree: Uri?, isCancelled: () -> Boolean) {
+        if (isCancelled()) throw InterruptedException("Проверка отменена")
+        val resolver = context.contentResolver
+        val name = ".cu_probe_${java.util.UUID.randomUUID()}.tmp"
+        val uri = if (outputTree != null) {
+            val parent = DocumentsContract.buildDocumentUriUsingTree(outputTree, DocumentsContract.getTreeDocumentId(outputTree))
+            DocumentsContract.createDocument(resolver, parent, "application/octet-stream", name)
+                ?: throw IOException("Провайдер не создал пробный документ")
+        } else {
+            if (Build.VERSION.SDK_INT < 29) throw IOException("Выберите папку результата")
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Converter Unified/")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IOException("Не удалось создать пробу Downloads")
+        }
+        var failure: Throwable? = null
+        try {
+            if (isCancelled()) throw InterruptedException("Проверка отменена")
+            val output = resolver.openOutputStream(uri, "w") ?: throw IOException("Проба не открыта для записи")
+            output.use { it.write(1); it.flush() }
+        } catch (error: Throwable) {
+            failure = error
+            throw error
+        } finally {
+            val deleted = try {
+                if (outputTree != null) DocumentsContract.deleteDocument(resolver, uri)
+                else resolver.delete(uri, null, null) > 0
+            } catch (_: Exception) { false }
+            if (!deleted) throw IOException("Провайдер не удалил пробу $name. Удалите её в выбранной папке; запуск остановлен.", failure)
+        }
+    }
+
     private fun saveToTree(tempFile: File, proposedName: String, mimeType: String, treeUri: Uri): Pair<Uri, String> {
         val resolver = context.contentResolver
         val parentId = DocumentsContract.getTreeDocumentId(treeUri)

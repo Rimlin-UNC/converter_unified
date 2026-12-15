@@ -328,12 +328,12 @@ if os.name == "nt":
                         [
                             StringStruct("CompanyName", 'ООО "Ямастер"'),
                             StringStruct("FileDescription", "Converter Unified — пакетная обработка документов, PDF и OCR"),
-                            StringStruct("FileVersion", "16.13.36.0"),
+                            StringStruct("FileVersion", "16.14.37.0"),
                             StringStruct("InternalName", "ConverterUnified"),
                             StringStruct("LegalCopyright", '© 2026 ООО "Ямастер" — https://ymaster.ru/'),
                             StringStruct("OriginalFilename", "ConverterUnified.exe"),
                             StringStruct("ProductName", "Converter Unified"),
-                            StringStruct("ProductVersion", "16.13.36.0"),
+                            StringStruct("ProductVersion", "16.14.37.0"),
                         ],
                     )
                 ]),

@@ -790,7 +790,43 @@ class MainActivity : Activity() {
             return
         }
         val settings = currentSettings()
+        val outputTree = outputTreeUri
+        val inputs = compatible.map { it.copy() }
         cancelled.set(false)
+        setBusy(true, "Проверка входов и назначения…")
+        worker.execute {
+            val plan = try {
+                AndroidPreflight.inspect(applicationContext, inputs, settings, outputTree) { cancelled.get() }
+            } catch (_: InterruptedException) {
+                mainHandler.post { if (!isFinishing && !isDestroyed) setBusy(false, "Проверка отменена") }
+                return@execute
+            } catch (error: Exception) {
+                AndroidPreflightResult(inputs.size, listOf(error.message ?: error.javaClass.simpleName), emptyList())
+            }
+            plan.errors.forEach { postLog("Preflight: $it") }
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                if (cancelled.get()) { setBusy(false, "Проверка отменена; проверьте журнал"); return@post }
+                if (plan.errors.isNotEmpty()) {
+                    setBusy(false, "Запуск заблокирован")
+                    AlertDialog.Builder(this).setTitle("Невозможно запустить пакет")
+                        .setMessage(plan.errors.take(12).joinToString("\n\n"))
+                        .setPositiveButton("Закрыть", null).show()
+                } else {
+                    AlertDialog.Builder(this).setTitle("Проверить перед запуском")
+                        .setMessage(plan.summary() + "\n\nНачать обработку?")
+                        .setNegativeButton("Отмена") { _, _ -> setBusy(false, "Запуск отменён") }
+                        .setOnCancelListener { setBusy(false, "Запуск отменён") }
+                        .setPositiveButton("Начать") { _, _ ->
+                            if (!isFinishing && !isDestroyed && !cancelled.get()) beginProcessing(inputs, settings, outputTree)
+                            else if (!isFinishing && !isDestroyed) setBusy(false, "Запуск отменён")
+                        }.show()
+                }
+            }
+        }
+    }
+
+    private fun beginProcessing(compatible: List<SelectedFile>, settings: ConversionSettings, outputTree: Uri?) {
         setBusy(true, "Запуск…")
         progressBar.progress = 0
         worker.execute {
@@ -813,7 +849,7 @@ class MainActivity : Activity() {
                         { cancelled.get() },
                         { message -> postLog(message) }
                     )
-                    saveGenerated(generated)
+                    saveGenerated(generated, outputTree)
                     success++
                 } else {
                     val engine = ConversionEngine(applicationContext)
@@ -835,7 +871,7 @@ class MainActivity : Activity() {
                                 imageOrder[item.id] ?: 0
                             )
                             if (generated.isEmpty()) skipped++ else {
-                                generated.forEach(::saveGenerated)
+                                generated.forEach { saveGenerated(it, outputTree) }
                                 success++
                             }
                         } catch (error: NoCompressionBenefitException) {
@@ -890,13 +926,13 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun saveGenerated(generated: GeneratedDocument) {
+    private fun saveGenerated(generated: GeneratedDocument, outputTree: Uri?) {
         try {
             val (uri, savedName) = outputRepository.save(
                 generated.file,
                 generated.displayName,
                 generated.mimeType,
-                outputTreeUri
+                outputTree
             )
             lastOutputUri = uri
             lastOutputMime = generated.mimeType
