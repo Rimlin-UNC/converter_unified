@@ -624,7 +624,7 @@ def _open_sqlite_with_fallback(filename):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "15.13.34"
+VERSION = "15.13.35"
 WORD_SESSION_RECYCLE_EVERY = 50
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
@@ -2923,6 +2923,7 @@ def pdf_to_markdown_ocr(input_pdf, output_md, dpi=300,
                 if ocr_engine == 'tesseract' and not preprocess_tesseract:
                     should_preprocess = False
 
+                original_image = img.copy() if should_preprocess else None
                 if should_preprocess:
                     quality = analyze_scan_quality(img, log_callback)
                     img = smart_preprocess(img, quality, engine=ocr_engine,
@@ -2936,6 +2937,17 @@ def pdf_to_markdown_ocr(input_pdf, output_md, dpi=300,
                     text = perform_ocr(img, engine=ocr_engine, lang=lang,
                                        log_callback=log_callback)
                     engine_used = ocr_engine
+
+                if original_image is not None and not text.strip():
+                    log_callback(f"   ⚠️ Страница {page_num + 1}: препроцессинг дал пустой OCR; повтор без препроцессинга.")
+                    if smart_ocr:
+                        text, engine_used, _ = smart_ocr_with_fallback(
+                            original_image, ocr_engine, lang=lang, log_callback=log_callback)
+                    else:
+                        text = perform_ocr(original_image, engine=ocr_engine, lang=lang, log_callback=log_callback)
+                        engine_used = ocr_engine
+                if original_image is not None:
+                    original_image.close()
 
                 if corrections_conn is not None:
                     text, _ = apply_corrections(text, engine=engine_used,

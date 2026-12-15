@@ -430,6 +430,9 @@ def main(argv=None):
 
     if comparison_error is not None:
         print('OCR-проверка не принята: ' + comparison_error)
+        if args.ci_notice:
+            escaped = comparison_error.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+            print('::error title=OCR acceptance::' + escaped)
         return 2
     if failures:
         print('Регрессия OCR:\n' + '\n'.join(failures))
