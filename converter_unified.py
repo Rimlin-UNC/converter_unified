@@ -623,7 +623,7 @@ def _open_sqlite_with_fallback(filename):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "7.9.21"
+VERSION = "7.9.22"
 WORD_SESSION_RECYCLE_EVERY = 50
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
@@ -2181,7 +2181,7 @@ def is_generated_scan_pdf(file_path):
 
 def is_generated_image(file_path):
     """True для выходных файлов режима изображений при обходе папок."""
-    return bool(re.search(r'_(?:сжатый|jpg|png)\.(?:jpg|jpeg|png)$', Path(file_path).name, re.I))
+    return bool(re.search(r'_(?:сжатый|jpg|png)(?:_\d+)?\.(?:jpg|jpeg|png)$', Path(file_path).name, re.I))
 
 
 def is_compressed_pdf(file_path):
@@ -4595,6 +4595,210 @@ def run_batch_tasks(tasks, dpi=200, quality=75, grayscale=False,
 # ============================================================
 # ОСНОВНАЯ ЛОГИКА
 # ============================================================
+# ============================================================
+# ПАКЕТНАЯ ОБРАБОТКА ИЗОБРАЖЕНИЙ (CLI)
+# ============================================================
+IMAGE_WATERMARK_POSITIONS = ('tl', 'tc', 'tr', 'ml', 'mc', 'mr', 'bl', 'bc', 'br')
+
+
+def _image_resize_from_args(args):
+    """Собирает словарь resize из аргументов CLI (или None, если масштаб не задан)."""
+    spec = {}
+    if getattr(args, 'image_max_side', None):
+        spec['max_side'] = int(args.image_max_side)
+    if getattr(args, 'image_percent', None):
+        spec['percent'] = int(args.image_percent)
+    if getattr(args, 'image_width', None):
+        spec['width'] = int(args.image_width)
+    if getattr(args, 'image_height', None):
+        spec['height'] = int(args.image_height)
+    if not spec:
+        return None
+    spec['no_upscale'] = True
+    return spec
+
+
+def _image_watermark_from_args(args):
+    """Собирает словарь watermark из аргументов CLI (или None, если не задан)."""
+    text = (getattr(args, 'image_watermark_text', None) or '').strip()
+    logo = (getattr(args, 'image_watermark_file', None) or '').strip()
+    if not text and not logo:
+        return None
+    return {
+        'text': text or None,
+        'image': logo or None,
+        'position': (getattr(args, 'image_watermark_position', None) or 'br'),
+        'opacity': int(getattr(args, 'image_watermark_opacity', 60)),
+        'scale_pct': int(getattr(args, 'image_watermark_scale', 0) or 0),
+    }
+
+
+def _validate_image_cli_args(parser, args):
+    """Ранняя проверка параметров изображений до запуска пакета."""
+    if getattr(args, 'image_max_side', None) is not None and args.image_max_side < 1:
+        raise ValueError("--image-max-side должен быть больше нуля")
+    if getattr(args, 'image_percent', None) is not None and not 1 <= args.image_percent <= 100:
+        raise ValueError("--image-percent должен быть от 1 до 100")
+    if getattr(args, 'image_width', None) is not None and args.image_width < 1:
+        raise ValueError("--image-width должен быть больше нуля")
+    if getattr(args, 'image_height', None) is not None and args.image_height < 1:
+        raise ValueError("--image-height должен быть больше нуля")
+    active = [name for name in ('image_max_side', 'image_percent', 'image_width', 'image_height')
+              if getattr(args, name, None)]
+    if len(active) > 1 and not set(active) <= {'image_width', 'image_height'}:
+        raise ValueError("Укажите что-то одно: --image-max-side, --image-percent "
+                         "или --image-width/--image-height")
+    if getattr(args, 'image_start_number', 1) < 0:
+        raise ValueError("--image-start-number не может быть отрицательным")
+    if getattr(args, 'image_dpi', None) is not None and not 24 <= args.image_dpi <= 1200:
+        raise ValueError("--image-dpi должен быть от 24 до 1200")
+    if not 0 <= getattr(args, 'image_watermark_opacity', 60) <= 100:
+        raise ValueError("--image-watermark-opacity должен быть от 0 до 100")
+    if not 0 <= getattr(args, 'image_watermark_scale', 0) <= 100:
+        raise ValueError("--image-watermark-scale должен быть от 0 до 100")
+    wm_file = (getattr(args, 'image_watermark_file', None) or '').strip()
+    if wm_file and not Path(wm_file).is_file():
+        raise ValueError(f"--image-watermark-file не найден: {wm_file}")
+    template = getattr(args, 'image_name_template', None)
+    if template is not None and not template.strip():
+        raise ValueError("--image-name-template не может быть пустым")
+
+
+def _common_root_for_tree(images, raw_paths):
+    """Общая корневая папка для --keep-tree: общий предок входных папок или файлов."""
+    roots = []
+    for raw in raw_paths:
+        rp = Path(raw)
+        if rp.is_dir():
+            roots.append(rp.resolve())
+    if not roots:
+        parents = []
+        for source in images:
+            try:
+                parents.append(source.resolve().parent)
+            except OSError:
+                parents.append(source.parent)
+        if not parents:
+            return None
+        try:
+            common = os.path.commonpath([str(p) for p in parents])
+            return Path(common)
+        except ValueError:
+            return None
+    if len(roots) == 1:
+        return roots[0]
+    try:
+        common = os.path.commonpath([str(r) for r in roots])
+        return Path(common)
+    except ValueError:
+        return None
+
+
+def _image_output_dir(source, output_root, root_for_tree, keep_tree):
+    """Папка результата для одного изображения с учётом -o и --keep-tree."""
+    if not output_root:
+        return None
+    out_root = Path(output_root)
+    if not keep_tree or root_for_tree is None:
+        return out_root
+    try:
+        rel_parent = source.resolve().parent.relative_to(root_for_tree)
+    except (ValueError, OSError):
+        return out_root
+    return out_root / rel_parent if str(rel_parent) not in ('', '.') else out_root
+
+
+def run_image_cli_batch(images, args, raw_paths):
+    """Обрабатывает изображения из CLI: потоки, отчёт, шаблон имени, водяной знак."""
+    image_mode = 'compress' if args.mode == 'image-compress' else 'convert'
+    resize_spec = _image_resize_from_args(args)
+    watermark_spec = _image_watermark_from_args(args)
+    name_template = args.image_name_template
+    if name_template is not None:
+        name_template = name_template.strip()
+    root_for_tree = None
+    if args.keep_tree and args.output:
+        root_for_tree = _common_root_for_tree(images, raw_paths)
+    out_dirs = [
+        _image_output_dir(source, args.output, root_for_tree, args.keep_tree)
+        for source in images
+    ]
+    order_by_path = sorted(range(len(images)), key=lambda idx: str(images[idx]).lower())
+    sequence_of = {idx: pos for pos, idx in enumerate(order_by_path)}
+
+    def _process_one(task_idx):
+        source = images[task_idx]
+        started = time.monotonic()
+        record = {
+            "file": str(source),
+            "status": "Готово",
+            "input_bytes": source.stat().st_size if source.exists() else 0,
+            "output_bytes": 0,
+            "elapsed": 0.0,
+            "message": "",
+        }
+        try:
+            result = process_image(
+                source,
+                mode=image_mode,
+                output_format=args.image_format,
+                quality=args.image_quality,
+                output_dir=out_dirs[task_idx],
+                resize=resize_spec,
+                watermark=watermark_spec,
+                name_template=name_template,
+                start_number=args.image_start_number,
+                sequence_index=sequence_of[task_idx],
+                dpi=args.image_dpi,
+            )
+            if result['output_path'] is None:
+                record["output_bytes"] = record["input_bytes"]
+                record["message"] = "экономии нет, копия не создана"
+                line = f"ℹ️  {source.name}: экономии нет, копия не создана."
+                saved = 0
+            else:
+                record["output_bytes"] = result['output_bytes']
+                record["message"] = result['output_path'].name
+                saved = result['saved_bytes']
+                size_note = (
+                    f"экономия {_rtp.format_compact_size(result['saved_bytes'])}"
+                    if image_mode == 'compress'
+                    else f"исходный размер {_rtp.format_compact_size(result['input_bytes'])}"
+                )
+                line = (f"✅ {source.name} → {result['output_path'].name} "
+                        f"({_rtp.format_compact_size(result['output_bytes'])}; {size_note})")
+            record["elapsed"] = time.monotonic() - started
+            return task_idx, True, saved, record, line
+        except Exception as exc:
+            record["status"] = "Ошибка"
+            record["message"] = str(exc)
+            record["elapsed"] = time.monotonic() - started
+            return task_idx, False, 0, record, f"❌ {source.name}: {exc}"
+
+    workers = max(1, min(int(args.threads), len(images)))
+    if workers > 1 and len(images) > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            outcomes = list(pool.map(_process_one, range(len(images))))
+    else:
+        outcomes = [_process_one(i) for i in range(len(images))]
+    outcomes.sort(key=lambda item: item[0])
+
+    failed = 0
+    saved_total = 0
+    records = []
+    for _idx, ok, saved, record, line in outcomes:
+        saved_total += saved
+        records.append(record)
+        print(line)
+        if not ok:
+            failed += 1
+    if args.report:
+        _rtp.write_csv_report(args.report, records)
+    if image_mode == 'compress':
+        print(f"Экономия суммарно: {_rtp.format_compact_size(saved_total)}")
+    return 1 if failed else 0
+
+
 def main(argv=None):
     if not _rtp.ensure_verified():
         print(
@@ -4628,6 +4832,36 @@ def main(argv=None):
                         help='Выходной формат для image-convert')
     parser.add_argument('--image-quality', type=int, default=85,
                         help='Качество JPEG для режима изображений (1–100, по умолчанию 85)')
+    parser.add_argument('--image-max-side', type=int, default=None,
+                        help='Уменьшить изображение до указанной длинной стороны (в пикселях)')
+    parser.add_argument('--image-percent', type=int, default=None,
+                        help='Масштабировать изображение в процентах (1–100)')
+    parser.add_argument('--image-width', type=int, default=None,
+                        help='Ширина результата в пикселях (пропорции сохраняются)')
+    parser.add_argument('--image-height', type=int, default=None,
+                        help='Высота результата в пикселях (пропорции сохраняются)')
+    parser.add_argument('--image-no-upscale', action='store_true',
+                        help='Не увеличивать маленькие изображения (действует по умолчанию)')
+    parser.add_argument('--image-name-template', type=str, default=None,
+                        help='Шаблон имени результата: * — имя, $P — папка, '
+                             '$Y $M $D $H $N $S — дата/время, # — номер. '
+                             'В PowerShell заключайте шаблон в одинарные кавычки')
+    parser.add_argument('--image-start-number', type=int, default=1,
+                        help='Начальный номер для токена # в шаблоне имени (по умолчанию 1)')
+    parser.add_argument('--image-dpi', type=int, default=None,
+                        help='DPI результата для JPEG/PNG (24–1200)')
+    parser.add_argument('--image-watermark-text', type=str, default=None,
+                        help='Текст водяного знака для изображений')
+    parser.add_argument('--image-watermark-file', type=str, default=None,
+                        help='PNG-файл водяного знака для изображений')
+    parser.add_argument('--image-watermark-position',
+                        choices=['tl', 'tc', 'tr', 'ml', 'mc', 'mr', 'bl', 'bc', 'br'],
+                        default='br',
+                        help='Позиция водяного знака (по умолчанию br — правый нижний угол)')
+    parser.add_argument('--image-watermark-opacity', type=int, default=60,
+                        help='Прозрачность водяного знака 0–100%% (по умолчанию 60)')
+    parser.add_argument('--image-watermark-scale', type=int, default=0,
+                        help='Размер водяного знака в %% от меньшей стороны (0 — авто)')
     parser.add_argument('--word-mode',
                         choices=['normal', 'scan', 'safe-flatten',
                                  'safe-asis', 'safe-transparent'],
@@ -4650,6 +4884,8 @@ def main(argv=None):
                         help='Офисный штамп ("КОПИЯ ВЕРНА" или "/ЧЕРНОВИК" по диагонали)')
     parser.add_argument('-o', '--output', type=str, default=None,
                         help='Папка сохранения для merge/split и режимов изображений')
+    parser.add_argument('--keep-tree', action='store_true',
+                        help='Сохранять структуру подпапок при -o (режимы изображений)')
     parser.add_argument('--report', type=str, default=None,
                         help='Сохранить Excel CSV-отчёт (UTF-8 BOM, разделитель ";")')
     parser.add_argument('--estimate', action='store_true',
@@ -4746,16 +4982,6 @@ def main(argv=None):
                         sz = 0
                     est_items.append({"path": fp, "category": cat, "size": sz})
         est_mode = args.mode or "word"
-        if est_mode in ('image-compress', 'image-convert'):
-            images = [item for item in est_items if item['category'] == 'image']
-            input_bytes = sum(item['size'] for item in images)
-            print(
-                f"ESTIMATE expected_bytes=0 min_bytes=0 max_bytes={input_bytes} "
-                f"pages=0 files={len(images)} exact=0 | "
-                f"JPEG/PNG: размер зависит от содержимого и формата; "
-                f"исходный объём {_rtp.format_compact_size(input_bytes)}"
-            )
-            return 0
         est_wm = args.word_mode or "scan"
         est_dpi = args.dpi if args.dpi is not None else (150 if est_mode == "pdf" else 200)
         est_q = args.quality if args.quality is not None else (55 if est_mode == "pdf" else 75)
@@ -4767,6 +4993,9 @@ def main(argv=None):
             grayscale=est_gray, stamp_text=args.stamp,
             page_range=args.pages, split_every=args.split_every,
             engine="python",
+            image_format=args.image_format,
+            image_quality=args.image_quality,
+            image_resize=_image_resize_from_args(args),
         )
         print(
             f"ESTIMATE expected_bytes={est['expected_bytes']} "
@@ -4781,6 +5010,10 @@ def main(argv=None):
         parser.error("--threads должен быть больше нуля")
     if not 1 <= args.image_quality <= 100:
         parser.error("--image-quality должен быть от 1 до 100")
+    try:
+        _validate_image_cli_args(parser, args)
+    except ValueError as _img_err:
+        parser.error(str(_img_err))
 
     if args.clear_cache:
         print(f"✅ Кэш очищен: {CACHE_DB_NAME}"
@@ -4835,34 +5068,7 @@ def main(argv=None):
         if not images:
             print("❌ JPEG/PNG-файлы не найдены.")
             return 1
-        failed = 0
-        saved_total = 0
-        for source in images:
-            try:
-                result = process_image(
-                    source,
-                    mode='compress' if args.mode == 'image-compress' else 'convert',
-                    output_format=args.image_format,
-                    quality=args.image_quality,
-                    output_dir=args.output,
-                )
-                saved_total += result['saved_bytes']
-                if result['output_path'] is None:
-                    print(f"ℹ️  {source.name}: экономии нет, копия не создана.")
-                else:
-                    size_note = (
-                        f"экономия {_rtp.format_compact_size(result['saved_bytes'])}"
-                        if args.mode == 'image-compress'
-                        else f"исходный размер {_rtp.format_compact_size(result['input_bytes'])}"
-                    )
-                    print(f"✅ {source.name} → {result['output_path'].name} "
-                          f"({_rtp.format_compact_size(result['output_bytes'])}; {size_note})")
-            except Exception as exc:
-                failed += 1
-                print(f"❌ {source.name}: {exc}")
-        if args.mode == 'image-compress':
-            print(f"Экономия суммарно: {_rtp.format_compact_size(saved_total)}")
-        return 1 if failed else 0
+        return run_image_cli_batch(images, args, paths)
 
     if args.mode in ('pdfdocx', 'pdfxlsx'):
         pdfs = scan_result['pdf']

@@ -22,7 +22,8 @@ class ConversionEngine(context: Context) {
         workDirectory: File,
         sourceTextForLearning: String? = null,
         isCancelled: () -> Boolean = { false },
-        onProgress: (String) -> Unit = {}
+        onProgress: (String) -> Unit = {},
+        sequenceIndex: Int = 0
     ): List<GeneratedDocument> {
         workDirectory.mkdirs()
         val stem = FileSupport.safeStem(originalName)
@@ -42,8 +43,8 @@ class ConversionEngine(context: Context) {
             ConversionMode.SPLIT -> splitPdf(input, stem, settings, workDirectory, isCancelled, onProgress)
             ConversionMode.IMAGE_COMPRESS, ConversionMode.IMAGE_CONVERT -> {
                 val generated = ImageProcessor.process(
-                    input, originalName, settings.mode, settings.imageFormat, settings.imageQuality,
-                    workDirectory, isCancelled, onProgress
+                    input, originalName, settings, workDirectory,
+                    sequenceIndex, isCancelled, onProgress
                 )
                 if (generated == null) emptyList() else listOf(generated)
             }

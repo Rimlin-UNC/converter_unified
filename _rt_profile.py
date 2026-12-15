@@ -571,8 +571,180 @@ def probe_document_info(file_path, size_bytes=None, allow_deep: bool = True) -> 
         info["pages"] = max(1, round(size_bytes / 28000.0))
         return info
 
+    if ext in (".jpg", ".jpeg", ".png"):
+        info["pages"] = 0
+        if allow_deep and 0 < size_bytes <= 80 * 1024 * 1024:
+            try:
+                from PIL import Image
+                with Image.open(str(p)) as im:
+                    w, h = im.size
+                    info["img_w"] = int(w)
+                    info["img_h"] = int(h)
+                    info["img_px"] = int(w) * int(h)
+                    info["img_fmt"] = "PNG" if (im.format or "").upper() == "PNG" else "JPEG"
+                    if info["img_fmt"] == "PNG":
+                        info["img_top"] = _png_header_guess(im)
+                    else:
+                        info["img_q"] = _jpeg_quality_guess(im)
+            except Exception:
+                pass
+        if "img_fmt" not in info:
+            info["img_fmt"] = "PNG" if ext == ".png" else "JPEG"
+        return info
+
     info["pages"] = max(1, round(size_bytes / 3500.0))
     return info
+
+
+def _png_header_guess(im):
+    """По первым строкам PNG оценивает, скриншот/схема это или фото (True = мало цветов)."""
+    try:
+        small = im.copy()
+        small.draft("RGB", (64, 64))
+        small = small.convert("RGB").resize((32, 32))
+        colors = small.getcolors(maxcolors=1024)
+        if colors is None:
+            return False
+        return len(colors) <= 420
+    except Exception:
+        return False
+
+
+def _jpeg_quality_guess(im):
+    """Оценка качества JPEG по таблицам квантования (стандартный IJG-масштаб)."""
+    try:
+        tables = getattr(im, "quantization", None) or {}
+        luma = tables.get(0) or next(iter(tables.values()), None)
+        if not luma:
+            return None
+        base = (16, 11, 10, 16, 24, 40, 51, 61,
+                12, 12, 14, 19, 26, 58, 60, 55,
+                14, 13, 16, 24, 40, 57, 69, 56,
+                14, 17, 22, 29, 51, 87, 80, 62,
+                18, 22, 37, 56, 68, 109, 103, 77,
+                24, 35, 55, 64, 81, 104, 113, 92,
+                49, 64, 78, 87, 103, 121, 120, 101,
+                72, 92, 95, 98, 112, 100, 103, 99)
+        ratios = []
+        for idx, ref in enumerate(base):
+            if idx >= len(luma):
+                break
+            val = luma[idx]
+            if val <= 0:
+                continue
+            # scale = round(ref * S / 100), S = 200 - 2q (q >= 50)
+            ratios.append((val * 100.0) / (ref * 2.0))
+        if not ratios:
+            return None
+        ratios.sort()
+        s_est = ratios[len(ratios) // 2]
+        q = 100.0 - s_est
+        if 1 <= q <= 100:
+            return int(round(q))
+        return None
+    except Exception:
+        return None
+
+
+_IMG_Q_POINTS = ((20, 0.15), (35, 0.25), (50, 0.35), (60, 0.45), (70, 0.56),
+                 (75, 0.63), (80, 0.72), (85, 0.84), (90, 0.96), (95, 1.14))
+
+
+def _img_estimate_one(cat, sz, mi, mode, out_fmt, quality, resize):
+    """Прогноз размера одного изображения: (expected, lo, hi)."""
+    in_fmt = "PNG" if mi.get("img_fmt") == "PNG" else "JPEG"
+    # PNG со сжатой палитрой/мало цветов — графика или скриншот, а не фото
+    is_photo = (mi.get("img_top") is not True) if in_fmt == "PNG" else True
+    area_scale = 1.0
+    if resize:
+        px = int(mi.get("img_px") or 0)
+        w = int(mi.get("img_w") or 0)
+        h = int(mi.get("img_h") or 0)
+        if px and w and h:
+            try:
+                if resize.get("max_side"):
+                    longest = max(w, h)
+                    s = float(resize["max_side"]) / longest
+                elif resize.get("percent"):
+                    s = float(resize["percent"]) / 100.0
+                elif resize.get("width") and resize.get("height"):
+                    s = min(float(resize["width"]) / w, float(resize["height"]) / h)
+                elif resize.get("width"):
+                    s = float(resize["width"]) / w
+                else:
+                    s = float(resize["height"]) / h
+                if resize.get("no_upscale", True) and s > 1.0:
+                    s = 1.0
+                if s < 1.0:
+                    area_scale = (s * s) ** 0.92
+            except Exception:
+                area_scale = 1.0
+    q = max(1, min(100, int(quality or 85)))
+    qf = _interp_q(q, _IMG_Q_POINTS)
+
+    def jpeg_from(ratio_photo):
+        return sz * ratio_photo * qf / _interp_q(85, _IMG_Q_POINTS)
+
+    if mode == "image-compress":
+        # Сжимаем в исходном формате
+        if in_fmt == "PNG":
+            # PNG без потерь: optimize=True обычно даёт 2–8% (скриншоты чуть больше)
+            base = sz * (0.90 if not is_photo else 0.97)
+            exp = base * area_scale
+            return exp, exp * 0.75, sz * area_scale
+        # JPEG: пересохранение при q85 почти не даёт экономии и может даже вырасти
+        base = sz * 0.90 * (qf / _interp_q(85, _IMG_Q_POINTS))
+        exp = base * area_scale
+        return exp, exp * 0.62, min(sz * 1.15, exp * 1.45)
+
+    # image-convert: в явно выбранный формат
+    if out_fmt == "PNG":
+        if in_fmt == "PNG":
+            exp = sz * (0.90 if not is_photo else 0.97) * area_scale
+        else:
+            # JPEG → PNG: фото резко растёт, графика/скриншот — сжимается
+            exp = sz * (3.4 if is_photo else 0.45) * area_scale
+        return exp, exp * 0.65, exp * 1.50
+    # В JPEG
+    if in_fmt == "PNG":
+        exp = jpeg_from(0.11 if is_photo else 3.2) * area_scale
+        return exp, exp * 0.45, exp * 2.1
+    exp = sz * 0.92 * (qf / _interp_q(85, _IMG_Q_POINTS)) * area_scale
+    return exp, exp * 0.55, min(sz * 1.30, exp * 1.55)
+
+
+def _estimate_images(probed, mode, out_fmt, quality, resize):
+    total_in = sum(sz for _, _, sz, _ in probed)
+    exp_s = 0.0
+    lo_s = 0.0
+    hi_s = 0.0
+    for path, cat, sz, mi in probed:
+        try:
+            exp, lo, hi = _img_estimate_one(cat, sz, mi, mode, out_fmt, quality, resize)
+        except Exception:
+            exp, lo, hi = sz, sz * 0.5, sz * 1.5
+        exp_s += exp
+        lo_s += lo
+        hi_s += hi
+    exp_b = max(64, round(exp_s))
+    min_b = max(32, min(round(lo_s), exp_b))
+    max_b = max(exp_b, round(hi_s))
+    delta = _fmt_delta_pct(total_in, exp_b)
+    if mode == "image-compress":
+        all_png = all(mi.get("img_fmt") == "PNG" for *_, mi in probed)
+        verb = ("Сжатие PNG без потерь" if all_png
+                else "Пересохранение JPEG (часть файлов может не уменьшиться)")
+    else:
+        verb = f"Конвертация в {'PNG' if out_fmt == 'PNG' else 'JPEG'}"
+    return {
+        "min_bytes": min_b, "expected_bytes": exp_b, "max_bytes": max_b,
+        "per_page_bytes": exp_b // max(1, len(probed)),
+        "input_bytes": total_in, "files": len(probed), "pages": 0,
+        "exact_pages": False, "output_files": len(probed),
+        "headline": f"~{format_compact_size(exp_b)}  ({format_compact_size(min_b)}–{format_compact_size(max_b)})",
+        "detail": f"{verb} • оценка, зависит от содержимого"
+                  + (f" • {delta}" if delta else ""),
+    }
 
 
 def format_compact_size(num_bytes: int) -> str:
@@ -617,7 +789,9 @@ def estimate_batch_size(items, mode: str = "word", word_mode: str = "scan",
                         rotate_deg: float = 0.0, stamp_text=None,
                         page_range=None, split_every: int = 1,
                         meta_cache: dict = None,
-                        engine: str = "python") -> dict:
+                        engine: str = "python",
+                        image_format=None, image_quality=None,
+                        image_resize=None) -> dict:
     """Возвращает словарь с прогнозом итогового размера для GUI и CLI (--estimate).
 
     items: список dict/объектов с полями path (Path|str), category (str), size (int).
@@ -646,6 +820,8 @@ def estimate_batch_size(items, mode: str = "word", word_mode: str = "scan",
         elif mode in ("pdf", "compress", "merge", "split") and cat == "pdf":
             compat.append((path, cat, sz))
         elif mode == "md" and cat in ("word", "pdf", "html", "text", "data", "epub"):
+            compat.append((path, cat, sz))
+        elif mode in ("image-compress", "image-convert") and cat == "image":
             compat.append((path, cat, sz))
 
     if not compat:
@@ -678,6 +854,8 @@ def estimate_batch_size(items, mode: str = "word", word_mode: str = "scan",
             "merge": ("~98–100% суммы PDF", "Добавьте 2+ PDF для расчёта размера"),
             "split": (f"По {max(1, int(split_every))} стр. на файл", "Добавьте PDF для расчёта числа частей"),
             "md": ("~2–5 КБ / стр. (UTF-8 .md)", "Чистый текст Markdown, в 20–100× легче PDF"),
+            "image-compress": ("JPEG/PNG: ~70–95% от исходного", "Добавьте JPEG/PNG для расчёта размера"),
+            "image-convert": ("JPEG/PNG: зависит от формата", "Добавьте JPEG/PNG для расчёта размера"),
         }
         hl, dt = labels.get(mode, ("—", ""))
         return {
@@ -701,6 +879,13 @@ def estimate_batch_size(items, mode: str = "word", word_mode: str = "scan",
             all_exact = False
         total_in += max(0, sz)
         probed.append((path, cat, sz, mi))
+
+    if mode in ("image-compress", "image-convert"):
+        out_fmt = "JPEG"
+        if mode == "image-convert":
+            out_fmt = "PNG" if str(image_format or "jpeg").lower() == "png" else "JPEG"
+        eff_q = int(image_quality) if image_quality is not None else 85
+        return _estimate_images(probed, mode, out_fmt, eff_q, image_resize)
 
     if is_scan:
         total_kb = 0.0

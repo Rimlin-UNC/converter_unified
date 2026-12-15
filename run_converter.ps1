@@ -26,6 +26,9 @@ param(
     [int]$Threads = 0,
     [switch]$ForceOcr,
     [switch]$NoCache,
+    [string]$ImageFormat = "",
+    [int]$ImageQuality = 0,
+    [int]$ImageMaxSide = 0,
     [switch]$DebugArgs
 )
 
@@ -215,8 +218,8 @@ try {
     $pyArgs = @($pythonScript, "--filelist", $listFile)
 
     if ($Mode) {
-        if ($Mode -notin @('word', 'pdf', 'md', 'compress', 'pdfdocx', 'pdfxlsx')) {
-            throw "Неизвестный режим -Mode '$Mode' (ожидается: word, pdf, md, compress, pdfdocx, pdfxlsx)"
+        if ($Mode -notin @('word', 'pdf', 'md', 'compress', 'pdfdocx', 'pdfxlsx', 'image-compress', 'image-convert')) {
+            throw "Неизвестный режим -Mode '$Mode' (ожидается: word, pdf, md, compress, pdfdocx, pdfxlsx, image-compress, image-convert)"
         }
         $pyArgs += @("--mode", $Mode)
     }
@@ -232,6 +235,14 @@ try {
     if ($ForceOcr)      { $pyArgs += "--force-ocr" }
     if ($NoCache)       { $pyArgs += "--no-cache" }
     if ($Threads -gt 0) { $pyArgs += @("--threads", "$Threads") }
+    if ($ImageFormat) {
+        if ($ImageFormat -notin @('jpeg', 'png')) {
+            throw "Неизвестный формат -ImageFormat '$ImageFormat' (ожидается: jpeg, png)"
+        }
+        $pyArgs += @("--image-format", $ImageFormat)
+    }
+    if ($ImageQuality -gt 0)  { $pyArgs += @("--image-quality", "$ImageQuality") }
+    if ($ImageMaxSide -gt 0)  { $pyArgs += @("--image-max-side", "$ImageMaxSide") }
     if ($OcrLang)       { $pyArgs += @("--ocr-lang", $OcrLang) }
     if ($OcrEngine) {
         if ($OcrEngine -notin @('tesseract','easyocr','rapidocr')) {

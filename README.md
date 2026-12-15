@@ -1,6 +1,6 @@
-# Конвертер документов для Windows (`Converter Unified v7.9.21`)
+# Конвертер документов для Windows (`Converter Unified v7.9.22`)
 
-> **Android 7.9.21:** отдельный нативный проект доступен в [`android/`](android/). Android-приложение и [`руководство Android 7.9.21`](android/README.md) синхронизированы с основной версией; добавлены пакетные операции JPEG/PNG. Android сохраняет основные сценарии PDF, Markdown и OCR, но не заменяет Windows-версию полностью: в частности, не использует Microsoft Word COM и не читает бинарный `.doc`.
+> **Android 7.9.22:** отдельный нативный проект доступен в [`android/`](android/). Android-приложение и [`руководство Android 7.9.22`](android/README.md) синхронизированы с основной версией; добавлены пакетные операции JPEG/PNG. Android сохраняет основные сценарии PDF, Markdown и OCR, но не заменяет Windows-версию полностью: в частности, не использует Microsoft Word COM и не читает бинарный `.doc`.
 
 **Готовый `.exe` (Python не нужен):** доступны три варианта сборки:
 - **`ConverterUnified-native.exe`** *(**~4.0–4.3 МБ** один файл, старт **~0.1 с**, рекомендуется)* — нативное Windows-приложение на C# (`.NET Framework 4.8` WinForms + CLI, исходники в `native/`) со встроенным Google Chrome `pdfium.dll`, нативными галочками и **перетаскиванием (Drag-and-Drop)** файлов/папок прямо в окно. Собирается за 3 секунды встроенным в Windows `csc.exe` (без Visual Studio и Python): `.\native\build-native.ps1`. Вариант `-SkipPdfium` весит **~120 КБ**.
@@ -19,7 +19,7 @@
 - **Для OCR (распознавания сканов)** при необходимости запустите `.\setup-ocr.ps1` (приложен в релизе). Для текстовых документов Tesseract не нужен.
 - **Локальная сборка `.exe` на Windows** (если не используется GitHub Actions):
   - только нативный ~4 МБ C# `.exe` (Python не нужен): `.\native\build-native.ps1` или `.\scripts\build-windows.ps1 -Mode native`
-  - все 3 сборки + unit/smoke/parity-проверки + бенчмарк: `.\scripts\build-windows.ps1 -InstallDeps -Benchmark` (добавьте `-PublishTag v7.9.21` для публикации в Releases). Полный режим включает проверку темы WinForms и семантическое сравнение Python/native CLI.
+  - все 3 сборки + unit/smoke/parity-проверки + бенчмарк: `.\scripts\build-windows.ps1 -InstallDeps -Benchmark` (добавьте `-PublishTag v7.9.22` для публикации в Releases). Полный режим включает проверку темы WinForms и семантическое сравнение Python/native CLI.
   - тестовые зависимости: `pip install -r requirements-test.txt`; для сборки Python EXE: `pip install -r requirements-build.txt`. В скрипте сборки их устанавливает `-InstallDeps`.
   - опциональные тяжёлые Python-пакеты (`numpy`, `opencv-python-headless`, `markitdown`, `python-docx`): `pip install -r requirements-extra.txt` (и `-IncludeExtras` для PyInstaller).
 - **Бенчмарк качества OCR (CER / WER / мс на страницу):** `python benchmarks/ocr_benchmark.py` (подробнее — `benchmarks/README.md`).
@@ -76,9 +76,12 @@ python converter_unified.py --auto --mode word --word-mode normal "D:\Догов
 
 - JPEG: качество по шкале 1–100 (по умолчанию 85). При конвертации прозрачные области JPEG заполняются белым.
 - PNG: оптимизация без потерь; уменьшение размера не гарантируется. При сжатии копия сохраняется только если она меньше исходной.
-- Ориентация EXIF нормализуется; EXIF/GPS-метаданные не копируются. ICC-профиль сохраняется там, где это поддерживает графический движок.
+- Уменьшение размера: длинная сторона, проценты (1–100) или ширина/высота в пикселях; пропорции сохраняются, маленькие изображения не увеличиваются.
+- Шаблон имени результата (без расширения): `*` — исходное имя, `$P` — папка, `$Y $M $D $H $N $S` — дата/время (EXIF съёмки, иначе время изменения файла), `#` — номер (например `##` → `01`, нумерация с выбранного начального значения). Пример: `foto_$Y$M$D_###`. Оригиналы не переименовываются — шаблон задаёт имя только новой копии.
+- Водяной знак: текст (Python и native — также PNG-логотип; Android — текст), позиция из девяти (tl…br), прозрачность 0–100 %, масштаб; по умолчанию размер 4 % меньшей стороны.
+- Ориентация EXIF нормализуется; EXIF/GPS-метаданные не копируются. ICC-профиль сохраняется там, где это поддерживает графический движок. Новый DPI можно задать для JPEG/PNG (24–1200).
 - Для защиты памяти принимаются изображения до 50 мегапикселей в Python, 40 мегапикселей в Windows native и 20 мегапикселей на Android.
-- Для Python CLI: `--mode image-compress` или `--mode image-convert --image-format jpeg|png --image-quality 85`. Например: `python converter_unified.py --auto --mode image-convert --image-format jpeg "D:\Фото"`.
+- Для Python CLI: `--mode image-compress` или `--mode image-convert --image-format jpeg|png --image-quality 85`; дополнительные ключи `--image-max-side`, `--image-percent`, `--image-width`, `--image-height`, `--image-name-template`, `--image-start-number`, `--image-dpi`, `--image-watermark-text`, `--image-watermark-file`, `--image-watermark-position`, `--image-watermark-opacity`, `--image-watermark-scale`, `--keep-tree`, `--report`. Например: `python converter_unified.py --auto --mode image-convert --image-format jpeg --image-max-side 1920 --image-name-template "foto_$Y$M$D_###" "D:\Фото"`.
 
 WebP, TIFF, BMP, HEIC, AVIF и SVG пока не входят в общий поддерживаемый набор.
 

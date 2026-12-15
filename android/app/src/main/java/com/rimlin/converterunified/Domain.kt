@@ -66,12 +66,21 @@ data class ConversionSettings(
     val mergeName: String = "PDF_объединённый",
     val stampText: String = "",
     val imageFormat: String = "jpeg",
-    val imageQuality: Int = 85
+    val imageQuality: Int = 85,
+    val imageResizeMode: String = "none",
+    val imageResizeValue: Int = 0,
+    val imageNameTemplate: String = "",
+    val imageStartNumber: Int = 1,
+    val imageWatermarkText: String = "",
+    val imageWatermarkPosition: String = "br",
+    val imageWatermarkOpacity: Int = 60
 ) {
     fun cacheFingerprint(): String = listOf(
         mode.name, wordMode.name, dpi, jpegQuality, grayscale,
         rotationDegrees, artifactStrength, scanRules, ocrLanguage,
-        forceOcr, smartOcr, preprocessOcr, cleanMarkdown, imageFormat, imageQuality
+        forceOcr, smartOcr, preprocessOcr, cleanMarkdown, imageFormat, imageQuality,
+        imageResizeMode, imageResizeValue, imageNameTemplate, imageStartNumber,
+        imageWatermarkText, imageWatermarkPosition, imageWatermarkOpacity
     ).joinToString("|")
 }
 
