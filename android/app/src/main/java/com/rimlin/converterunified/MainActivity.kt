@@ -101,6 +101,13 @@ class MainActivity : Activity() {
     private var stampText = ""
     private var imageFormat = "jpeg"
     private var imageQuality = 85
+    private var imageResizeMode = "none"
+    private var imageResizeValue = 0
+    private var imageNameTemplate = ""
+    private var imageStartNumber = 1
+    private var imageWatermarkText = ""
+    private var imageWatermarkPosition = "br"
+    private var imageWatermarkOpacity = 60
     private var filterCompatible = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -471,6 +478,46 @@ class MainActivity : Activity() {
                         imageQuality = it; saveOptions()
                     }
                 }
+                val resizeModes = listOf("none", "max_side", "percent", "width", "height")
+                val resizeLabels = listOf("Не менять", "Длинная сторона (px)", "Проценты (%)", "Ширина (px)", "Высота (px)")
+                optionsCard.addView(labelText("Уменьшить размер"), verticalGapParams(dp(10)))
+                optionsCard.addView(spinner(resizeLabels, resizeModes.indexOf(imageResizeMode).coerceAtLeast(0)) { index ->
+                    imageResizeMode = resizeModes[index]
+                    saveOptions()
+                    renderModeOptions()
+                }, verticalGapParams(dp(5)))
+                if (imageResizeMode != "none") {
+                    val maxResize = if (imageResizeMode == "percent") 100 else 100000
+                    addSeekBar(optionsCard, "Размер", 1, maxResize, imageResizeValue.coerceIn(1, maxResize)) {
+                        imageResizeValue = it; saveOptions()
+                    }
+                }
+                optionsCard.addView(labelText("Шаблон имени (без расширения)"), verticalGapParams(dp(10)))
+                val templateField = editField("* имя, \$Y \$M \$D \$H \$N \$S дата, # номер (\$P на Android пусто)", imageNameTemplate).apply {
+                    addTextChangedListener(simpleWatcher { imageNameTemplate = it })
+                }
+                optionsCard.addView(templateField, verticalGapParams(dp(5)))
+                if (imageNameTemplate.isNotBlank()) {
+                    optionsCard.addView(labelText("Начальный номер для #"), verticalGapParams(dp(8)))
+                    addSeekBar(optionsCard, "Номер", 0, 999, imageStartNumber.coerceIn(0, 999)) {
+                        imageStartNumber = it; saveOptions()
+                    }
+                }
+                optionsCard.addView(labelText("Водяной знак (текст, необязательно)"), verticalGapParams(dp(10)))
+                val watermarkField = editField("Например: © 2026", imageWatermarkText).apply {
+                    addTextChangedListener(simpleWatcher { imageWatermarkText = it })
+                }
+                optionsCard.addView(watermarkField, verticalGapParams(dp(5)))
+                if (imageWatermarkText.isNotBlank()) {
+                    val positions = listOf("tl", "tc", "tr", "ml", "mc", "mr", "bl", "bc", "br")
+                    optionsCard.addView(labelText("Позиция водяного знака"), verticalGapParams(dp(8)))
+                    optionsCard.addView(spinner(positions, positions.indexOf(imageWatermarkPosition).coerceAtLeast(0)) {
+                        imageWatermarkPosition = positions[it]; saveOptions()
+                    }, verticalGapParams(dp(5)))
+                    addSeekBar(optionsCard, "Прозрачность водяного знака", 0, 100, imageWatermarkOpacity) {
+                        imageWatermarkOpacity = it; saveOptions()
+                    }
+                }
                 optionsCard.addView(bodyText("Поддерживаются JPEG и PNG. Для JPEG качество влияет на размер и детализацию; PNG сохраняется без потерь, уменьшение размера не гарантируется. Прозрачность при JPEG заменяется белым фоном. EXIF/GPS-метаданные не копируются, ориентация исправляется. Оригинал не изменяется."), verticalGapParams(dp(8)))
             }
             ConversionMode.MARKDOWN -> {
@@ -770,6 +817,9 @@ class MainActivity : Activity() {
                     success++
                 } else {
                     val engine = ConversionEngine(applicationContext)
+                    val imageOrder = if (settings.mode == ConversionMode.IMAGE_COMPRESS || settings.mode == ConversionMode.IMAGE_CONVERT) {
+                        compatible.sortedBy { it.name.lowercase(Locale.ROOT) }.map { it.id }.withIndex().associate { it.value to it.index }
+                    } else emptyMap()
                     compatible.forEachIndexed { index, item ->
                         if (cancelled.get()) throw InterruptedException("Обработка отменена")
                         updateProgress(index, compatible.size, "Обработка ${item.name}")
@@ -781,7 +831,8 @@ class MainActivity : Activity() {
                             } else null
                             val generated = engine.processSingle(
                                 input, item.name, settings, itemDir, sourceText,
-                                { cancelled.get() }, { message -> postLog(message) }
+                                { cancelled.get() }, { message -> postLog(message) },
+                                imageOrder[item.id] ?: 0
                             )
                             if (generated.isEmpty()) skipped++ else {
                                 generated.forEach(::saveGenerated)
@@ -875,7 +926,14 @@ class MainActivity : Activity() {
         mergeName = mergeName,
         stampText = stampText,
         imageFormat = imageFormat,
-        imageQuality = imageQuality
+        imageQuality = imageQuality,
+        imageResizeMode = imageResizeMode,
+        imageResizeValue = imageResizeValue,
+        imageNameTemplate = imageNameTemplate,
+        imageStartNumber = imageStartNumber,
+        imageWatermarkText = imageWatermarkText,
+        imageWatermarkPosition = imageWatermarkPosition,
+        imageWatermarkOpacity = imageWatermarkOpacity
     )
 
     private fun downloadOcrModels() {
@@ -1162,6 +1220,13 @@ class MainActivity : Activity() {
                 .putString("stamp_text", stampText)
                 .putString("image_format", imageFormat)
                 .putInt("image_quality", imageQuality)
+                .putString("image_resize_mode", imageResizeMode)
+                .putInt("image_resize_value", imageResizeValue)
+                .putString("image_name_template", imageNameTemplate)
+                .putInt("image_start_number", imageStartNumber)
+                .putString("image_watermark_text", imageWatermarkText)
+                .putString("image_watermark_position", imageWatermarkPosition)
+                .putInt("image_watermark_opacity", imageWatermarkOpacity)
                 .putBoolean("filter_compatible", filterCompatible)
                 .apply()
         } catch (_: Exception) { }
@@ -1190,6 +1255,13 @@ class MainActivity : Activity() {
                 .putString("stamp_text", stampText)
                 .putString("image_format", imageFormat)
                 .putInt("image_quality", imageQuality)
+                .putString("image_resize_mode", imageResizeMode)
+                .putInt("image_resize_value", imageResizeValue)
+                .putString("image_name_template", imageNameTemplate)
+                .putInt("image_start_number", imageStartNumber)
+                .putString("image_watermark_text", imageWatermarkText)
+                .putString("image_watermark_position", imageWatermarkPosition)
+                .putInt("image_watermark_opacity", imageWatermarkOpacity)
                 .putBoolean("filter_compatible", filterCompatible)
                 .apply()
         } catch (_: Exception) { }
@@ -1233,6 +1305,15 @@ class MainActivity : Activity() {
             stampText = preferences.getString("stamp_text", "") ?: ""
             imageFormat = preferences.getString("image_format", "jpeg")?.lowercase()?.takeIf { it in setOf("jpeg", "png") } ?: "jpeg"
             imageQuality = preferences.getInt("image_quality", 85).coerceIn(1, 100)
+            imageResizeMode = preferences.getString("image_resize_mode", "none")
+                ?.takeIf { it in setOf("none", "max_side", "percent", "width", "height") } ?: "none"
+            imageResizeValue = preferences.getInt("image_resize_value", 0).coerceIn(0, 100000)
+            imageNameTemplate = preferences.getString("image_name_template", "") ?: ""
+            imageStartNumber = preferences.getInt("image_start_number", 1).coerceIn(0, 999999)
+            imageWatermarkText = preferences.getString("image_watermark_text", "") ?: ""
+            imageWatermarkPosition = preferences.getString("image_watermark_position", "br")
+                ?.takeIf { it in setOf("tl", "tc", "tr", "ml", "mc", "mr", "bl", "bc", "br") } ?: "br"
+            imageWatermarkOpacity = preferences.getInt("image_watermark_opacity", 60).coerceIn(0, 100)
             filterCompatible = preferences.getBoolean("filter_compatible", true)
             compatibleOnly.isChecked = filterCompatible
             if (outputTreeUri != null) outputFolderLabel.text = "Сохранять в выбранную папку"

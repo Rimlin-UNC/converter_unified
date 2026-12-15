@@ -146,9 +146,23 @@ namespace ConverterUnified
                 : null;
             string paramsHash = opts.ComputeParamsHash();
 
+            bool isImageMode = (opts.Mode == "image-compress" || opts.Mode == "image-convert");
+            Dictionary<string, int> imageSequence = null;
+            if (isImageMode)
+            {
+                // Детерминированная нумерация по алфавиту (как в Python-версии), независимо от потоков
+                List<string> sortedPaths = new List<string>();
+                for (int i = 0; i < compatible.Count; i++) sortedPaths.Add(compatible[i].FullPath);
+                sortedPaths.Sort(delegate(string a, string b)
+                {
+                    return string.Compare(a, b, StringComparison.OrdinalIgnoreCase);
+                });
+                imageSequence = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < sortedPaths.Count; i++) imageSequence[sortedPaths[i]] = i;
+            }
+
             bool isWordMode = (opts.Mode == "word");
-            int workerCount = (isWordMode || opts.Mode == "pdfdocx" || opts.Mode == "pdfxlsx" ||
-                opts.Mode == "image-compress" || opts.Mode == "image-convert")
+            int workerCount = (isWordMode || opts.Mode == "pdfdocx" || opts.Mode == "pdfxlsx")
                 ? 1
                 : Math.Max(1, Math.Min(Math.Min(8, compatible.Count), Math.Max(1, opts.Threads)));
 
@@ -176,7 +190,7 @@ namespace ConverterUnified
                             }
                             ProcessOneIndexed(
                                 compatible[i], i, compatible.Count, opts, commonBaseDir,
-                                cache, paramsHash, wordSession,
+                                cache, paramsHash, wordSession, imageSequence,
                                 isCancelled, waitIfPaused, safeLog, onProgress, onItemStatus,
                                 stats, batchWatch, null);
                         }
@@ -196,7 +210,7 @@ namespace ConverterUnified
                     }
                     ProcessOneIndexed(
                         compatible[i], i, compatible.Count, opts, commonBaseDir,
-                        cache, paramsHash, null,
+                        cache, paramsHash, null, imageSequence,
                         isCancelled, waitIfPaused, safeLog, onProgress, onItemStatus,
                         stats, batchWatch, null);
                 }
@@ -224,7 +238,7 @@ namespace ConverterUnified
 
                             ProcessOneIndexed(
                                 compatible[idx], idx, compatible.Count, opts, commonBaseDir,
-                                cache, paramsHash, null,
+                                cache, paramsHash, null, imageSequence,
                                 isCancelled, waitIfPaused, safeLog,
                                 delegate(int c, int t, string label)
                                 {
@@ -292,6 +306,7 @@ namespace ConverterUnified
             ConversionCache cache,
             string paramsHash,
             WordComSession wordSession,
+            Dictionary<string, int> imageSequence,
             Func<bool> isCancelled,
             Action waitIfPaused,
             Action<string> log,
@@ -332,9 +347,11 @@ namespace ConverterUnified
                     return;
                 }
 
+                int sequenceIndex = 0;
+                if (imageSequence != null) imageSequence.TryGetValue(item.FullPath, out sequenceIndex);
                 int pagesProcessed;
                 string outPath = ProcessSingleItem(
-                    item, opts, commonBaseDir, wordSession, isCancelled, waitIfPaused, log,
+                    item, opts, commonBaseDir, wordSession, sequenceIndex, isCancelled, waitIfPaused, log,
                     delegate(int pgDone, int pgTotal)
                     {
                         if (pgTotal >= 10 && (pgDone == 1 || pgDone % 10 == 0 || pgDone == pgTotal))
@@ -451,6 +468,7 @@ namespace ConverterUnified
             BatchOptions opts,
             string commonBaseDir,
             WordComSession wordSession,
+            int sequenceIndex,
             Func<bool> isCancelled,
             Action waitIfPaused,
             Action<string> log,
@@ -505,8 +523,9 @@ namespace ConverterUnified
                 if (isCancelled()) throw new OperationCanceledException("Обработка отменена.");
                 long inputBytes;
                 long outputBytes;
-                string imagePath = ImageProcessor.Process(item.FullPath, opts.Mode, opts.ImageFormat,
-                    opts.ImageQuality, outDir, true, isCancelled, out inputBytes, out outputBytes);
+                // Изображения всегда пишутся с уникальным именем (_1, _2...), как в Python-версии.
+                string imagePath = ImageProcessor.Process(item.FullPath, opts, outDir, true,
+                    sequenceIndex, isCancelled, out inputBytes, out outputBytes);
                 if (string.IsNullOrEmpty(imagePath))
                 {
                     log("   [ИНФО] Экономии нет; копия не создана.");

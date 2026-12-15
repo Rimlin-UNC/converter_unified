@@ -230,6 +230,31 @@ def _path_key(path):
         return os.path.normcase(os.path.abspath(str(path)))
 
 
+def _common_dir(paths):
+    """Общий родительский каталог для группы путей (или None)."""
+    cleaned = [str(Path(item)) for item in paths if item]
+    if not cleaned:
+        return None
+    try:
+        return os.path.commonpath(cleaned)
+    except ValueError:
+        return None
+
+
+def _image_output_dir_for(source, output_root, root_for_tree, keep_tree):
+    """Каталог результата для одного изображения (с учётом -o и --keep-tree)."""
+    if not output_root:
+        return None
+    out = Path(output_root)
+    if not keep_tree or not root_for_tree:
+        return out
+    try:
+        rel = Path(source).resolve().parent.relative_to(Path(root_for_tree).resolve())
+    except (ValueError, OSError):
+        return out
+    return out / rel if str(rel) not in ("", ".") else out
+
+
 @dataclass
 class FileEntry:
     path: Path
@@ -242,6 +267,7 @@ class FileEntry:
     is_scan_artifact: bool = False
     checked: bool = True
     pdf_assessment: str = ""
+    source_root: str = ""
 
     @property
     def name(self):
@@ -420,6 +446,7 @@ def scan_input_paths(raw_paths):
                         is_compressed_artifact=cu.is_compressed_pdf(f),
                         is_scan_artifact=False,
                         checked=True,
+                        source_root=str(p),
                     )
                 )
             for bad_dir in access_errors[:5]:
@@ -852,12 +879,21 @@ class ConverterApp:
         self.grayscale_var = tk.BooleanVar(value=False)
 
         self.only_compatible_var = tk.BooleanVar(value=False)
+        self.keep_tree_var = tk.BooleanVar(value=False)
+        self.save_report_var = tk.BooleanVar(value=False)
         self.filter_var = tk.StringVar(value="")
 
         self.dpi_var = tk.StringVar(value="100")
         self.quality_var = tk.StringVar(value="50")
         self.image_quality_var = tk.StringVar(value="85")
         self.image_format_var = tk.StringVar(value="jpeg")
+        self.image_resize_mode_var = tk.StringVar(value="none")
+        self.image_resize_value_var = tk.StringVar(value="")
+        self.image_name_template_var = tk.StringVar(value="")
+        self.image_start_number_var = tk.StringVar(value="1")
+        self.image_watermark_text_var = tk.StringVar(value="")
+        self.image_watermark_pos_var = tk.StringVar(value="br")
+        self.image_watermark_opacity_var = tk.StringVar(value="60")
         self.rotation_var = tk.StringVar(value="0")
         self.artifact_var = tk.StringVar(value="0")
         self.rules_var = tk.StringVar(value="")
@@ -890,6 +926,10 @@ class ConverterApp:
             self.artifact_var,
             self.grayscale_var,
             self.rules_var,
+            self.image_format_var,
+            self.image_quality_var,
+            self.image_resize_mode_var,
+            self.image_resize_value_var,
         ):
             if hasattr(_v, "trace_add"):
                 _v.trace_add("write", lambda *_a: self._update_size_estimate())
@@ -1293,6 +1333,38 @@ class ConverterApp:
         self.params_col.columnconfigure(1, weight=1)
         self.params_col.columnconfigure(3, weight=1)
 
+        # ---- 2a. Папка сохранения результата ----
+        out_row = ttk.Frame(opts_card, style="Card.TFrame")
+        out_row.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        out_row.columnconfigure(1, weight=1)
+        ttk.Label(
+            out_row, text="Папка сохранения (пусто = рядом с исходником):", style="Card.TLabel"
+        ).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self.output_dir_var = tk.StringVar(value="")
+        ttk.Entry(out_row, textvariable=self.output_dir_var).grid(
+            row=0, column=1, sticky="ew"
+        )
+        self.btn_browse_output = ttk.Button(
+            out_row, text="Обзор…", command=self._pick_output_dir
+        )
+        self.btn_browse_output.grid(row=0, column=2, padx=(8, 0))
+        ttk.Button(
+            out_row, text="Сбросить", command=lambda: self.output_dir_var.set("")
+        ).grid(row=0, column=3, padx=(6, 0))
+        ttk.Checkbutton(
+            out_row, text="Сохранять структуру подпапок", variable=self.keep_tree_var,
+            style="Card.TCheckbutton",
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ttk.Checkbutton(
+            out_row, text="Сохранить CSV-отчёт после обработки изображений",
+            variable=self.save_report_var, style="Card.TCheckbutton",
+        ).grid(row=1, column=2, columnspan=2, sticky="w", padx=(16, 0), pady=(6, 0))
+        ttk.Label(
+            out_row,
+            text="Применяется к режимам изображений (и другим режимам, которые пишут результат в папку).",
+            style="CardMuted.TLabel",
+        ).grid(row=2, column=0, columnspan=4, sticky="w", pady=(2, 0))
+
         # ---- 2b. Живой прогноз итогового размера ----
         est_bar = tk.Frame(
             opts_card,
@@ -1508,6 +1580,20 @@ class ConverterApp:
             rot = abs(self._safe_float(self.rotation_var.get(), 0.0, -15.0, 15.0))
             gray = bool(self.grayscale_var.get())
             checked_items = [e for e in self.model.entries if e.checked]
+            image_resize = None
+            resize_mode = self.image_resize_mode_var.get().strip() or "none"
+            resize_raw = self.image_resize_value_var.get().strip()
+            if resize_mode != "none" and resize_raw:
+                try:
+                    resize_value = int(resize_raw)
+                    if resize_value > 0:
+                        image_resize = {resize_mode: resize_value, "no_upscale": True}
+                except ValueError:
+                    image_resize = None
+            try:
+                image_quality = int(self.image_quality_var.get().strip() or "85")
+            except ValueError:
+                image_quality = 85
             est = _rtp.estimate_batch_size(
                 checked_items,
                 mode=mode,
@@ -1519,6 +1605,9 @@ class ConverterApp:
                 rotate_deg=rot,
                 meta_cache=self._meta_cache,
                 engine="python",
+                image_format=self.image_format_var.get(),
+                image_quality=image_quality,
+                image_resize=image_resize,
             )
             self.estimate_headline_var.set(tk_safe(est["headline"]))
             self.estimate_detail_var.set(tk_safe(est["detail"]))
@@ -1716,27 +1805,99 @@ class ConverterApp:
         ).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
 
         if mode in ("image-compress", "image-convert"):
+            row = 1
             if mode == "image-convert":
                 ttk.Label(self.params_col, text="Выходной формат:", style="Card.TLabel").grid(
-                    row=1, column=0, sticky="w", padx=(0, 8), pady=4
+                    row=row, column=0, sticky="w", padx=(0, 8), pady=4
                 )
                 ttk.Combobox(
                     self.params_col, textvariable=self.image_format_var,
                     values=("jpeg", "png"), state="readonly", width=12,
-                ).grid(row=1, column=1, sticky="w", pady=4)
+                ).grid(row=row, column=1, sticky="w", pady=4)
+                row += 1
             ttk.Label(self.params_col, text="Качество JPEG (1–100; PNG без потерь):", style="Card.TLabel").grid(
-                row=2, column=0, sticky="w", padx=(0, 8), pady=4
+                row=row, column=0, sticky="w", padx=(0, 8), pady=4
             )
             ttk.Spinbox(
                 self.params_col, from_=1, to=100, textvariable=self.image_quality_var,
                 width=8,
-            ).grid(row=2, column=1, sticky="w", pady=4)
+            ).grid(row=row, column=1, sticky="w", pady=4)
+            row += 1
+
+            ttk.Label(self.params_col, text="Уменьшить размер:", style="Card.TLabel").grid(
+                row=row, column=0, sticky="w", padx=(0, 8), pady=4
+            )
+            resize_box = ttk.Frame(self.params_col, style="Card.TFrame")
+            resize_box.grid(row=row, column=1, columnspan=3, sticky="w", pady=4)
+            ttk.Combobox(
+                resize_box, textvariable=self.image_resize_mode_var, state="readonly", width=18,
+                values=("none", "max_side", "percent", "width", "height"),
+            ).pack(side="left")
+            ttk.Spinbox(
+                resize_box, from_=1, to=100000, textvariable=self.image_resize_value_var,
+                width=8,
+            ).pack(side="left", padx=(8, 0))
+            ttk.Label(
+                self.params_col,
+                text=("Режимы: none — без изменения; max_side — длинная сторона в px; "
+                      "percent — проценты (1–100); width / height — сторона в px с сохранением пропорций. "
+                      "Маленькие изображения не увеличиваются."),
+                style="CardMuted.TLabel", wraplength=500, justify="left",
+            ).grid(row=row + 1, column=0, columnspan=4, sticky="w", pady=(0, 2))
+            row += 2
+
+            ttk.Label(self.params_col, text="Шаблон имени (без расширения):", style="Card.TLabel").grid(
+                row=row, column=0, sticky="w", padx=(0, 8), pady=4
+            )
+            ttk.Entry(
+                self.params_col, textvariable=self.image_name_template_var, width=28,
+            ).grid(row=row, column=1, sticky="we", pady=4)
+            ttk.Label(self.params_col, text="Начальный №:", style="Card.TLabel").grid(
+                row=row, column=2, sticky="e", padx=(8, 6), pady=4
+            )
+            ttk.Spinbox(
+                self.params_col, from_=0, to=999999, textvariable=self.image_start_number_var,
+                width=7,
+            ).grid(row=row, column=3, sticky="w", pady=4)
+            row += 1
+            ttk.Label(
+                self.params_col,
+                text=("Токены шаблона: * — исходное имя, $P — папка, $Y $M $D $H $N $S — дата/время "
+                      "(EXIF съёмки, иначе изменение файла), # — номер (## = 01). "
+                      "Пустой шаблон — стандартные имена (_сжатый / _jpg / _png). Оригиналы не переименовываются."),
+                style="CardMuted.TLabel", wraplength=500, justify="left",
+            ).grid(row=row, column=0, columnspan=4, sticky="w", pady=(0, 2))
+            row += 1
+
+            ttk.Label(self.params_col, text="Водяной знак (текст):", style="Card.TLabel").grid(
+                row=row, column=0, sticky="w", padx=(0, 8), pady=4
+            )
+            ttk.Entry(
+                self.params_col, textvariable=self.image_watermark_text_var, width=24,
+            ).grid(row=row, column=1, sticky="we", pady=4)
+            ttk.Label(self.params_col, text="Позиция:", style="Card.TLabel").grid(
+                row=row, column=2, sticky="e", padx=(8, 6), pady=4
+            )
+            ttk.Combobox(
+                self.params_col, textvariable=self.image_watermark_pos_var, state="readonly",
+                width=6, values=cu.IMAGE_WATERMARK_POSITIONS,
+            ).grid(row=row, column=3, sticky="w", pady=4)
+            row += 1
+            ttk.Label(self.params_col, text="Прозрачность водяного знака (%):", style="Card.TLabel").grid(
+                row=row, column=0, sticky="w", padx=(0, 8), pady=4
+            )
+            ttk.Spinbox(
+                self.params_col, from_=0, to=100, textvariable=self.image_watermark_opacity_var,
+                width=8,
+            ).grid(row=row, column=1, sticky="w", pady=4)
+            row += 1
+
             ttk.Label(
                 self.params_col,
                 text=("Для PNG применяется оптимизация без потерь; уменьшение размера не гарантируется. "
                       "Оригиналы сохраняются. Прозрачность при JPEG заменяется белым фоном."),
                 style="CardMuted.TLabel", wraplength=500, justify="left",
-            ).grid(row=3, column=0, columnspan=4, sticky="w", pady=(6, 0))
+            ).grid(row=row, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
         elif mode == "md":
             ttk.Label(self.params_col, text="OCR-движок:", style="Card.TLabel").grid(
@@ -2271,6 +2432,15 @@ class ConverterApp:
         if folder:
             self.add_paths([folder])
 
+    def _pick_output_dir(self):
+        from tkinter import filedialog
+        folder = filedialog.askdirectory(
+            parent=self.root,
+            title="Выберите папку для сохранения результатов",
+        )
+        if folder:
+            self.output_dir_var.set(folder)
+
     def _remove_selected(self):
         if self._running:
             return
@@ -2518,6 +2688,55 @@ class ConverterApp:
                 raise ValueError
         except ValueError as exc:
             raise ValueError("Качество JPEG для изображений должно быть от 1 до 100.") from exc
+
+        image_resize = None
+        resize_mode = self.image_resize_mode_var.get().strip() or "none"
+        resize_raw = self.image_resize_value_var.get().strip()
+        if resize_mode != "none" and resize_raw:
+            try:
+                resize_value = int(resize_raw)
+            except ValueError as exc:
+                raise ValueError(
+                    "Размер изображения должен быть целым числом (длинная сторона в px или %)."
+                ) from exc
+            if resize_value < 1:
+                raise ValueError("Размер изображения должен быть больше нуля.")
+            if resize_mode == "percent":
+                if resize_value > 100:
+                    raise ValueError("Процент масштаба должен быть от 1 до 100.")
+                image_resize = {"percent": resize_value, "no_upscale": True}
+            elif resize_mode == "max_side":
+                image_resize = {"max_side": resize_value, "no_upscale": True}
+            elif resize_mode == "width":
+                image_resize = {"width": resize_value, "no_upscale": True}
+            elif resize_mode == "height":
+                image_resize = {"height": resize_value, "no_upscale": True}
+
+        name_template = self.image_name_template_var.get().strip() or None
+        try:
+            image_start_number = int(self.image_start_number_var.get().strip() or "1")
+            if image_start_number < 0:
+                raise ValueError
+        except ValueError as exc:
+            raise ValueError("Начальный номер для шаблона имени должен быть целым числом ≥ 0.") from exc
+
+        wm_text = self.image_watermark_text_var.get().strip()
+        wm_pos = self.image_watermark_pos_var.get().strip() or "br"
+        if wm_pos not in cu.IMAGE_WATERMARK_POSITIONS:
+            wm_pos = "br"
+        try:
+            wm_opacity = int(self.image_watermark_opacity_var.get().strip() or "60")
+            if not (0 <= wm_opacity <= 100):
+                raise ValueError
+        except ValueError as exc:
+            raise ValueError("Прозрачность водяного знака должна быть от 0 до 100.") from exc
+        watermark = None
+        if wm_text:
+            watermark = {
+                "text": wm_text,
+                "position": wm_pos,
+                "opacity": wm_opacity,
+            }
         rules_raw = self.rules_var.get().strip()
         rules = (
             cu.parse_rules(rules_raw)
@@ -2531,6 +2750,13 @@ class ConverterApp:
             "quality": quality,
             "image_quality": image_quality,
             "image_format": self.image_format_var.get(),
+            "image_resize": image_resize,
+            "image_name_template": name_template,
+            "image_start_number": image_start_number,
+            "image_watermark": watermark,
+            "output_dir": self.output_dir_var.get().strip() or None,
+            "keep_tree": bool(self.keep_tree_var.get()),
+            "save_report": bool(self.save_report_var.get()),
             "grayscale": self.grayscale_var.get(),
             "ocr_engine": self.ocr_engine_var.get(),
             "ocr_lang": self.ocr_lang_var.get().strip() or cu.OCR_LANG_DEFAULT,
@@ -2656,6 +2882,24 @@ class ConverterApp:
                 f"{stats['checked_incompatible']}"
             )
 
+        if params.get("save_report") and params["mode"] in ("image-compress", "image-convert"):
+            from tkinter import filedialog
+            default_name = f"converter_report_{time.strftime('%Y%m%d_%H%M%S')}.csv"
+            initial_dir = params.get("output_dir") or ""
+            chosen = filedialog.asksaveasfilename(
+                parent=self.root,
+                title="Куда сохранить CSV-отчёт",
+                defaultextension=".csv",
+                initialfile=default_name,
+                initialdir=initial_dir or None,
+                filetypes=[("CSV", "*.csv")],
+            )
+            if not chosen:
+                self._append_log("⚠️  Сохранение CSV-отчёта отменено — обработка запускается без отчёта.")
+                params["report_path"] = None
+            else:
+                params["report_path"] = chosen
+
         self._cancel_event.clear()
         self._run_started = time.monotonic()
         self._run_errors = 0
@@ -2730,21 +2974,52 @@ class ConverterApp:
             if mode in ("image-compress", "image-convert"):
                 started = time.monotonic()
                 success = 0
+                output_root = params.get("output_dir") or None
+                keep_tree = bool(params.get("keep_tree"))
+                resize = params.get("image_resize")
+                watermark = params.get("image_watermark")
+                name_template = params.get("image_name_template")
+                start_number = int(params.get("image_start_number") or 1)
+                image_mode = "compress" if mode == "image-compress" else "convert"
+                order = sorted(range(len(existing_files)), key=lambda i: str(existing_files[i]).lower())
+                sequence_of = {idx: pos for pos, idx in enumerate(order)}
+                root_for_tree = None
+                if output_root and keep_tree:
+                    entry_roots = [
+                        e.source_root for e in self.model.entries
+                        if e.source_root and e.path in set(existing_files)
+                    ]
+                    root_for_tree = _common_dir(entry_roots or [
+                        str(p.parent) for p in existing_files
+                    ])
+                records = {}
                 for index, source in enumerate(existing_files):
                     if self._cancel_event.is_set():
                         break
+                    task_started = time.monotonic()
                     try:
+                        source_dir = _image_output_dir_for(
+                            source, output_root, root_for_tree, keep_tree
+                        )
                         result = cu.process_image(
                             source,
-                            mode="compress" if mode == "image-compress" else "convert",
+                            mode=image_mode,
                             output_format=params["image_format"],
                             quality=params["image_quality"],
+                            output_dir=source_dir,
                             cancel_event=self._cancel_event,
+                            resize=resize,
+                            watermark=watermark,
+                            name_template=name_template,
+                            start_number=start_number,
+                            sequence_index=sequence_of[index],
                         )
+                        output_bytes = result["output_bytes"]
                         if result["output_path"] is None:
                             success += 1
                             log(f"ℹ️  {source.name}: экономии нет, копия не создана.")
                             message = "экономии нет"
+                            record_msg = "экономии нет, копия не создана"
                         else:
                             success += 1
                             detail = (
@@ -2755,6 +3030,15 @@ class ConverterApp:
                             log(f"✅ {source.name} → {result['output_path'].name} "
                                 f"({_rtp.format_compact_size(result['output_bytes'])}; {detail})")
                             message = "готово"
+                            record_msg = result["output_path"].name
+                        records[str(source)] = {
+                            "file": str(source),
+                            "status": "Готово",
+                            "input_bytes": result["input_bytes"],
+                            "output_bytes": output_bytes,
+                            "elapsed": time.monotonic() - task_started,
+                            "message": record_msg,
+                        }
                         ok = True
                     except InterruptedError:
                         break
@@ -2762,7 +3046,25 @@ class ConverterApp:
                         self._run_errors += 1
                         log(f"❌ {source.name}: {exc}")
                         ok, message = False, str(exc)
+                        records[str(source)] = {
+                            "file": str(source),
+                            "status": "Ошибка",
+                            "input_bytes": source.stat().st_size if source.exists() else 0,
+                            "output_bytes": 0,
+                            "elapsed": time.monotonic() - task_started,
+                            "message": str(exc),
+                        }
                     on_progress(index + 1, len(existing_files), ok, source.name, message, False)
+                report_path = params.get("report_path")
+                if report_path and records:
+                    try:
+                        _rtp.write_csv_report(
+                            report_path,
+                            [records[str(f)] for f in existing_files if str(f) in records],
+                        )
+                        log(f"🧾 Отчёт CSV сохранён: {report_path}")
+                    except Exception as exc:
+                        log(f"⚠️  Не удалось сохранить отчёт CSV: {exc}")
                 elapsed = time.monotonic() - started
                 self._ui_queue.put(("done", (len(existing_files), success, 0,
                                            self._cancel_event.is_set(), elapsed)))
