@@ -143,13 +143,12 @@ def draw_python(app_version: str):
     section_card(d, (32, 394, 1148, 635), "Режим и параметры")
     label(d, (52, 438), "РЕЖИМ ОБРАБОТКИ", 12, MUTED, True)
     modes = [
-        ("○  Word / RTF → PDF (скан)", False),
+        ("○  Word / Excel → PDF (скан)", False),
         ("○  PDF → PDF с эффектами скана", False),
         ("○  Сжать PDF без потерь", False),
         ("○  Конвертировать в Markdown", False),
         ("○  PDF → Word / Excel", False),
-        ("◉  Сжать JPEG/PNG", True),
-        ("○  Изменить формат изображения", False),
+        ("◉  Изменить формат изображения", True),
     ]
     y = 458
     for text, selected in modes:
@@ -197,7 +196,7 @@ def draw_native(app_version: str):
 
     # Processing modes; the actual bar is horizontally scrollable
     mode_labels = [
-        ("Word → PDF", False),
+        ("Word / Excel → PDF", False),
         ("PDF → Скан", False),
         ("Сжать PDF", False),
         ("Склеить PDF", False),
@@ -205,7 +204,7 @@ def draw_native(app_version: str):
         ("→ Markdown", False),
         ("PDF → Word", False),
         ("PDF → Excel", False),
-        ("Сжать изображения", True),
+        ("Формат изображения", True),
     ]
     # Кнопки режимов подгоняются по ширине надписи, как в реальной горизонтальной полосе.
     x = 34
