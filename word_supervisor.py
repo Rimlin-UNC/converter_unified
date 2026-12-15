@@ -193,6 +193,7 @@ def supervise_worker(target, args, timeout, cancel_event=None, job_factory=None,
     deadline = time.monotonic() + timeout
     result = None
     claimed = set()
+    pipe_closed = False
     try:
         if job_factory is not None:
             job = job_factory()
@@ -208,10 +209,18 @@ def supervise_worker(target, args, timeout, cancel_event=None, job_factory=None,
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(f"Word превысил тайм-аут {timeout:g} с")
-            if parent.poll(min(0.05, remaining)):
+            try:
+                ready = not pipe_closed and parent.poll(min(0.05, remaining))
+            except (OSError, EOFError):
+                # Windows PeekNamedPipe may raise ERROR_BROKEN_PIPE after a
+                # successful final message, unlike the POSIX EOF-ready behavior.
+                pipe_closed = True
+                ready = False
+            if ready:
                 try:
                     kind, payload = parent.recv()
-                except EOFError:
+                except (OSError, EOFError):
+                    pipe_closed = True
                     if result is None:
                         result = ("error", "Рабочий процесс Word завершился без результата")
                 else:
@@ -226,10 +235,16 @@ def supervise_worker(target, args, timeout, cancel_event=None, job_factory=None,
                         result = (kind, payload)
                     else:
                         raise RuntimeError("Некорректный ответ процесса Word")
+            if pipe_closed and process.is_alive():
+                time.sleep(min(0.01, remaining))
             if not process.is_alive():
                 # Drain its final message on the next iteration if still buffered.
-                if result is None and parent.poll():
-                    continue
+                if result is None and not pipe_closed:
+                    try:
+                        if parent.poll():
+                            continue
+                    except (OSError, EOFError):
+                        pipe_closed = True
                 break
         process.join(timeout=0.1)
         if result is None or result[0] != "ok" or process.exitcode != 0:

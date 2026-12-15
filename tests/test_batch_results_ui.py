@@ -16,9 +16,9 @@ class BatchResultsUiTests(unittest.TestCase):
             files = [root / folder / "same.txt" for folder in ("one", "two")]
             for source in files:
                 source.parent.mkdir()
-                source.write_text("test")
+                source.write_text("test", encoding="utf-8")
             output = files[0].with_suffix(".md")
-            output.write_text("converted")
+            output.write_text("converted", encoding="utf-8")
             records = [
                 {"file": str(files[0]), "status": "Готово", "input_bytes": 4,
                  "output_bytes": 9, "output_path": str(output)},

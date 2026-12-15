@@ -15,8 +15,8 @@ class NativeSupervisorContracts(unittest.TestCase):
             self.assertIn("WordProcessSupervisor.cs", (ROOT / name).read_text(encoding="utf-8-sig"))
 
     def test_parent_owns_job_and_worker_is_gated_before_com(self):
-        supervisor = (ROOT / "native/WordProcessSupervisor.cs").read_text()
-        interop = (ROOT / "native/WordInterop.cs").read_text()
+        supervisor = (ROOT / "native/WordProcessSupervisor.cs").read_text(encoding="utf-8")
+        interop = (ROOT / "native/WordInterop.cs").read_text(encoding="utf-8")
         self.assertIn("UseShellExecute = false", supervisor)
         self.assertIn("info.Basic.Flags = 0x2000", supervisor)
         self.assertIn("baseline.Contains(pid)", supervisor)
@@ -27,9 +27,9 @@ class NativeSupervisorContracts(unittest.TestCase):
         self.assertNotIn("taskkill", supervisor.lower())
 
     def test_real_executable_smoke_includes_supervision(self):
-        smoke = (ROOT / "tests/smoke_exe.py").read_text()
+        smoke = (ROOT / "tests/smoke_exe.py").read_text(encoding="utf-8")
         self.assertIn("--self-test-word-supervisor", smoke)
-        workflow = (ROOT / ".github/workflows/reliability.yml").read_text()
+        workflow = (ROOT / ".github/workflows/reliability.yml").read_text(encoding="utf-8")
         self.assertIn("windows-latest", workflow)
         self.assertIn("--self-test-word-supervisor", workflow)
 

@@ -16,7 +16,7 @@ class GuiJobTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "source.txt"
-            source.write_text("original")
+            source.write_text("original", encoding="utf-8")
             journal = root / "job.cujob"
             cu.run_batch_tasks([("file_md", False, source, 0., 0.)], journal_path=journal,
                                use_cache=False, log_callback=lambda *_: None)

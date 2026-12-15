@@ -49,7 +49,7 @@ class JournalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Исходник изменён"):
             self.run_batch([], resume=True)
         self.assertEqual(set(self.root.iterdir()), before)
-        self.assertEqual(self.source.read_text(), "Modified input")
+        self.assertEqual(self.source.read_text(encoding="utf-8"), "Modified input")
 
     def test_modified_output_is_not_overwritten_and_task_is_repeated(self):
         stats = self.run_batch()
@@ -58,7 +58,7 @@ class JournalTests(unittest.TestCase):
         stats = self.run_batch([], resume=True)
         self.assertEqual(stats["journal_reused"], 0)
         self.assertEqual(stats["success"], 1)
-        self.assertEqual(output.read_text(), "user edited output")
+        self.assertEqual(output.read_text(encoding="utf-8"), "user edited output")
         self.assertNotEqual(stats["records"][0]["output_path"], str(output))
 
     def test_deleted_output_is_repeated(self):
@@ -70,7 +70,7 @@ class JournalTests(unittest.TestCase):
 
     def test_process_crash_preserves_checkpoint_and_releases_writer_lock(self):
         second = self.root / "second.txt"
-        second.write_text("second input")
+        second.write_text("second input", encoding="utf-8")
         code = """
 import os, sys
 from pathlib import Path
@@ -92,13 +92,13 @@ cu.run_batch_tasks(tasks, journal_path=sys.argv[1], threads=1,
         stats = self.run_batch([], resume=True)
         self.assertEqual(stats["success"], 2)
         self.assertEqual(stats["journal_reused"], 1)
-        self.assertTrue(json.loads(self.path.read_text())["finished"])
+        self.assertTrue(json.loads(self.path.read_text(encoding="utf-8"))["finished"])
 
     def test_existing_journal_is_never_overwritten_by_new_job(self):
-        self.path.write_text("private data")
+        self.path.write_text("private data", encoding="utf-8")
         with self.assertRaises(FileExistsError):
             self.run_batch()
-        self.assertEqual(self.path.read_text(), "private data")
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "private data")
 
     def test_writer_lock_prevents_two_runs(self):
         with BatchJournal(self.path):
@@ -116,17 +116,17 @@ cu.run_batch_tasks(tasks, journal_path=sys.argv[1], threads=1,
         self.assertEqual(stats["success"], 0)
         stats = self.run_batch([], resume=True)
         self.assertEqual(stats["success"], 1)
-        self.assertTrue(json.loads(self.path.read_text())["finished"])
+        self.assertTrue(json.loads(self.path.read_text(encoding="utf-8"))["finished"])
 
     def test_corrupt_or_wrong_version_journal_is_refused(self):
-        self.path.write_text("not JSON")
+        self.path.write_text("not JSON", encoding="utf-8")
         with self.assertRaises(ValueError):
             self.run_batch([], resume=True)
         self.path.unlink()
         self.run_batch()
-        data = json.loads(self.path.read_text())
+        data = json.loads(self.path.read_text(encoding="utf-8"))
         data["app_version"] = "0.0.0"
-        self.path.write_text(json.dumps(data))
+        self.path.write_text(json.dumps(data), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Версия"):
             self.run_batch([], resume=True)
 
@@ -148,12 +148,12 @@ cu.run_batch_tasks(tasks, journal_path=sys.argv[1], threads=1,
         with patch.object(BatchJournal, "_write", fail_second):
             with self.assertRaises(OSError):
                 self.run_batch()
-        self.assertFalse(json.loads(self.path.read_text())["finished"])
+        self.assertFalse(json.loads(self.path.read_text(encoding="utf-8"))["finished"])
 
     def test_journal_extension_cannot_be_confused_with_document_output(self):
         with self.assertRaises(ValueError):
             BatchJournal(self.source)
-        self.assertEqual(self.source.read_text(), "Original input")
+        self.assertEqual(self.source.read_text(encoding="utf-8"), "Original input")
 
     def test_report_cannot_replace_journal_or_source(self):
         for path in (self.path, self.source):
@@ -161,7 +161,7 @@ cu.run_batch_tasks(tasks, journal_path=sys.argv[1], threads=1,
                 self.run_batch(report_path=path)
             if self.path.exists():
                 self.path.unlink()
-        self.assertEqual(self.source.read_text(), "Original input")
+        self.assertEqual(self.source.read_text(encoding="utf-8"), "Original input")
 
     def test_resume_report_cannot_replace_reused_output(self):
         stats = self.run_batch()
@@ -173,9 +173,9 @@ cu.run_batch_tasks(tasks, journal_path=sys.argv[1], threads=1,
 
     def test_malformed_saved_parameters_are_rejected(self):
         self.run_batch()
-        data = json.loads(self.path.read_text())
+        data = json.loads(self.path.read_text(encoding="utf-8"))
         data["params"]["threads"] = "run arbitrary code"
-        self.path.write_text(json.dumps(data))
+        self.path.write_text(json.dumps(data), encoding="utf-8")
         with self.assertRaises(ValueError):
             self.run_batch([], resume=True)
 

@@ -161,7 +161,7 @@ class CacheIntegrityTests(unittest.TestCase):
         self.save()
         self.path.write_text("other result", encoding="utf-8")
         self.assertEqual(self.check(), (None, None))
-        self.assertEqual(self.path.read_text(), "other result")
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "other result")
 
     def test_deleted_or_truncated_result_is_miss(self):
         self.save()

@@ -14,14 +14,14 @@ from word_supervisor import supervise_worker
 def worker_ok(pipe, marker=None):
     if pipe.recv() == "start":
         if marker:
-            Path(marker).write_text(str(os.getpid()))
+            Path(marker).write_text(str(os.getpid()), encoding="utf-8")
         pipe.send(("ok", ""))
     pipe.close()
 
 
 def worker_hang(pipe, marker):
     pipe.recv()
-    Path(marker).write_text(str(os.getpid()))
+    Path(marker).write_text(str(os.getpid()), encoding="utf-8")
     time.sleep(60)
 
 
@@ -62,13 +62,13 @@ class SupervisorTests(unittest.TestCase):
 
     def assert_no_worker(self):
         if Path(self.marker).exists():
-            pid = int(Path(self.marker).read_text())
+            pid = int(Path(self.marker).read_text(encoding="utf-8"))
             self.assertNotIn(pid, [p.pid for p in multiprocessing.active_children()])
 
     def test_success_runs_in_another_process_and_closes_job(self):
         job = RecordingJob()
         supervise_worker(worker_ok, (self.marker,), 10, job_factory=lambda: job)
-        self.assertNotEqual(int(Path(self.marker).read_text()), os.getpid())
+        self.assertNotEqual(int(Path(self.marker).read_text(encoding="utf-8")), os.getpid())
         self.assertEqual(len(job.assigned), 1)
         self.assertTrue(job.closed)
         self.assert_no_worker()
