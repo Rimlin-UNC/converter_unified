@@ -348,4 +348,5 @@ Linux 11.13.30: 228 тестов OK, 5 пропусков; дополнител�
 - [x] BatchPreflight.cs: читаемость совместимых входов, эксклюзивная DeleteOnClose-проба назначения/temp, место и Word COM registration без активации.
 - [x] StartBatch → фоновый inspect → подтверждение → StartApprovedBatch; отмена/ошибка не запускает обработку.
 - [x] Включён в оба build paths и EXE runtime self-test; Linux 270 тестов OK, 5 пропусков (новые headless wiring contracts не заменяют runtime).
-- [ ] Новый Windows compile/runtime; визуальная приёмка, полный native/Android parity и реальные Word/Android lifecycle остаются.
+- [x] Windows reliability 49622187818 на 3ae9cd8: compile/native EXE self-test/Python/Job Objects success.
+- [ ] Полная упаковка 49622187704 и Android 49622187952 ещё выполняются; визуальная приёмка, полный native/Android parity и реальные Word/Android lifecycle остаются.
