@@ -624,7 +624,7 @@ def _open_sqlite_with_fallback(filename):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "11.13.30"
+VERSION = "12.13.31"
 WORD_SESSION_RECYCLE_EVERY = 50
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
@@ -4198,7 +4198,7 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
             preprocess=not no_preprocess, clean_regex=clean_regex,
         )
 
-        if use_cache and cache_conn and ttype != 'pdf_compress':
+        if use_cache and cache_conn and ttype not in ('pdf_compress', 'image'):
             try:
                 file_hash = get_file_hash(f)
                 cached_output, _ = check_cache(
@@ -4223,6 +4223,17 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
                                                 grayscale, log_callback,
                                                 cancel_event=cancel_event, raise_errors=True)
             ok = bool(output_path)
+
+        elif ttype == 'image':
+            from image_job import validate_spec
+            spec = validate_spec(wm)
+            result = process_image(f, cancel_event=cancel_event, **spec)
+            output_path = result['output_path']
+            if output_path is None:
+                if result_callback:
+                    result_callback({"completion_reason": "no_savings", "output_path": "", "output_bytes": 0})
+                return (True, ttype, f.name, "пропущено (без экономии)")
+            ok = True
 
         elif ttype == 'pdf_compress':
             compressed = []
@@ -4306,7 +4317,7 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
                              "output_bytes": Path(output_path).stat().st_size,
                              "warnings": output_warnings})
 
-        if ok and use_cache and cache_conn and output_path and ttype != 'pdf_compress':
+        if ok and use_cache and cache_conn and output_path and ttype not in ('pdf_compress', 'image'):
             try:
                 file_hash = get_file_hash(f)
                 save_to_cache(cache_conn, file_hash, params_hash, f,
@@ -4823,6 +4834,17 @@ def run_image_cli_batch(images, args, raw_paths):
     order_by_path = sorted(range(len(images)), key=lambda idx: str(images[idx]).lower())
     sequence_of = {idx: pos for pos, idx in enumerate(order_by_path)}
 
+    if getattr(args, 'journal', None):
+        from image_job import make_spec
+        tasks = [('image', make_spec(mode=image_mode, output_format=args.image_format,
+                  quality=args.image_quality, output_dir=out_dirs[index], resize=resize_spec,
+                  watermark=watermark_spec, name_template=name_template,
+                  start_number=args.image_start_number, sequence_index=sequence_of[index],
+                  dpi=args.image_dpi), source, 0., 0.) for index, source in enumerate(images)]
+        stats = run_batch_tasks(tasks, journal_path=args.journal, use_cache=False,
+                                report_path=args.report, threads=args.threads)
+        return 1 if stats['failed'] else 0
+
     def _process_one(task_idx):
         source = images[task_idx]
         started = time.monotonic()
@@ -5039,8 +5061,8 @@ def main(argv=None):
         except (OSError, ValueError, RuntimeError) as exc:
             print(f"❌ Продолжение задания: {exc}", file=sys.stderr)
             return 1
-    if args.journal and (args.mode not in ('word', 'pdf', 'md', 'pdfdocx', 'pdfxlsx', 'compress') or args.learn or args.stamp):
-        parser.error("--journal поддерживает --mode word/pdf/md/pdfdocx/pdfxlsx/compress без --learn и --stamp")
+    if args.journal and (args.mode not in ('word', 'pdf', 'md', 'pdfdocx', 'pdfxlsx', 'compress', 'image-compress', 'image-convert') or args.learn or args.stamp):
+        parser.error("--journal поддерживает --mode word/pdf/md/pdfdocx/pdfxlsx/compress/image-compress/image-convert без --learn и --stamp")
 
 
     if args.preset:
@@ -5184,7 +5206,11 @@ def main(argv=None):
         if not images:
             print("❌ JPEG/PNG-файлы не найдены.")
             return 1
-        return run_image_cli_batch(images, args, paths)
+        try:
+            return run_image_cli_batch(images, args, paths)
+        except (ValueError, OSError) as exc:
+            print(f"❌ Задание изображений: {exc}")
+            return 1
 
     if args.mode in ('pdfdocx', 'pdfxlsx'):
         pdfs = scan_result['pdf']

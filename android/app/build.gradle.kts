@@ -11,8 +11,8 @@ android {
         applicationId = "com.rimlin.converterunified"
         minSdk = 26
         targetSdk = 35
-        versionCode = 111330
-        versionName = "11.13.30"
+        versionCode = 121331
+        versionName = "12.13.31"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

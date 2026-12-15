@@ -114,9 +114,29 @@ def format_preflight(plan):
 def build_resume_preflight(data, cancel_event=None):
     """Check recorded tasks, not current GUI fields or one inferred batch mode."""
     tasks = [item["task"] for item in data["items"]]
-    plan = build_preflight([task[2] for task in tasks], "md", cancel_event=cancel_event)
+    plan = build_preflight([task[2] for task in tasks if task[0] != "image"], "md", cancel_event=cancel_event)
+    plan["count"] = len(tasks)
     if plan["errors"]:
         return plan
+    image_tasks = [task for task in tasks if task[0] == "image"]
+    if image_tasks:
+        from image_job import validate_spec
+        directories = {}
+        for index, task in enumerate(image_tasks):
+            spec = validate_spec(task[1])
+            if index < 8:
+                plan['warnings'].append(f"JPEG/PNG: {spec['mode']} → {spec['output_format']}, качество {spec['quality']}, "
+                    f"resize={spec['resize']}, watermark={'текст' if spec['watermark'] else 'нет'}, "
+                    f"старт={spec['start_number']}, индекс={spec['sequence_index']}.")
+            target = spec['output_dir']
+            directories.setdefault(target, []).append(task[2])
+        for target, sources in directories.items():
+            extra = build_preflight(sources, "image-convert", target, cancel_event=cancel_event)
+            plan['errors'].extend(extra['errors'])
+            if not extra['errors']:
+                plan['warnings'].extend(extra['warnings'])
+                plan['destinations'].extend(pair for pair in extra['destinations'] if pair not in plan['destinations'])
+        plan['warnings'].append("JPEG/PNG: будут использованы сохранённые параметры, папки и номера последовательности, не текущая форма.")
     if any(task[0] == "pdf_scan" or
            (task[0] == "word_pdf" and task[1] == "scan") for task in tasks):
         plan["warnings"].append("Сохранённое задание содержит режим скана: страницы растеризуются; "

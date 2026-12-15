@@ -62,3 +62,5 @@ extra copy. No journal file contains executable serialized Python objects.
 Frozen Python entry points must call `multiprocessing.freeze_support()` before
 normal GUI/CLI dispatch. Word workers wait for parent job assignment before COM
 activation. Only the parent owns the kill-on-close job handle.
+
+`image_job.py` validates self-contained image journal task specifications; external watermark files are rejected until resource snapshotting is available. Common batch execution owns image checkpoints; normal image processing still delegates to image_ops.py.

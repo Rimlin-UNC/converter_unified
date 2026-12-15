@@ -97,6 +97,9 @@ class BatchJournal:
             raise ValueError("Журнал не должен совпадать с исходником")
         items = []
         for task in tasks:
+            if task[0] == "image":
+                from image_job import validate_spec
+                validate_spec(task[1])
             stored = list(task)
             stored[2] = str(Path(task[2]).resolve())
             items.append({"task": stored, "source_hash": fingerprint(stored[2]),
@@ -120,7 +123,7 @@ class BatchJournal:
         for item in data["items"]:
             task = item.get("task") if isinstance(item, dict) else None
             if (not isinstance(task, list) or len(task) != 5 or task[0] not in
-                    ("word_pdf", "pdf_scan", "pdf_md", "file_md", "pdf_docx", "pdf_xlsx", "pdf_compress") or not isinstance(task[2], str)
+                    ("word_pdf", "pdf_scan", "pdf_md", "file_md", "pdf_docx", "pdf_xlsx", "pdf_compress", "image") or not isinstance(task[2], str)
                     or not Path(task[2]).is_absolute()):
                 raise ValueError("Некорректная задача в журнале")
             if (any(type(v) not in (int, float) or not math.isfinite(v) for v in task[3:])
@@ -130,6 +133,11 @@ class BatchJournal:
                     or (task[0] in ("pdf_docx", "pdf_xlsx", "pdf_compress") and
                         (task[1] is not None or task[3:] != [0, 0]))):
                 raise ValueError("Некорректные параметры задачи в журнале")
+            if task[0] == "image":
+                from image_job import validate_spec
+                validate_spec(task[1])
+                if task[3:] != [0, 0]:
+                    raise ValueError("Некорректные параметры изображения")
             if fingerprint(task[2]) != item.get("source_hash"):
                 raise ValueError(f"Исходник изменён: {task[2]}; создайте новое задание")
         self.data = data
@@ -139,7 +147,7 @@ class BatchJournal:
         item = self.data["items"][index]
         result = item.get("result")
         if (item.get("state") == "no_output" and isinstance(result, dict)
-                and item["task"][0] == "pdf_compress" and result.get("completion_reason") == "no_savings"
+                and item["task"][0] in ("pdf_compress", "image") and result.get("completion_reason") == "no_savings"
                 and not result.get("output_path")):
             return True
         if item.get("state") != "success" or not isinstance(result, dict):
@@ -158,7 +166,7 @@ class BatchJournal:
         if ok and result.get("output_path"):
             result["output_hash"] = fingerprint(result["output_path"])
         state = "success" if ok and result.get("output_hash") else "failed"
-        if (ok and item["task"][0] == "pdf_compress" and not result.get("output_path")
+        if (ok and item["task"][0] in ("pdf_compress", "image") and not result.get("output_path")
                 and result.get("completion_reason") == "no_savings"):
             state = "no_output"
         item.update(state=state, result=result)

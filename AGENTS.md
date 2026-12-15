@@ -38,7 +38,7 @@
 
 ## 3. КОНТЕКСТ ПРОЕКТА И КАРТА РЕПОЗИТОРИЯ
 
-**Текущая версия:** `11.13.30` (Python, Windows native и Android). **Встроенная инструкция:** `11.13.30`.
+**Текущая версия:** `12.13.31` (Python, Windows native и Android). **Встроенная инструкция:** `12.13.31`.
 
 ### Поддерживаемые форматы и режимы
 - **Входные форматы:** Word/RTF (`.doc`, `.docx`, `.rtf`), PDF (`.pdf`), изображения JPEG/PNG (`.jpg`, `.jpeg`, `.png` в специальных режимах), HTML (`.html`, `.htm`), текст (`.txt`), данные (`.csv`, `.json`, `.xml`), книги (`.epub`). Временные файлы Word (`~$*`) игнорируются.
@@ -298,3 +298,10 @@ CLI Office journal дополнительно проверен запуском:
 - [ ] Recovery изображений/merge/split, межклиентный перенос и реальная приёмка остаются.
 
 Linux 11.13.30: 228 тестов OK, 5 пропусков; дополнительно GUI journal-path и отказ checkpoint с at-least-once продолжением. CLI создание compress journal и --resume-job: exit 0.
+
+
+### 12.13.31 — восстановление JPEG/PNG
+- [x] image_job.py: строгая JSON-спецификация; GUI/CLI image .cujob с сохранёнными папками, параметрами и индексами; общий hash/resume/no_output.
+- [x] Resume preflight проверяет записанные image output dirs; файловые watermark-логотипы явно запрещены, текст поддержан.
+- [x] Linux 236 тестов OK, 5 пропусков; реальные GUI/CLI image recovery, пропуск, мутация того же размера, шаблон/ресайз/исходники.
+- [ ] Windows CI; merge/split journal, межклиентные функции и реальные Word/Android/OCR acceptance остаются открытыми.

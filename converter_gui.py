@@ -2941,8 +2941,8 @@ class ConverterApp:
             messagebox.showerror("Неверные параметры", str(exc), parent=self.root)
             return
 
-        if journal_requested and params["mode"] not in ("word", "pdf", "md", "pdfdocx", "pdfxlsx", "compress"):
-            messagebox.showerror("Журнал задания", "Поддерживаются Word/PDF/Markdown, PDF → Office и compress.", parent=self.root)
+        if journal_requested and params["mode"] not in ("word", "pdf", "md", "pdfdocx", "pdfxlsx", "compress", "image-compress", "image-convert"):
+            messagebox.showerror("Журнал задания", "Поддерживаются Word/PDF/Markdown, PDF → Office, compress и JPEG/PNG.", parent=self.root)
             return
         params["_journal_requested"] = journal_requested
 
@@ -3170,7 +3170,7 @@ class ConverterApp:
         window = self.tk.Toplevel(self.root)
         window.title("Задания и профили Python")
         window.geometry("500x310")
-        self.ttk.Label(window, text="Журнал: Word/PDF/Markdown, PDF → Office, compress.\n"
+        self.ttk.Label(window, text="Журнал: Word/PDF/Markdown, PDF → Office, compress, JPEG/PNG.\n"
             "Параметры и пути сохраняются локально в .cujob.", wraplength=460).pack(padx=16, pady=16)
         def create():
             window.destroy()
@@ -3368,7 +3368,7 @@ class ConverterApp:
                 resize = params.get("image_resize")
                 watermark = params.get("image_watermark")
                 name_template = params.get("image_name_template")
-                start_number = int(params.get("image_start_number") or 1)
+                start_number = int(params.get("image_start_number", 1))
                 image_mode = "compress" if mode == "image-compress" else "convert"
                 order = sorted(range(len(existing_files)), key=lambda i: str(existing_files[i]).lower())
                 sequence_of = {idx: pos for pos, idx in enumerate(order)}
@@ -3381,6 +3381,21 @@ class ConverterApp:
                     root_for_tree = _common_dir(entry_roots or [
                         str(p.parent) for p in existing_files
                     ])
+                if params.get("journal_path"):
+                    from image_job import make_spec
+                    tasks = [('image', make_spec(mode=image_mode, output_format=params['image_format'],
+                        quality=params['image_quality'],
+                        output_dir=_image_output_dir_for(source, output_root, root_for_tree, keep_tree),
+                        resize=resize, watermark=watermark, name_template=name_template,
+                        start_number=start_number, sequence_index=sequence_of[index], dpi=None), source, 0., 0.)
+                        for index, source in enumerate(existing_files)]
+                    stats = cu.run_batch_tasks(tasks, journal_path=params['journal_path'], use_cache=False,
+                        report_path=params.get('report_path'), threads=params.get('threads', 1),
+                        cancel_event=self._cancel_event, log_callback=log, progress_callback=on_progress)
+                    self._ui_queue.put(("batch_results", stats['records']))
+                    self._ui_queue.put(("done", (stats['total'], stats['success'], stats['cache_hits'],
+                        stats['cancelled'], stats['elapsed'])))
+                    return
                 for index, source in enumerate(existing_files):
                     if self._cancel_event.is_set():
                         break
