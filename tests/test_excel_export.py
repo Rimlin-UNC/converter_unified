@@ -97,17 +97,17 @@ class ExcelExportTests(unittest.TestCase):
     def test_image_ui_has_one_mode_and_legacy_backend_remains(self):
         self.assertNotIn('image-compress', [item[0] for item in gui.MODE_ITEMS])
         self.assertIn('image-convert', [item[0] for item in gui.MODE_ITEMS])
-        native = Path('native/MainForm.cs').read_text()
+        native = Path('native/MainForm.cs').read_text(encoding='utf-8')
         self.assertNotIn('AddModeButton(modeFlow, "image-compress"', native)
-        self.assertIn('mode == "image-compress"', Path('native/Models.cs').read_text())
+        self.assertIn('mode == "image-compress"', Path('native/Models.cs').read_text(encoding='utf-8'))
 
     def test_native_excel_stays_in_supervised_worker(self):
-        source = Path('native/ExcelInterop.cs').read_text()
+        source = Path('native/ExcelInterop.cs').read_text(encoding='utf-8')
         self.assertIn('claim(app)', source)
         self.assertLess(source.index('claim(app)'), source.index('"Open", Path.GetFullPath(source)'))
         self.assertIn('"AutomationSecurity", 3', source)
         self.assertIn('"Close", false', source)
-        supervisor = Path('native/WordProcessSupervisor.cs').read_text()
+        supervisor = Path('native/WordProcessSupervisor.cs').read_text(encoding='utf-8')
         self.assertIn('AppConstants.IsExcel(source)) ExcelInterop.Export', supervisor)
         for path in ('native/ConverterUnified.csproj', 'native/build-native.ps1'):
-            self.assertIn('ExcelInterop.cs', Path(path).read_text())
+            self.assertIn('ExcelInterop.cs', Path(path).read_text(encoding='utf-8'))
