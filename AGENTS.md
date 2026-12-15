@@ -362,3 +362,5 @@ Android CI 49624412489 (253fb96): success — Kotlin unit-тесты, debug APK 
 ### Отказные сценарии Android probe — 16.15.38
 
 Выделена транзакция DestinationProbe: отмена до/после записи, обязательная попытка удаления, сохранение обеих причин при ошибках записи и удаления. Семь Kotlin unit-тестов используют callback-fakes, не эмулируют реальный ContentProvider. Реальные SAF/облако/lifecycle остаются открыты.
+
+Проверка 9184969: локально 273 Python tests OK (5 skipped); Android CI 49625319639 success — Kotlin unit-тесты (включая 7 новых DestinationProbeTest) и обе APK-сборки. Провайдерные и lifecycle-тесты на устройстве не выполнялись.
