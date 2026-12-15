@@ -222,3 +222,5 @@ Android CI 49624412489 (253fb96): success — Kotlin unit-тесты, debug APK 
 - Кнопка image-compress скрыта на всех UI, автоподбор ведёт в image-convert; CLI/legacy обработчик сохранён. Android восстанавливает старый выбранный режим в IMAGE_CONVERT.
 - Android Excel не добавлен: нет точного локального движка печати XLS/XLSX. Не выдавать упрощённое извлечение текста за Excel-скан.
 - Локально: 281 Python tests OK, 5 skipped, включая 8 новых Excel контрактных/COM fake тестов. Реальный Excel, пароль, Protected View, печатные области, UI и mixed merge требуют Windows-приёмки. Новые APK/EXE пока требуют CI.
+
+17.15.39 проверена: Windows reliability 49669170888 success; полная Windows EXE/MSI/parity 49669170816 success (bfc0e6f). Android 49668787609 success (915afc4, тот же Android-код). Новые Excel COM вызовы проверены fakes, а не установленным Office. Детали и незакрытая ручная приёмка: `docs/quality/excel-17.15.39.md`.
