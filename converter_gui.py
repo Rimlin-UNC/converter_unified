@@ -20,6 +20,7 @@ from pathlib import Path
 
 import converter_unified as cu
 import _rt_profile as _rtp
+from operation_results import OperationResults
 
 
 def _rt_slot_beta():
@@ -3325,7 +3326,9 @@ class ConverterApp:
                 if f.is_file():
                     existing_files.append(f)
                 else:
-                    log(f"⚠️  Файл исчез с диска и пропущен: {f}")
+                    log(f"⚠️  Файл недоступен: {f}")
+                    if mode in ("pdfdocx", "pdfxlsx", "image-compress", "image-convert", "compress"):
+                        existing_files.append(f)  # Keep the per-file failure in the result table.
 
             if not existing_files:
                 log("⚠️  Нет доступных файлов для выбранного режима.")
@@ -3334,13 +3337,15 @@ class ConverterApp:
 
             if mode in ("pdfdocx", "pdfxlsx"):
                 started = time.monotonic()
-                success = 0
+                results = OperationResults(existing_files)
                 for index, source in enumerate(existing_files):
                     if self._cancel_event.is_set():
                         break
+                    task_started = time.monotonic()
                     try:
                         output = cu.pdf_to_office(source, excel=mode == "pdfxlsx", cancel_event=self._cancel_event, ocr_lang=params["ocr_lang"], log_callback=log)
-                        success += 1
+                        results.update(index, status="Проверить", message="Извлечение приблизительное; сверьте текст, числа и вёрстку",
+                                       output_path=output, elapsed=time.monotonic() - task_started)
                         log(f"✅ {source.name} → {output.name}")
                         ok, message = True, "успешно"
                     except InterruptedError:
@@ -3348,14 +3353,16 @@ class ConverterApp:
                     except Exception as exc:
                         log(f"❌ {source.name}: {exc}")
                         ok, message = False, str(exc)
+                        results.update(index, status="Ошибка", message=str(exc), elapsed=time.monotonic() - task_started)
                     on_progress(index + 1, len(existing_files), ok, source.name, message, False)
-                self._ui_queue.put(("done", (len(existing_files), success, 0,
+                self._publish_operation_results(results, params)
+                self._ui_queue.put(("done", (len(existing_files), results.success, 0,
                                            self._cancel_event.is_set(), time.monotonic() - started)))
                 return
 
             if mode in ("image-compress", "image-convert"):
                 started = time.monotonic()
-                success = 0
+                results = OperationResults(existing_files)
                 output_root = params.get("output_dir") or None
                 keep_tree = bool(params.get("keep_tree"))
                 resize = params.get("image_resize")
@@ -3374,7 +3381,6 @@ class ConverterApp:
                     root_for_tree = _common_dir(entry_roots or [
                         str(p.parent) for p in existing_files
                     ])
-                records = {}
                 for index, source in enumerate(existing_files):
                     if self._cancel_event.is_set():
                         break
@@ -3396,14 +3402,11 @@ class ConverterApp:
                             start_number=start_number,
                             sequence_index=sequence_of[index],
                         )
-                        output_bytes = result["output_bytes"]
                         if result["output_path"] is None:
-                            success += 1
                             log(f"ℹ️  {source.name}: экономии нет, копия не создана.")
                             message = "экономии нет"
                             record_msg = "экономии нет, копия не создана"
                         else:
-                            success += 1
                             detail = (
                                 f"экономия {_rtp.format_compact_size(result['saved_bytes'])}"
                                 if mode == "image-compress"
@@ -3413,65 +3416,34 @@ class ConverterApp:
                                 f"({_rtp.format_compact_size(result['output_bytes'])}; {detail})")
                             message = "готово"
                             record_msg = result["output_path"].name
-                        records[str(source)] = {
-                            "file": str(source),
-                            "status": "Готово",
-                            "input_bytes": result["input_bytes"],
-                            "output_bytes": output_bytes,
-                            "elapsed": time.monotonic() - task_started,
-                            "message": record_msg,
-                        }
+                        results.update(index, status="Готово" if result["output_path"] else "Пропущено",
+                                       message=record_msg, output_path=result["output_path"],
+                                       elapsed=time.monotonic() - task_started)
                         ok = True
                     except InterruptedError:
                         break
                     except Exception as exc:
                         log(f"❌ {source.name}: {exc}")
                         ok, message = False, str(exc)
-                        records[str(source)] = {
-                            "file": str(source),
-                            "status": "Ошибка",
-                            "input_bytes": source.stat().st_size if source.exists() else 0,
-                            "output_bytes": 0,
-                            "elapsed": time.monotonic() - task_started,
-                            "message": str(exc),
-                        }
+                        results.update(index, status="Ошибка", message=str(exc),
+                                       elapsed=time.monotonic() - task_started)
                     on_progress(index + 1, len(existing_files), ok, source.name, message, False)
-                report_path = params.get("report_path")
-                if report_path and records:
-                    try:
-                        _rtp.write_csv_report(
-                            report_path,
-                            [records[str(f)] for f in existing_files if str(f) in records],
-                        )
-                        log(f"🧾 Отчёт CSV сохранён: {report_path}")
-                    except Exception as exc:
-                        log(f"⚠️  Не удалось сохранить отчёт CSV: {exc}")
+                self._publish_operation_results(results, params)
                 elapsed = time.monotonic() - started
-                self._ui_queue.put(("done", (len(existing_files), success, 0,
+                self._ui_queue.put(("done", (len(existing_files), results.success, 0,
                                            self._cancel_event.is_set(), elapsed)))
                 return
 
             if mode == "compress":
                 started = time.monotonic()
-                rc = cu.compress_batch(
-                    existing_files,
-                    log_callback=log,
-                    progress_callback=on_progress,
+                results = OperationResults(existing_files)
+                cu.compress_batch(
+                    existing_files, log_callback=log, progress_callback=on_progress,
                     cancel_event=self._cancel_event,
-                )
-                elapsed = time.monotonic() - started
-                self._ui_queue.put(
-                    (
-                        "done",
-                        (
-                            len(existing_files),
-                            len(existing_files) if rc == 0 else -1,
-                            0,
-                            self._cancel_event.is_set(),
-                            elapsed,
-                        ),
-                    )
-                )
+                    result_callback=lambda index, record: results.update(index, **record))
+                self._publish_operation_results(results, params)
+                self._ui_queue.put(("done", (len(existing_files), results.success, 0,
+                    self._cancel_event.is_set(), time.monotonic() - started)))
                 return
 
             tasks = []
@@ -3545,6 +3517,19 @@ class ConverterApp:
                 ("done", (1, 0, 0, False, time.monotonic() - self._run_started))
             )
 
+    def _publish_operation_results(self, results, params):
+        records = results.finish(self._cancel_event.is_set())
+        self._ui_queue.put(("batch_results", records))
+        report = params.get("report_path")
+        if report:
+            try:
+                cu._validate_report_destination(report,
+                    [(None, None, record["file"]) for record in records], records)
+                _rtp.write_csv_report(report, records)
+                self._ui_queue.put(("log", f"Отчёт CSV сохранён: {report}"))
+            except (OSError, ValueError) as exc:
+                self._ui_queue.put(("log", f"Не удалось сохранить CSV: {exc}"))
+
     def _show_batch_results(self, records):
         """Results for the common Python executor; paths, not names, identify inputs."""
         from tkinter import messagebox, filedialog
@@ -3556,9 +3541,9 @@ class ConverterApp:
         window.geometry("1100x520")
         window.rowconfigure(0, weight=1)
         window.columnconfigure(0, weight=1)
-        columns = ("file", "status", "input", "output", "message", "destination")
+        columns = ("file", "status", "input", "output", "elapsed", "message", "destination")
         table = ttk.Treeview(window, columns=columns, show="headings", selectmode="browse")
-        titles = ("Исходник", "Статус", "До, байт", "После, байт", "Подробности", "Результат")
+        titles = ("Исходник", "Статус", "До, байт", "После, байт", "Время, с", "Подробности", "Результат")
         for column, title in zip(columns, titles):
             table.heading(column, text=title)
             table.column(column, width=240 if column in ("file", "message", "destination") else 110)
@@ -3571,7 +3556,7 @@ class ConverterApp:
         for index, record in enumerate(records):
             values = (record.get("file", ""), record.get("status", ""),
                       record.get("input_bytes", 0), record.get("output_bytes", 0),
-                      record.get("message", ""), record.get("output_path", ""))
+                      f"{record.get('elapsed', 0):.2f}", record.get("message", ""), record.get("output_path", ""))
             table.insert("", "end", iid=str(index), values=tuple(tk_safe(str(v)) for v in values))
         actions = ttk.Frame(window)
         actions.grid(row=2, column=0, columnspan=2, sticky="ew", padx=8, pady=8)
@@ -3587,8 +3572,10 @@ class ConverterApp:
                                                filetypes=[("CSV", "*.csv")])
             if path:
                 try:
+                    cu._validate_report_destination(path,
+                        [(None, None, record["file"]) for record in records], records)
                     _rtp.write_csv_report(path, records)
-                except OSError as exc:
+                except (OSError, ValueError) as exc:
                     messagebox.showerror("Ошибка отчёта", str(exc), parent=window)
 
         def mark_failed():

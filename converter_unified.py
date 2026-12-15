@@ -624,7 +624,7 @@ def _open_sqlite_with_fallback(filename):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "9.11.26"
+VERSION = "9.12.27"
 WORD_SESSION_RECYCLE_EVERY = 50
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
@@ -4341,7 +4341,7 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
 # СЖАТИЕ PDF БЕЗ ПОТЕРИ КАЧЕСТВА
 # ============================================================
 def compress_batch(files, log_callback=print, progress_callback=None,
-                   cancel_event=None):
+                   cancel_event=None, result_callback=None):
     files = [Path(p) for p in files]
     if not files:
         log_callback('Нет PDF для сжатия.')
@@ -4358,8 +4358,13 @@ def compress_batch(files, log_callback=print, progress_callback=None,
         log_callback(f'[{i}/{total}] {source}')
         target = source.with_stem(source.stem + '_сжатый')
         status_ok = True
+        output_path = None
+        task_started = time.monotonic()
         msg = 'сжато'
         try:
+            before = source.stat().st_size
+            if not source.is_file():
+                raise ValueError('Исходник не является файлом')
             if target.exists():
                 skipped += 1
                 msg = 'пропущено (уже существует)'
@@ -4367,7 +4372,6 @@ def compress_batch(files, log_callback=print, progress_callback=None,
                     f'  Пропуск: уже есть {target.name}. Для пересборки удалите копию.'
                 )
             else:
-                before = source.stat().st_size
                 with tempfile.TemporaryDirectory(dir=source.parent) as folder:
                     tmp = Path(folder) / 'result.pdf'
                     with fz.open(source) as doc:
@@ -4376,8 +4380,11 @@ def compress_batch(files, log_callback=print, progress_callback=None,
                                 'защищённый, подписанный или повреждённый PDF; '
                                 'оставлен без изменений'
                             )
+                        expected_pages = doc.page_count
                         doc.save(tmp, garbage=4, deflate=True, use_objstms=1,
                                  encryption=fz.PDF_ENCRYPT_KEEP)
+                    from result_validation import validate_output
+                    validate_output(tmp, expected_pages=expected_pages)
                     after = tmp.stat().st_size
                     if after >= before:
                         skipped += 1
@@ -4395,6 +4402,7 @@ def compress_batch(files, log_callback=print, progress_callback=None,
                                 dst.close()
                                 target.unlink(missing_ok=True)
                                 raise
+                        output_path = target
                         written += 1
                         saved += before - after
                         pct = 100 * (before - after) / before if before else 0.0
@@ -4408,6 +4416,10 @@ def compress_batch(files, log_callback=print, progress_callback=None,
             status_ok = False
             msg = f'ошибка: {exc}'
             log_callback(f'  ❌ Ошибка: {exc}')
+        if result_callback is not None:
+            result_callback(i - 1, dict(
+                status=("Готово" if output_path else "Пропущено") if status_ok else "Ошибка",
+                message=msg, output_path=output_path, elapsed=time.monotonic() - task_started))
         if progress_callback is not None:
             progress_callback(i, total, status_ok, source.name, msg, False)
     log_callback(

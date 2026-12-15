@@ -22,6 +22,8 @@ The Python engine and native implementation are not being rewritten in one pass.
 - `correction_controls.py` owns per-rule enable/disable history; `setting_profiles.py` validates portable Tk settings without document paths.
 - `trial_conversion.py` runs the existing converters against disposable sample copies, without cache writes or automatic learning.
 
+- `operation_results.py` collects ordered per-file results for sequential GUI image/Office/compression operations, keeping unprocessed/cancelled files visible without implying journal support.
+
 ## Next low-risk boundaries
 
 Extract behind compatibility imports, one module at a time:
