@@ -117,3 +117,5 @@ Linux: **203 теста OK, 5 пропущено**, включая реальн�
 ### 9.12.27 — итоги дополнительных режимов
 
 Выделен `operation_results.py`. JPEG/PNG, PDF → Office и compress используют общую итоговую таблицу GUI. Отсутствующая новая копия обозначается как пропуск, старый выход не считается созданным в текущем запуске; исчезнувший вход отражается ошибкой. Сжатый PDF структурно проверяется до публикации с контролем числа страниц. `compress_batch` сохраняет прежний int-контракт; новый result_callback необязателен. Это расширение итогов, **не** расширение `.cujob` на эти операции.
+
+Проверено 9.12.27: Linux 214 тестов OK, 5 пропусков; [Windows reliability 49590731288](https://github.com/Rimlin-UNC/converter_unified/actions/runs/49590731288) на 345a747 — success (Python tests/Job Objects, native compile и runtime self-test). Полная Windows-упаковка проверяется отдельным workflow; реальные Word/Android-device этим не покрыты.

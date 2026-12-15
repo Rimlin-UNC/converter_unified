@@ -269,4 +269,5 @@ $LASTEXITCODE
 - [x] Python GUI: JPEG/PNG, PDF → Office, compress подключены к итоговой таблице; выходные пути, размеры, времена без очереди, отменённый хвост, исчезнувшие входы.
 - [x] Пропуск без новой копии не приписывает старый результат; Office помечен «Проверить»; CSV защищён от замены входов/выходов.
 - [x] compress_batch: обратно совместимый result_callback, структурная проверка PDF/числа страниц до публикации.
-- [ ] Windows CI новых изменений; реальный Word/Android-device/семантический baseline остаются открыты.
+- [x] Linux: 214 тестов OK, 5 пропусков; Windows reliability на 345a747 — run 49590731288 success (units/Job Objects/native compile/EXE self-test).
+- [ ] Полная Windows-упаковка 345a747; реальный Word/Android-device/семантический baseline остаются открыты.
