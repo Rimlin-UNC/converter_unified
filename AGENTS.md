@@ -304,4 +304,5 @@ Linux 11.13.30: 228 тестов OK, 5 пропусков; дополнител�
 - [x] image_job.py: строгая JSON-спецификация; GUI/CLI image .cujob с сохранёнными папками, параметрами и индексами; общий hash/resume/no_output.
 - [x] Resume preflight проверяет записанные image output dirs; файловые watermark-логотипы явно запрещены, текст поддержан.
 - [x] Linux 236 тестов OK, 5 пропусков; реальные GUI/CLI image recovery, пропуск, мутация того же размера, шаблон/ресайз/исходники.
-- [ ] Windows CI; merge/split journal, межклиентные функции и реальные Word/Android/OCR acceptance остаются открытыми.
+- [x] Windows reliability на 7c0927b: run 49598333129 success (Python tests/Job Objects/native compile/runtime EXE self-test).
+- [ ] Merge/split journal, межклиентные функции и реальные Word/Android/OCR acceptance остаются открытыми.
