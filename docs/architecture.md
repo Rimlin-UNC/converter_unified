@@ -16,6 +16,12 @@ The Python engine and native implementation are not being rewritten in one pass.
 - `ocr_engine_pool.py` owns keyed, serialized model reuse. Backend adapters supply model factories and inference operations; keys include the normalized language configuration.
 - `cache_store.py` owns cache schema initialization, key/hash helpers, lookup/save, and invalidation. The engine preserves its established public function names as thin wrappers and supplies the current database-path policy and schema revision.
 
+- `result_validation.py` owns structural result checks; `preflight.py` owns non-destructive input/destination probes and recorded-task resume summaries.
+- `word_supervisor.py` owns isolated Word subprocess lifetime and converter-owned Windows Job Objects.
+- `batch_journal.py` owns locked, atomic, fingerprinted JSON checkpoints for the common executor.
+- `correction_controls.py` owns per-rule enable/disable history; `setting_profiles.py` validates portable Tk settings without document paths.
+- `trial_conversion.py` runs the existing converters against disposable sample copies, without cache writes or automatic learning.
+
 ## Next low-risk boundaries
 
 Extract behind compatibility imports, one module at a time:

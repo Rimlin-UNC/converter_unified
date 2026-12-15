@@ -65,3 +65,22 @@ def format_preflight(plan):
     lines += plan["warnings"]
     lines.append("Свободное место не является оценкой размера результата; нужны также временные файлы.")
     return "\n\n".join(lines)
+
+
+def build_resume_preflight(data, cancel_event=None):
+    """Check recorded tasks, not current GUI fields or one inferred batch mode."""
+    tasks = [item["task"] for item in data["items"]]
+    plan = build_preflight([task[2] for task in tasks], "md", cancel_event=cancel_event)
+    if plan["errors"]:
+        return plan
+    if any(task[0] == "pdf_scan" or
+           (task[0] == "word_pdf" and task[1] == "scan") for task in tasks):
+        plan["warnings"].append("Сохранённое задание содержит режим скана: страницы растеризуются; "
+                                "поиск, редактирование и интерактивные элементы могут быть потеряны.")
+    params = data["params"]
+    plan["warnings"].append(
+        f"Параметры задания: DPI={params['dpi']}, JPEG={params['quality']}, "
+        f"OCR={params['ocr_engine']} ({params['ocr_lang']}).")
+    plan["warnings"].append("Журнал не сохраняет копии OCR-моделей и базы исправлений. "
+                            "Их изменение может изменить повторный результат.")
+    return plan

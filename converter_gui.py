@@ -3250,13 +3250,10 @@ class ConverterApp:
         def inspect():
             try:
                 from batch_journal import BatchJournal
-                from preflight import build_preflight
+                from preflight import build_resume_preflight
                 with BatchJournal(path) as journal:
                     data = journal.load(cu.VERSION)
-                files = [Path(item["task"][2]) for item in data["items"]]
-                kinds = {item["task"][0] for item in data["items"]}
-                mode = "word" if kinds == {"word_pdf"} else ("pdf" if "pdf_scan" in kinds else "md")
-                plan = build_preflight(files, mode, cancel_event=self._cancel_event)
+                plan = build_resume_preflight(data, cancel_event=self._cancel_event)
                 self._ui_queue.put(("resume_ready", (path, data, plan)))
             except Exception as exc:
                 self._ui_queue.put(("resume_ready", (path, None, {"errors": [str(exc)]})))
