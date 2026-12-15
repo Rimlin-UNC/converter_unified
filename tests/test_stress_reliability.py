@@ -342,7 +342,7 @@ class HarshStressAndReliabilityTests(unittest.TestCase):
                                     "pdf", "scan", "tesseract", out,
                                 )
                                 hit_path, _ = cu.check_cache(conn, fh, phash, "pdf", "scan", "tesseract")
-                                assert hit_path is not None and Path(hit_path) == out, (hit_path, out)
+                                assert hit_path is not None and Path(hit_path).resolve() == out.resolve(), (hit_path, out)
                                 if step == 12:
                                     src.write_bytes(f"mutated-{tid}-{step}".encode("utf-8"))
                                     fh2 = cu.get_file_hash(src)
