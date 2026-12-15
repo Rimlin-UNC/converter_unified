@@ -105,7 +105,7 @@ class ResilienceTests(unittest.TestCase):
         cu.save_to_cache(conn, "input-hash", "params-hash", "source.txt", 1,
                          "md", "", "tesseract", output)
         cached, _ = cu.check_cache(conn, "input-hash", "params-hash", "md", "", "tesseract")
-        self.assertEqual(cached, str(output))
+        self.assertEqual(cached, str(output.resolve()))
 
     def test_failed_image_replacement_cleans_temporary_directories(self):
         from io import BytesIO

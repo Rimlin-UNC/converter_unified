@@ -44,7 +44,7 @@ class GuiJobTests(unittest.TestCase):
                 thread.reset_mock()
                 app._finish_resume_preflight(*payload)
                 self.assertIn("сохранённые параметры", messages.askyesno.call_args.args[1])
-                app.add_paths.assert_called_once_with([str(source)], sync=True)
+                app.add_paths.assert_called_once_with([str(source.resolve())], sync=True)
                 thread.call_args.kwargs["target"]()
             events = []
             while not app._ui_queue.empty():

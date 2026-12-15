@@ -155,7 +155,7 @@ class CacheIntegrityTests(unittest.TestCase):
 
     def test_unchanged_result_is_hit(self):
         self.save()
-        self.assertEqual(self.check()[0], str(self.path))
+        self.assertEqual(self.check()[0], str(self.path.resolve()))
 
     def test_same_size_user_edit_is_cache_miss(self):
         self.save()
@@ -190,7 +190,7 @@ class CacheIntegrityTests(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT count(*) FROM processed_files").fetchone()[0], 1)
         self.assertEqual(self.check(), (None, None))
         self.save()
-        self.assertEqual(self.check()[0], str(self.path))
+        self.assertEqual(self.check()[0], str(self.path.resolve()))
 
 
 if __name__ == "__main__":

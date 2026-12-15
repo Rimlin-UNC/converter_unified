@@ -87,7 +87,7 @@ cu.run_batch_tasks(tasks, journal_path=sys.argv[1], threads=1,
 """
         run = subprocess.run([sys.executable, "-c", code, str(self.path),
                               str(self.source), str(second)], cwd=SCRIPT.parent,
-                             capture_output=True, text=True, timeout=30)
+                             capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(run.returncode, 17, run.stdout + run.stderr)
         stats = self.run_batch([], resume=True)
         self.assertEqual(stats["success"], 2)
@@ -182,10 +182,10 @@ cu.run_batch_tasks(tasks, journal_path=sys.argv[1], threads=1,
     def test_cli_journal_and_resume(self):
         run = subprocess.run([sys.executable, str(SCRIPT), "--auto", "--mode", "md",
                               "--no-cache", "--journal", str(self.path), str(self.source)],
-                             cwd=self.root, capture_output=True, text=True, timeout=30)
+                             cwd=self.root, capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         run = subprocess.run([sys.executable, str(SCRIPT), "--resume-job", str(self.path)],
-                             cwd=self.root, capture_output=True, text=True, timeout=30)
+                             cwd=self.root, capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn("[ЖУРНАЛ]", run.stdout)
         self.assertEqual(len(list(self.root.glob("*.md"))), 1)
@@ -194,7 +194,7 @@ cu.run_batch_tasks(tasks, journal_path=sys.argv[1], threads=1,
         for args in (("--auto", "--mode", "compress", "--journal", str(self.path), str(self.source)),
                      ("--resume-job", str(self.path))):
             run = subprocess.run([sys.executable, str(SCRIPT), *args], cwd=self.root,
-                                 capture_output=True, text=True, timeout=30)
+                                 capture_output=True, text=True, encoding="utf-8", timeout=30)
             self.assertNotEqual(run.returncode, 0)
 
 
