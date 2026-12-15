@@ -284,5 +284,7 @@ $LASTEXITCODE
 - [x] Общий исполнитель/BatchJournal и GUI/CLI .cujob поддерживают PDF → DOCX/XLSX, без --output в CLI journal-режиме; сохранённые параметры, повтор по отпечаткам без перезаписи изменённого выхода.
 - [x] Предупреждения результата возвращаются при cache hit и показываются в пробе.
 - [x] Linux 220 тестов OK, 5 пропусков; реальный DOCX/XLSX journal reuse и same-size mutation проверены.
-- [ ] Windows CI нового Office-журнала. Промежуточный 6854849 прошёл reliability 49593690357.
+- [x] Windows reliability Office-журнала на d554a71: 49594450338 success (Python tests/Job Objects, native compile/runtime self-test). Реальные Word/Android этим не проверены.
 - [ ] Остаток: журнал изображений/compress/merge/split, полный preflight/parity, настоящие Word/Android и семантический baseline.
+
+CLI Office journal дополнительно проверен запуском: создание DOCX и --resume-job завершились exit 0, результат переиспользован.
