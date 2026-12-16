@@ -143,13 +143,12 @@ def draw_python(app_version: str):
     section_card(d, (32, 394, 1148, 635), "Режим и параметры")
     label(d, (52, 438), "РЕЖИМ ОБРАБОТКИ", 12, MUTED, True)
     modes = [
-        ("○  Word / RTF → PDF (скан)", False),
+        ("○  Word / Excel → PDF (скан)", False),
         ("○  PDF → PDF с эффектами скана", False),
         ("○  Сжать PDF без потерь", False),
         ("○  Конвертировать в Markdown", False),
         ("○  PDF → Word / Excel", False),
-        ("◉  Сжать JPEG/PNG", True),
-        ("○  Изменить формат изображения", False),
+        ("◉  Изменить формат изображения", True),
     ]
     y = 458
     for text, selected in modes:
@@ -157,6 +156,7 @@ def draw_python(app_version: str):
         y += 21
     d.line((420, 432, 420, 612), fill=LINE, width=2)
     label(d, (448, 438), "ПАРАМЕТРЫ РЕЖИМА", 12, MUTED, True)
+    label(d, (950, 438), "☐ Простой режим", 11, MUTED)
     label(d, (450, 461), "Качество JPEG", 12, MUTED)
     button(d, (554, 452, 1108, 482), "85 · высокое качество", small=True)
     label(d, (450, 491), "Уменьшить размер: длинная сторона / % / ширина / высота", 12, TEXT)
@@ -169,6 +169,8 @@ def draw_python(app_version: str):
     # Start and log
     button(d, (48, 650, 280, 693), "▶  Запустить обработку", filled=True)
     button(d, (291, 650, 420, 693), "■  Остановить", small=True)
+    button(d, (432, 650, 558, 693), "Задания…", small=True)
+    button(d, (570, 650, 680, 693), "Проба…", small=True)
     button(d, (974, 650, 1129, 693), "База OCR", small=True)
     section_card(d, (32, 705, 1148, 790), "Журнал и статус")
     d.rectangle((51, 746, 1129, 779), fill=LOG_BG)
@@ -194,7 +196,7 @@ def draw_native(app_version: str):
 
     # Processing modes; the actual bar is horizontally scrollable
     mode_labels = [
-        ("Word → PDF", False),
+        ("Word / Excel → PDF", False),
         ("PDF → Скан", False),
         ("Сжать PDF", False),
         ("Склеить PDF", False),
@@ -202,7 +204,7 @@ def draw_native(app_version: str):
         ("→ Markdown", False),
         ("PDF → Word", False),
         ("PDF → Excel", False),
-        ("Сжать изображения", True),
+        ("Формат изображения", True),
     ]
     # Кнопки режимов подгоняются по ширине надписи, как в реальной горизонтальной полосе.
     x = 34

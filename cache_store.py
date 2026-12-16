@@ -49,6 +49,11 @@ class CacheStore:
                 PRIMARY KEY (file_hash, params_hash)
             )"""
         )
+        # Additive migration also supports databases created by older builds.
+        columns = {row[1] for row in cursor.execute("PRAGMA table_info(processed_files)")}
+        for column, kind in (("output_hash", "TEXT"), ("output_size", "INTEGER")):
+            if column not in columns:
+                cursor.execute("ALTER TABLE processed_files ADD COLUMN {} {}".format(column, kind))
         connection.commit()
         return connection
 
@@ -67,7 +72,7 @@ class CacheStore:
         with self._lock:
             cursor = connection.cursor()
             cursor.execute(
-                """SELECT output_path, processed_at FROM processed_files
+                """SELECT output_path, processed_at, output_hash, output_size FROM processed_files
                    WHERE file_hash = ? AND params_hash = ?
                      AND mode = ? AND word_mode = ? AND ocr_engine = ?""",
                 (file_hash, params_hash, mode, word_mode or "", ocr_engine or ""),
@@ -75,10 +80,12 @@ class CacheStore:
             result = cursor.fetchone()
             if not result:
                 return None, None
-            output_path, processed_at = result
+            output_path, processed_at, output_hash, output_size = result
             try:
                 cached_file = Path(output_path)
-                if cached_file.is_file() and cached_file.stat().st_size > 0:
+                if (output_hash and cached_file.is_file()
+                        and cached_file.stat().st_size == output_size
+                        and self.file_hash(cached_file) == output_hash):
                     return output_path, processed_at
             except (OSError, TypeError, ValueError):
                 pass
@@ -86,15 +93,21 @@ class CacheStore:
 
     def save(self, connection, file_hash, params_hash, file_path, file_size,
              mode, word_mode, ocr_engine, output_path):
+        # Hash before the DB lock; a missing/unreadable result must not be cached.
+        output_path = Path(output_path).resolve()
+        output_size = output_path.stat().st_size
+        if output_size <= 0:
+            return
+        output_hash = self.file_hash(output_path)
         with self._lock:
             cursor = connection.cursor()
             cursor.execute(
                 """INSERT OR REPLACE INTO processed_files
                    (file_hash, params_hash, file_path, file_size, mode, word_mode,
-                    ocr_engine, output_path, processed_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    ocr_engine, output_path, processed_at, output_hash, output_size)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (file_hash, params_hash, str(file_path), file_size, mode,
                  word_mode or "", ocr_engine or "", str(output_path),
-                 datetime.now().isoformat()),
+                 datetime.now().isoformat(), output_hash, output_size),
             )
             connection.commit()

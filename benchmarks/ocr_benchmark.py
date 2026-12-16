@@ -13,6 +13,8 @@
 import argparse
 import datetime
 import json
+import math
+import importlib.metadata
 import os
 import re
 import sys
@@ -33,6 +35,7 @@ if str(ROOT) not in sys.path:
 
 import converter_unified as cu
 from benchmarks.ocr_corpus import build_synthetic_corpus, load_custom_corpus
+from benchmarks.baseline_gate import corpus_manifest, compare_reports, validate_report
 
 PROFILES = {
     "default": {
@@ -151,7 +154,8 @@ def evaluate_profile(docs, profile_name, *, dpi=300, lang="rus+eng",
                 log_callback=lambda _m: None,
             )
             hyp_text = ""
-            if ok and out_md.is_file():
+            ok = bool(ok and out_md.is_file())
+            if ok:
                 hyp_text = out_md.read_text(encoding="utf-8")
                 if cfg["clean_md"]:
                     hyp_text = cu.smart_clean_markdown(hyp_text, log_callback=lambda _m: None)
@@ -190,6 +194,7 @@ def evaluate_profile(docs, profile_name, *, dpi=300, lang="rus+eng",
     macro_wer = sum(r["wer_pct"] for r in results) / len(results) if results else 0.0
     return {
         "profile": profile_name,
+        "settings": dict(cfg),
         "label": cfg["label"],
         "documents": results,
         "summary": {
@@ -291,18 +296,34 @@ def main(argv=None):
     parser.add_argument("--compare", type=str, default=None,
                         help="Сравнить с сохранённым baseline JSON")
     parser.add_argument("--fail-on-regression", type=float, default=None,
-                        help="Вернуть код 1, если CER профиля default вырос "
+                        help="Вернуть код 1, если CER любого выбранного профиля вырос "
                              "больше чем на N п.п. относительно --compare")
+    parser.add_argument('--fail-on-wer-regression', type=float, default=None,
+                        help='Порог роста WER любого выбранного профиля в процентных пунктах')
+    parser.add_argument('--fail-on-slowdown', type=float, default=None,
+                        help='Порог роста времени на страницу в процентах; требует сопоставимой машины')
     parser.add_argument("--ci-notice", action="store_true",
                         help="Вывести краткий ASCII ::notice:: для GitHub Actions "
                              "и дописать таблицу в GITHUB_STEP_SUMMARY")
     args = parser.parse_args(argv)
 
     selected_profiles = [p.strip() for p in args.profiles.split(",") if p.strip()]
+    if not selected_profiles or len(set(selected_profiles)) != len(selected_profiles):
+        parser.error('Нужен непустой список уникальных профилей')
+    if not 24 <= args.dpi <= 1200:
+        parser.error('--dpi должен быть от 24 до 1200')
+    for threshold in (args.fail_on_regression, args.fail_on_wer_regression, args.fail_on_slowdown):
+        if threshold is not None and (not math.isfinite(threshold) or threshold < 0):
+            parser.error('Пороги должны быть конечными неотрицательными числами')
+        if threshold is not None and not args.compare:
+            parser.error('Порог регрессии требует --compare')
     for p in selected_profiles:
         if p not in PROFILES:
             parser.error(f"Неизвестный профиль '{p}'. Доступны: {', '.join(PROFILES)}")
 
+    if cu.resolve_actual_engine(args.engine) != args.engine:
+        print('Запрошенный OCR-движок недоступен; бенчмарк не подменяет его другим движком.')
+        return 1
     if args.engine == "tesseract":
         texe, tlangs, _ = cu.detect_tesseract_info()
         if not texe:
@@ -317,7 +338,12 @@ def main(argv=None):
 
     baseline = None
     if args.compare:
-        baseline = json.loads(Path(args.compare).read_text(encoding="utf-8"))
+        try:
+            baseline = json.loads(Path(args.compare).read_text(encoding="utf-8"))
+            validate_report(baseline)
+        except (OSError, ValueError) as exc:
+            print(f'Ошибка baseline: {exc}')
+            return 2
 
     temp_ctx = None
     try:
@@ -329,6 +355,7 @@ def main(argv=None):
             docs = build_synthetic_corpus(temp_ctx.name, seed=args.seed)
             corpus_label = f"synthetic(seed={args.seed})"
 
+        manifest = corpus_manifest(docs)
         profile_reports = {}
         for pname in selected_profiles:
             profile_reports[pname] = evaluate_profile(
@@ -337,6 +364,10 @@ def main(argv=None):
             )
 
         report = {
+            "report_schema": 2,
+            "corpus_manifest": manifest,
+            "ignore_case": args.ignore_case,
+            "runtime_packages": {name: importlib.metadata.version(name) for name in ('PyMuPDF', 'Pillow')},
             "version": cu.VERSION,
             "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
             "platform": sys.platform,
@@ -348,11 +379,23 @@ def main(argv=None):
             "doc_count": len(docs),
             "profiles": profile_reports,
         }
+    except (OSError, ValueError) as exc:
+        print(f'Бенчмарк не выполнен: {exc}')
+        return 2
     finally:
         if temp_ctx is not None:
             temp_ctx.cleanup()
 
-    md = format_markdown_report(report, baseline=baseline)
+    failures = []
+    comparison_error = None
+    try:
+        validate_report(report)
+        if baseline is not None:
+            failures = compare_reports(report, baseline, cer_limit=args.fail_on_regression,
+                wer_limit=args.fail_on_wer_regression, slowdown_limit=args.fail_on_slowdown)
+    except ValueError as exc:
+        comparison_error = str(exc)
+    md = format_markdown_report(report, baseline=baseline if comparison_error is None else None)
     print(md)
 
     if args.save_json:
@@ -385,17 +428,15 @@ def main(argv=None):
             with open(summary_file, "a", encoding="utf-8") as fh:
                 fh.write("\n" + md + "\n")
 
-    if baseline is not None and args.fail_on_regression is not None:
-        if "default" in report["profiles"] and "default" in baseline.get("profiles", {}):
-            cur = report["profiles"]["default"]["summary"]["micro_cer_pct"]
-            old = baseline["profiles"]["default"]["summary"]["micro_cer_pct"]
-            delta = cur - old
-            if delta > args.fail_on_regression:
-                print(
-                    f"❌ Регрессия OCR: default CER вырос на {delta:+.2f} п.п. "
-                    f"(порог {args.fail_on_regression:.2f} п.п.)"
-                )
-                return 1
+    if comparison_error is not None:
+        print('OCR-проверка не принята: ' + comparison_error)
+        if args.ci_notice:
+            escaped = comparison_error.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+            print('::error title=OCR acceptance::' + escaped)
+        return 2
+    if failures:
+        print('Регрессия OCR:\n' + '\n'.join(failures))
+        return 1
 
     return 0
 

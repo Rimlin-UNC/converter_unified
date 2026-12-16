@@ -90,10 +90,7 @@ class ResilienceTests(unittest.TestCase):
 
         conn = sqlite3.connect(":memory:")
         self.addCleanup(conn.close)
-        conn.execute("""CREATE TABLE processed_files (
-            file_hash TEXT, params_hash TEXT, file_path TEXT, file_size INTEGER,
-            mode TEXT, word_mode TEXT, ocr_engine TEXT, output_path TEXT,
-            processed_at TEXT, PRIMARY KEY(file_hash, params_hash))""")
+        cu._CACHE_STORE.initialize(conn, cu.CACHE_SCHEMA_VERSION)
         output = self.root / "empty.md"
         output.write_bytes(b"")
         cu.save_to_cache(conn, "input-hash", "params-hash", "source.txt", 1,
@@ -104,7 +101,11 @@ class ResilienceTests(unittest.TestCase):
         )
         output.write_text("valid output", encoding="utf-8")
         cached, _ = cu.check_cache(conn, "input-hash", "params-hash", "md", "", "tesseract")
-        self.assertEqual(cached, str(output))
+        self.assertIsNone(cached)  # Empty results are never registered retroactively.
+        cu.save_to_cache(conn, "input-hash", "params-hash", "source.txt", 1,
+                         "md", "", "tesseract", output)
+        cached, _ = cu.check_cache(conn, "input-hash", "params-hash", "md", "", "tesseract")
+        self.assertEqual(cached, str(output.resolve()))
 
     def test_failed_image_replacement_cleans_temporary_directories(self):
         from io import BytesIO

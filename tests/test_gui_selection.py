@@ -142,7 +142,7 @@ class GuiSelectionModelTests(unittest.TestCase):
     def test_explicit_unsupported_and_lock_files_emit_clear_warnings(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            xlsx = root / 'table.xlsx'
+            xlsx = root / 'table.ods'
             lock = root / '~$draft.docx'
             empty_dir = root / 'empty'
             xlsx.write_bytes(b'PK')
@@ -155,7 +155,7 @@ class GuiSelectionModelTests(unittest.TestCase):
             ])
             self.assertEqual(added, 0)
             joined = '\n'.join(warnings)
-            self.assertIn('.xlsx', joined)
+            self.assertIn('.ods', joined)
             self.assertIn('~$draft.docx', joined)
             self.assertIn('не найдено поддерживаемых', joined)
             self.assertIn('Путь не найден', joined)
@@ -418,7 +418,10 @@ class GuiSelectionModelTests(unittest.TestCase):
                 p1 = tdir / 'скан.pdf'
                 d1.write_bytes(b'PK')
                 d2.write_bytes(b'PK')
-                p1.write_bytes(b'%PDF-1.4')
+                import pymupdf
+                with pymupdf.open() as document:
+                    document.new_page()
+                    document.save(p1)
 
                 app.add_paths([str(tdir)], sync=True)
                 self.assertEqual(len(app.file_tree.get_children()), 3)
@@ -446,6 +449,13 @@ class GuiSelectionModelTests(unittest.TestCase):
                 app._start()
                 self.assertEqual(app.mode_var.get(), 'pdf')
                 mock_thread.assert_called_once()
+                # Preflight runs off the UI thread; conversion starts only after confirmation.
+                _, check_kwargs = mock_thread.call_args
+                self.assertNotIn('args', check_kwargs)
+                check_kwargs['target']()
+                mock_thread.reset_mock()
+                app._poll_queue()
+                mock_thread.assert_called_once()
                 _, t_kwargs = mock_thread.call_args
                 self.assertEqual(t_kwargs['args'][0], [p1])
                 self.assertEqual(t_kwargs['args'][1]['mode'], 'pdf')
@@ -465,7 +475,12 @@ class GuiSelectionModelTests(unittest.TestCase):
                     for _, label in gui.WORD_MODE_ITEMS:
                         app.word_mode_var.set(label)
                         app._on_mode_change()
-                app._parse_params()
+                before_simple = app._parse_params()
+                app.simple_mode_var.set(True)
+                app._render_mode_options()
+                self.assertEqual(app._parse_params(), before_simple)
+                app.simple_mode_var.set(False)
+                app._render_mode_options()
 
 
 if __name__ == '__main__':

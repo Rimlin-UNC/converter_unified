@@ -128,5 +128,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()
     os.environ.setdefault("PYTHONUTF8", "1")
     sys.exit(main())

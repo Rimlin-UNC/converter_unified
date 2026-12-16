@@ -117,6 +117,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
 from cache_store import CacheStore
+from result_validation import validate_output
 from file_safety import atomic_write_text, reserve_markdown_path, reserve_output_path
 from ocr_engine_pool import LanguageModelPool
 
@@ -623,7 +624,7 @@ def _open_sqlite_with_fallback(filename):
 # ------------------------------------------------------------
 # Версия
 # ------------------------------------------------------------
-VERSION = "7.9.22"
+VERSION = "17.15.39"
 WORD_SESSION_RECYCLE_EVERY = 50
 CACHE_DB_NAME = ".converter_cache.db"
 CORRECTIONS_DB_NAME = ".converter_corrections.db"
@@ -637,6 +638,7 @@ CORRECTIONS_SCHEMA_VERSION = 1
 # ------------------------------------------------------------
 # sensitive-start
 WORD_EXTS = {".doc", ".docx", ".rtf"}
+from excel_export import EXCEL_EXTENSIONS
 HTML_EXTS = {".html", ".htm"}
 TEXT_EXTS = {".txt"}
 DATA_EXTS = {".csv", ".json", ".xml"}
@@ -677,6 +679,8 @@ def init_corrections_db():
     user_version = cursor.fetchone()[0]
     if user_version != CORRECTIONS_SCHEMA_VERSION:
         cursor.execute("DROP TABLE IF EXISTS corrections")
+        cursor.execute("DROP TABLE IF EXISTS correction_switches")
+        cursor.execute("DROP TABLE IF EXISTS correction_switch_history")
         cursor.execute(f"PRAGMA user_version = {CORRECTIONS_SCHEMA_VERSION}")
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS corrections (
@@ -694,6 +698,8 @@ def init_corrections_db():
     ''')
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_error ON corrections(error_text)')
     cursor.execute('CREATE INDEX IF NOT EXISTS idx_engine ON corrections(engine)')
+    from correction_controls import ensure_schema
+    ensure_schema(conn)
     conn.commit()
     return conn
 
@@ -746,7 +752,7 @@ def add_correction(error_text, correct_text, engine,
             conn.close()
 
 
-def load_corrections(engine=None, min_frequency=1, conn=None):
+def load_corrections(engine=None, min_frequency=1, conn=None, include_disabled=False):
     close_conn = False
     if conn is None:
         conn = init_corrections_db()
@@ -769,9 +775,42 @@ def load_corrections(engine=None, min_frequency=1, conn=None):
                     WHERE frequency >= ?
                     ORDER BY frequency DESC, LENGTH(error_text) DESC
                 ''', (min_frequency,))
-            return cursor.fetchall()
+            rows = cursor.fetchall()
+            if include_disabled:
+                return rows
+            from correction_controls import disabled_rules
+            disabled = disabled_rules(conn)
+            return [row for row in rows if (row[0], row[1], row[2] or '') not in disabled]
     finally:
         if close_conn:
+            conn.close()
+
+
+def manage_correction_rule(error, correction, engine=None, enabled=None, undo=False, conn=None):
+    """Toggle a saved replacement rule or undo its last switch; original text is not edited."""
+    close = conn is None
+    if close:
+        conn = init_corrections_db()
+    try:
+        from correction_controls import set_enabled, undo as undo_rule
+        with _CORRECTIONS_LOCK:
+            return (undo_rule(conn, error, correction, engine) if undo else
+                    set_enabled(conn, error, correction, engine, enabled))
+    finally:
+        if close:
+            conn.close()
+
+
+def disabled_correction_rules(conn=None):
+    close = conn is None
+    if close:
+        conn = init_corrections_db()
+    try:
+        from correction_controls import disabled_rules
+        with _CORRECTIONS_LOCK:
+            return disabled_rules(conn)
+    finally:
+        if close:
             conn.close()
 
 
@@ -857,6 +896,8 @@ def clear_corrections(engine=None, conn=None, log_callback=print):
             else:
                 cursor.execute('DELETE FROM corrections')
             count = cursor.rowcount
+            from correction_controls import clear_controls
+            clear_controls(conn, engine)
             conn.commit()
         log_callback(f"✅ Удалено записей: {count}")
     finally:
@@ -882,7 +923,7 @@ def find_source_file(target_path):
     return None
 
 
-def extract_text_from_source(source_path, log_callback=print):
+def extract_text_from_source(source_path, log_callback=print, cancel_event=None):
     """
     Извлекает plain text из исходника (.docx/.doc/.rtf/.txt/.html).
     Использует markitdown, если доступен, иначе — примитивные методы.
@@ -892,6 +933,11 @@ def extract_text_from_source(source_path, log_callback=print):
         return None
 
     ext = source_path.suffix.lower()
+    if ext == '.doc':
+        if sys.platform != "win32":
+            return None
+        from word_supervisor import extract_word_text_supervised
+        return extract_word_text_supervised(source_path, cancel_event=cancel_event)
 
     if ext in ('.docx', '.doc', '.rtf', '.html', '.txt'):
         md = _get_markitdown_instance()
@@ -971,48 +1017,17 @@ def extract_text_from_source(source_path, log_callback=print):
         except Exception as e:
             log_callback(f"   ⚠️  python-docx не смог: {e}")
 
-    # Fallback: Word COM (если доступен на Windows)
-    wc, pcom = _ensure_win32com()
-    if pcom is not None and ext in ('.doc', '.docx', '.rtf'):
+    # Fallback stays behind the same process/job boundary as Word PDF export.
+    if sys.platform == "win32" and ext in ('.doc', '.docx', '.rtf'):
         try:
-            pcom.CoInitialize()
-            word = None
-            doc = None
-            try:
-                word = wc.client.DispatchEx(WORD_COM_APP_EX)
-                word.Visible = False
-                word.DisplayAlerts = 0
-                try:
-                    word.AutomationSecurity = WORD_AUTOMATION_SECURITY
-                except Exception:
-                    pass
-                doc = word.Documents.Open(
-                    str(source_path.resolve()),
-                    ReadOnly=True,
-                    AddToRecentFiles=False,
-                    Visible=False,
-                )
-                text = doc.Content.Text
-                log_callback(f"   [ИНФО] Прочитан {source_path.name} "
-                             f"(Word COM, {len(text)} символов)")
-                return text
-            finally:
-                if doc is not None:
-                    try:
-                        doc.Close(False)
-                    except Exception:
-                        pass
-                if word is not None:
-                    try:
-                        word.Quit()
-                    except Exception:
-                        pass
-                try:
-                    pcom.CoUninitialize()
-                except Exception:
-                    pass
+            from word_supervisor import extract_word_text_supervised
+            text = extract_word_text_supervised(source_path, cancel_event=cancel_event)
+            log_callback(f"   [ИНФО] Прочитан {source_path.name} (Word worker, {len(text)} символов)")
+            return text
+        except InterruptedError:
+            raise
         except Exception as e:
-            log_callback(f"   ⚠️  Word COM не смог: {e}")
+            log_callback(f"   ⚠️  Word worker не смог: {e}")
 
     return None
 
@@ -2123,7 +2138,7 @@ def is_valid_word_file(file_path):
     p = Path(file_path)
     if not p.is_file() or p.name.startswith('~$'):
         return False
-    return p.suffix.lower() in WORD_EXTS
+    return p.suffix.lower() in WORD_EXTS | EXCEL_EXTENSIONS
 
 
 def is_valid_pdf_file(file_path):
@@ -2157,6 +2172,8 @@ def classify_file_category(file_path):
     if p.name.startswith('~$'):
         return None
     ext = p.suffix.lower()
+    if ext in EXCEL_EXTENSIONS:
+        return 'excel'
     if ext in WORD_EXTS:
         return 'word'
     if ext == '.pdf':
@@ -2208,7 +2225,7 @@ def _iter_dir_files_safe(root_dir, on_error=None):
 
 
 def scan_paths(paths, compress=False):
-    result = {'word': [], 'pdf': [], 'image': [], 'html': [], 'text': [],
+    result = {'word': [], 'excel': [], 'pdf': [], 'image': [], 'html': [], 'text': [],
               'data': [], 'epub': []}
     seen = set()
     for p_str in paths:
@@ -2252,7 +2269,7 @@ def print_scan_report(scan_result):
     print("📊 РЕЗУЛЬТАТЫ СКАНИРОВАНИЯ")
     print("─" * 60)
     labels = {
-        'word': '📄 Word/RTF', 'pdf': '📕 PDF', 'image': '🖼️ JPEG/PNG', 'html': '🌐 HTML',
+        'word': '📄 Word/RTF', 'excel': '📊 Excel', 'pdf': '📕 PDF', 'image': '🖼️ JPEG/PNG', 'html': '🌐 HTML',
         'text': '📝 Текст', 'data': '📊 Данные (CSV/JSON/XML)',
         'epub': '📖 EPUB',
     }
@@ -2759,7 +2776,7 @@ def _pdf_to_markdown_fitz_builtin(input_pdf, output_md, log_callback=print):
         return False
 
 
-def convert_to_markdown_builtin(input_file, output_md, log_callback=print):
+def convert_to_markdown_builtin(input_file, output_md, log_callback=print, cancel_event=None):
     """Встроенная конвертация документов в Markdown на stdlib + PyMuPDF."""
     input_path = Path(input_file)
     ext = input_path.suffix.lower()
@@ -2789,7 +2806,7 @@ def convert_to_markdown_builtin(input_file, output_md, log_callback=print):
         elif ext == '.pdf':
             return _pdf_to_markdown_fitz_builtin(input_path, output_md, log_callback)
         elif ext == '.doc':
-            text = extract_text_from_source(input_path, log_callback=log_callback)
+            text = extract_text_from_source(input_path, log_callback=log_callback, cancel_event=cancel_event)
             if text is None:
                 log_callback(
                     f"   ❌ Для старого формата .doc нужен Microsoft Word (Windows): {input_path.name}"
@@ -2806,8 +2823,10 @@ def convert_to_markdown_builtin(input_file, output_md, log_callback=print):
         return False
 
 
-def convert_to_markdown_markitdown(input_file, output_md, log_callback=print):
+def convert_to_markdown_markitdown(input_file, output_md, log_callback=print, cancel_event=None):
     input_path = Path(input_file)
+    if input_path.suffix.lower() == '.doc':
+        return convert_to_markdown_builtin(input_path, output_md, log_callback, cancel_event)
     if input_path.suffix.lower() in TEXT_EXTS:
         try:
             text = _read_plain_text_fast(input_path)
@@ -2827,7 +2846,7 @@ def convert_to_markdown_markitdown(input_file, output_md, log_callback=print):
             return True
         except Exception as e:
             log_callback(f"   ⚠️  MarkItDown ({e}) → встроенный конвертер")
-    return convert_to_markdown_builtin(input_path, output_md, log_callback=log_callback)
+    return convert_to_markdown_builtin(input_path, output_md, log_callback=log_callback, cancel_event=cancel_event)
 
 
 def detect_pdf_type(pdf_path, sample_pages=3, min_chars=50):
@@ -2907,6 +2926,7 @@ def pdf_to_markdown_ocr(input_pdf, output_md, dpi=300,
                 if ocr_engine == 'tesseract' and not preprocess_tesseract:
                     should_preprocess = False
 
+                original_image = img.copy() if should_preprocess else None
                 if should_preprocess:
                     quality = analyze_scan_quality(img, log_callback)
                     img = smart_preprocess(img, quality, engine=ocr_engine,
@@ -2921,11 +2941,25 @@ def pdf_to_markdown_ocr(input_pdf, output_md, dpi=300,
                                        log_callback=log_callback)
                     engine_used = ocr_engine
 
+                if original_image is not None and not text.strip():
+                    log_callback(f"   ⚠️ Страница {page_num + 1}: препроцессинг дал пустой OCR; повтор без препроцессинга.")
+                    if smart_ocr:
+                        text, engine_used, _ = smart_ocr_with_fallback(
+                            original_image, ocr_engine, lang=lang, log_callback=log_callback)
+                    else:
+                        text = perform_ocr(original_image, engine=ocr_engine, lang=lang, log_callback=log_callback)
+                        engine_used = ocr_engine
+                if original_image is not None:
+                    original_image.close()
+
                 if corrections_conn is not None:
                     text, _ = apply_corrections(text, engine=engine_used,
                                                 conn=corrections_conn,
                                                 log_callback=log_callback)
 
+                from ocr_quality import text_warnings
+                for warning in text_warnings(text):
+                    log_callback(f"   ⚠️ Страница {page_num + 1}: {warning}")
                 if native_pages is not None and not text.strip() and page.get_image_info():
                     log_callback(f"   ❌ Страница {page_num + 1}: "
                                  f"OCR не извлёк текст из изображения.")
@@ -3031,7 +3065,7 @@ def process_file_to_md(input_file, output_md, force_ocr=False,
             corrections_conn=corrections_conn,
             preprocess_tesseract=preprocess_tesseract,
             log_callback=log_callback, cancel_event=cancel_event)
-    ok = convert_to_markdown_markitdown(input_file, output_md, log_callback)
+    ok = convert_to_markdown_markitdown(input_file, output_md, log_callback, cancel_event)
     if ok and corrections_conn is not None:
         try:
             text = Path(output_md).read_text(encoding='utf-8')
@@ -3048,119 +3082,19 @@ def process_file_to_md(input_file, output_md, force_ocr=False,
 # Word → PDF
 # ============================================================
 class _WordComPool:
-    """Переиспользуемая изолированная COM-сессия Microsoft Word для пакетов 300–1000+ док.
+    """Compatibility facade: export now owns a supervised process per document.
 
-    Автоматически перезапускает экземпляр Word каждые recycle_every документов для защиты
-    от утечек памяти Office и восстанавливается при сбое на повреждённом файле.
+    Reuse of an in-process COM session is intentionally disabled; it cannot
+    provide bounded cancellation when Word blocks inside Documents.Open/Quit.
     """
-
     def __init__(self, recycle_every=WORD_SESSION_RECYCLE_EVERY):
         self.recycle_every = max(5, int(recycle_every))
-        self._word = None
-        self._count = 0
-
-    def _ensure_word(self, wc):
-        if self._word is not None and self._count >= self.recycle_every:
-            self.close()
-        if self._word is not None:
-            return self._word
-        try:
-            word = wc.client.DispatchEx(WORD_COM_APP_EX)
-        except Exception:
-            word = wc.client.Dispatch(WORD_COM_APP)
-        word.Visible = False
-        word.DisplayAlerts = 0
-        try:
-            word.ScreenUpdating = False
-        except Exception:
-            pass
-        try:
-            word.AutomationSecurity = WORD_AUTOMATION_SECURITY
-        except Exception:
-            pass
-        self._word = word
-        self._count = 0
-        return self._word
 
     def convert(self, input_file, output_pdf, retries=3, use_export=False):
-        wc, _ = _ensure_win32com()
-        if wc is None:
-            raise RuntimeError(
-                "Экспорт Word → PDF требует Windows, pywin32 и настольный Microsoft Word."
-            )
-        src = Path(input_file).resolve()
-        dst = Path(output_pdf).resolve()
-        last_err = None
-        for attempt in range(max(1, int(retries))):
-            doc = None
-            try:
-                word = self._ensure_word(wc)
-                try:
-                    doc = word.Documents.Open(
-                        str(src),
-                        ConfirmConversions=False,
-                        ReadOnly=True,
-                        AddToRecentFiles=False,
-                        Visible=False,
-                    )
-                except TypeError:
-                    doc = word.Documents.Open(
-                        str(src), ReadOnly=True, AddToRecentFiles=False, Visible=False,
-                    )
-                if doc is None:
-                    raise RuntimeError(
-                        "Microsoft Word вернул пустой документ (проверьте «Защищённый просмотр»)."
-                    )
-                if use_export:
-                    doc.ExportAsFixedFormat(
-                        OutputFileName=str(dst),
-                        ExportFormat=WORD_PDF_FORMAT,
-                        OpenAfterExport=False, OptimizeFor=1,
-                        IncludeDocProps=False, CreateBookmarks=0,
-                        DocStructureTags=False, BitmapMissingFonts=False,
-                        UseISO19005_1=False,
-                    )
-                else:
-                    try:
-                        doc.ExportAsFixedFormat(
-                            OutputFileName=str(dst),
-                            ExportFormat=WORD_PDF_FORMAT,
-                            OpenAfterExport=False,
-                        )
-                    except Exception:
-                        try:
-                            doc.SaveAs2(str(dst), FileFormat=WORD_PDF_FORMAT)
-                        except Exception:
-                            doc.SaveAs(str(dst), FileFormat=WORD_PDF_FORMAT)
-                doc.Close(False)
-                doc = None
-                self._count += 1
-                if not dst.is_file() or dst.stat().st_size == 0:
-                    raise RuntimeError(f"PDF не создан после экспорта Word: {dst.name}")
-                return True
-            except Exception as exc:
-                last_err = exc
-                if doc is not None:
-                    try:
-                        doc.Close(False)
-                    except Exception:
-                        pass
-                self.close()
-                if attempt + 1 < max(1, int(retries)):
-                    time.sleep(0.5 * (attempt + 1))
-        raise last_err
+        return convert_word_to_pdf(input_file, output_pdf, retries, use_export)
 
     def close(self):
-        if self._word is not None:
-            try:
-                self._word.Quit(False)
-            except Exception:
-                try:
-                    self._word.Quit()
-                except Exception:
-                    pass
-            self._word = None
-        self._count = 0
+        pass
 
     def __enter__(self):
         return self
@@ -3170,7 +3104,15 @@ class _WordComPool:
         return False
 
 
-def convert_word_to_pdf(input_file, output_pdf, retries=3, use_export=False):
+def convert_word_to_pdf(input_file, output_pdf, retries=3, use_export=False,
+                        timeout=180.0, cancel_event=None):
+    from word_supervisor import convert_word_supervised
+    return convert_word_supervised(input_file, output_pdf, retries, use_export,
+                                   timeout, cancel_event)
+
+
+def _convert_word_to_pdf_in_process(input_file, output_pdf, retries=3, use_export=False,
+                                    claim_word=None):
     wc, _ = _ensure_win32com()
     if wc is None:
         raise RuntimeError(
@@ -3193,12 +3135,19 @@ def convert_word_to_pdf(input_file, output_pdf, retries=3, use_export=False):
                     "Не удалось создать отдельный экземпляр Microsoft Word (DispatchEx); "
                     "подключение к уже открытому Word запрещено для защиты документов пользователя."
                 ) from exc
+            if claim_word is not None:
+                try:
+                    claim_word(word)
+                except BaseException:
+                    # Never Quit an instance whose ownership was not established.
+                    word = None
+                    raise
             word.Visible = False
             word.DisplayAlerts = 0
             try:
                 word.AutomationSecurity = WORD_AUTOMATION_SECURITY
-            except Exception:
-                pass
+            except Exception as exc:
+                raise RuntimeError("Не удалось запретить макросы Word; открытие документа отменено") from exc
             # sensitive-end
             try:
                 doc = word.Documents.Open(
@@ -3444,7 +3393,7 @@ def assemble_final_pdf(processed_images, output_path, dpi, quality=50,
         # sensitive-end
 
 
-def merge_pdfs_lossless(pdf_files, output_path, log_callback=print):
+def merge_pdfs_lossless(pdf_files, output_path, log_callback=print, cancel_event=None):
     """Объединяет список PDF в один файл без растрирования (через PyMuPDF)."""
     _rtp.require_valid()
     _ensure_fitz()
@@ -3469,6 +3418,8 @@ def merge_pdfs_lossless(pdf_files, output_path, log_callback=print):
     total_pages = 0
     try:
         for idx, p in enumerate(files, 1):
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError('Объединение отменено')
             with fitz.open(str(p)) as src:
                 if src.needs_pass:
                     raise RuntimeError(f"PDF защищён паролем: {p.name}")
@@ -3483,6 +3434,9 @@ def merge_pdfs_lossless(pdf_files, output_path, log_callback=print):
         except Exception:
             pass
         merged.save(str(tmp_path), garbage=3, deflate=True)
+        validate_output(tmp_path, expected_pages=total_pages)
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError('Объединение отменено')
         os.replace(str(tmp_path), str(out_path))
         return out_path, total_pages
     except BaseException:
@@ -3494,8 +3448,8 @@ def merge_pdfs_lossless(pdf_files, output_path, log_callback=print):
 
 
 def split_pdf_lossless(input_pdf, output_dir=None, split_every=1,
-                       page_range=None, log_callback=print):
-    """Разделяет PDF на части по split_every страниц без потерь."""
+                       page_range=None, log_callback=print, cancel_event=None):
+    """Split into unique, validated parts; roll back this invocation on failure."""
     _rtp.require_valid()
     _ensure_fitz()
     src_path = Path(input_pdf)
@@ -3504,42 +3458,53 @@ def split_pdf_lossless(input_pdf, output_dir=None, split_every=1,
     dest_dir.mkdir(parents=True, exist_ok=True)
     created = []
     producer = _rtp.format_pdf_producer(VERSION)
-    with fitz.open(str(src_path)) as src:
-        if src.needs_pass:
-            raise RuntimeError(f"PDF защищён паролем: {src_path.name}")
-        total = len(src)
-        if total == 0:
-            raise RuntimeError(f"PDF пуст: {src_path.name}")
-        selected = _rtp.parse_page_range(page_range, total)
-        indices = list(range(total)) if selected is None else selected
-        if not indices:
-            raise ValueError(
-                f"Диапазон страниц '{page_range}' пуст для документа ({total} стр.)."
-            )
-        digits = max(2, len(str(total)))
-        for pos in range(0, len(indices), chunk):
-            group = indices[pos:pos + chunk]
-            p_first, p_last = group[0] + 1, group[-1] + 1
-            suffix = (
-                f"_стр_{p_first:0{digits}d}"
-                if p_first == p_last
-                else f"_стр_{p_first:0{digits}d}-{p_last:0{digits}d}"
-            )
-            part_path = dest_dir / f"{src_path.stem}{suffix}.pdf"
-            tmp_part = dest_dir / f".{part_path.name}.tmp_{os.getpid()}"
-            part_doc = fitz.open()
-            try:
-                for pi in group:
-                    part_doc.insert_pdf(src, from_page=pi, to_page=pi)
+    try:
+        with fitz.open(str(src_path)) as src:
+            if src.needs_pass:
+                raise RuntimeError(f"PDF защищён паролем: {src_path.name}")
+            total = len(src)
+            if total == 0:
+                raise RuntimeError(f"PDF пуст: {src_path.name}")
+            selected = _rtp.parse_page_range(page_range, total)
+            indices = list(range(total)) if selected is None else selected
+            if not indices:
+                raise ValueError(f"Диапазон страниц '{page_range}' пуст для документа ({total} стр.).")
+            digits = max(2, len(str(total)))
+            for pos in range(0, len(indices), chunk):
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError('Разделение отменено')
+                group = indices[pos:pos + chunk]
+                p_first, p_last = group[0] + 1, group[-1] + 1
+                suffix = (f"_стр_{p_first:0{digits}d}" if p_first == p_last
+                          else f"_стр_{p_first:0{digits}d}-{p_last:0{digits}d}")
+                part_path = reserve_output_path(dest_dir, src_path.stem + suffix, '.pdf')
+                tmp_part = None
                 try:
-                    part_doc.set_metadata({"creator": producer, "producer": producer})
-                except Exception:
-                    pass
-                part_doc.save(str(tmp_part), garbage=3, deflate=True)
-            finally:
-                part_doc.close()
-            os.replace(str(tmp_part), str(part_path))
-            created.append(part_path)
+                    fd, name = tempfile.mkstemp(prefix='.cu_split_', suffix='.pdf', dir=dest_dir)
+                    os.close(fd)
+                    tmp_part = Path(name)
+                    with fitz.open() as part_doc:
+                        for pi in group:
+                            if cancel_event is not None and cancel_event.is_set():
+                                raise InterruptedError('Разделение отменено')
+                            part_doc.insert_pdf(src, from_page=pi, to_page=pi)
+                        part_doc.set_metadata({'creator': producer, 'producer': producer})
+                        part_doc.save(str(tmp_part), garbage=3, deflate=True)
+                    validate_output(tmp_part, expected_pages=len(group))
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise InterruptedError('Разделение отменено')
+                    os.replace(tmp_part, part_path)
+                    created.append(part_path)
+                except BaseException:
+                    part_path.unlink(missing_ok=True)
+                    raise
+                finally:
+                    if tmp_part is not None:
+                        tmp_part.unlink(missing_ok=True)
+    except BaseException:
+        for part in created:
+            part.unlink(missing_ok=True)
+        raise
     log_callback(f"  ✅ {src_path.name} → {len(created)} частей в {dest_dir}")
     return created
 
@@ -3713,10 +3678,11 @@ def read_filelist(filelist_path):
 # Обработка Word/PDF файлов (для scan-режимов)
 # ============================================================
 def process_word_file(input_file, word_mode, dpi, rotation,
-                      artifact_intensity, quality, grayscale, log_callback):
+                      artifact_intensity, quality, grayscale, log_callback,
+                      cancel_event=None, word_timeout=180.0, raise_errors=False):
     input_file = Path(input_file)
     if not is_valid_word_file(input_file):
-        log_callback(f"[ОШИБКА] Не Word/RTF: {input_file}")
+        log_callback(f"[ОШИБКА] Не Word/Excel: {input_file}")
         return False
     base_name = input_file.stem
     input_dir = input_file.parent
@@ -3725,7 +3691,8 @@ def process_word_file(input_file, word_mode, dpi, rotation,
         output_file = None
         try:
             temp_pdf = work_dir / "normal.pdf"
-            convert_word_to_pdf(input_file, temp_pdf, use_export=False)
+            convert_word_to_pdf(input_file, temp_pdf, use_export=False,
+                                timeout=word_timeout, cancel_event=cancel_event)
             output_file = reserve_output_path(input_dir, base_name, ".pdf")
             os.replace(str(temp_pdf), str(output_file))
             log_callback(f"  ✅ Успешно: {output_file.name}")
@@ -3734,6 +3701,8 @@ def process_word_file(input_file, word_mode, dpi, rotation,
             if output_file is not None:
                 output_file.unlink(missing_ok=True)
             log_callback(f"  ❌ Ошибка: {e}")
+            if raise_errors:
+                raise
             return False
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
@@ -3743,7 +3712,8 @@ def process_word_file(input_file, word_mode, dpi, rotation,
         try:
             _ensure_fitz()
             temp_pdf = work_dir / "source.pdf"
-            convert_word_to_pdf(input_file, temp_pdf, use_export=False)
+            convert_word_to_pdf(input_file, temp_pdf, use_export=False,
+                                timeout=word_timeout, cancel_event=cancel_event)
             # sensitive-start
             with fitz.open(temp_pdf) as doc:
                 image_paths = render_pdf_to_images(doc, dpi, work_dir, quality,
@@ -3763,6 +3733,8 @@ def process_word_file(input_file, word_mode, dpi, rotation,
             if output_file is not None:
                 output_file.unlink(missing_ok=True)
             log_callback(f"  ❌ Ошибка: {e}")
+            if raise_errors:
+                raise
             return False
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
@@ -3772,7 +3744,8 @@ def process_word_file(input_file, word_mode, dpi, rotation,
         native_pdf = work_dir / "native.pdf"
         final_pdf = work_dir / "final.pdf"
         log_callback("   [ИНФО] Word → PDF через COM...")
-        convert_word_to_pdf(input_file, native_pdf, use_export=True)
+        convert_word_to_pdf(input_file, native_pdf, use_export=True,
+                            timeout=word_timeout, cancel_event=cancel_event)
         if word_mode == 'safe-flatten':
             flatten_pdf(native_pdf, final_pdf, dpi=dpi, quality=quality,
                         grayscale=grayscale, log=log_callback)
@@ -3795,6 +3768,8 @@ def process_word_file(input_file, word_mode, dpi, rotation,
         if output_file is not None:
             output_file.unlink(missing_ok=True)
         log_callback(f"  ❌ Ошибка: {e}")
+        if raise_errors:
+            raise
         return False
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
@@ -4183,6 +4158,8 @@ def pdf_to_office(source, excel=False, output_dir=None, cancel_event=None, ocr_l
                 _write_office_zip(archive, pages, excel, cancelled)
         if cancelled(): raise InterruptedError('Обработка отменена')
         os.replace(str(temp), str(target))
+        for warning in validate_output(target):
+            log_callback(f"   ⚠️  Проверка: {warning}")
         return target
     except BaseException:
         target.unlink(missing_ok=True)
@@ -4201,31 +4178,18 @@ def process_single_task(task, dpi, quality, grayscale, ocr_engine,
                         corrections_conn=None, learn_mode=False,
                         preprocess_tesseract=False, auto_source=True,
                         log_callback=print, source_file=None,
-                        cancel_event=None):
+                        cancel_event=None, result_callback=None):
     if cancel_event is not None and cancel_event.is_set():
         return (False, task[0], task[2].name, "отменено")
 
-    pcom = None
-    if task[0] == "word_pdf":
-        _, pcom = _ensure_win32com()
-        if pcom is None:
-            return (False, task[0], task[2].name,
-                    "нужны Windows, pywin32 и Microsoft Word")
-        pcom.CoInitialize()
-    try:
-        return _process_single_task_impl(
-            task, dpi, quality, grayscale, ocr_engine,
-            clean_regex, cache_conn, use_cache, no_preprocess, rules,
-            ocr_lang, smart_ocr, corrections_conn, learn_mode,
-            preprocess_tesseract, auto_source, log_callback,
-            source_file=source_file, cancel_event=cancel_event,
-        )
-    finally:
-        if pcom is not None:
-            try:
-                pcom.CoUninitialize()
-            except Exception:
-                pass
+    return _process_single_task_impl(
+        task, dpi, quality, grayscale, ocr_engine,
+        clean_regex, cache_conn, use_cache, no_preprocess, rules,
+        ocr_lang, smart_ocr, corrections_conn, learn_mode,
+        preprocess_tesseract, auto_source, log_callback,
+        source_file=source_file, cancel_event=cancel_event,
+        result_callback=result_callback,
+    )
 
 
 def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
@@ -4235,7 +4199,7 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
                               corrections_conn=None, learn_mode=False,
                               preprocess_tesseract=False, auto_source=True,
                               log_callback=print, source_file=None,
-                              cancel_event=None):
+                              cancel_event=None, result_callback=None):
     ttype, wm, f, rot, art = task
     output_md = None
     ok = False
@@ -4253,6 +4217,8 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
             source=os.path.normcase(str(f.resolve())),
             converter_version=VERSION,
             cache_algorithm_revision=CACHE_ALGORITHM_REVISION,
+            corrections_revision=(get_params_hash(rules=load_corrections(conn=corrections_conn))
+                                  if corrections_conn is not None and ttype in ('pdf_md', 'file_md') else None),
             task=ttype,
             **({"pdf_md_revision": 2} if ttype == "pdf_md" else {}),
             smart_ocr=smart_ocr,
@@ -4263,7 +4229,7 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
             preprocess=not no_preprocess, clean_regex=clean_regex,
         )
 
-        if use_cache and cache_conn:
+        if use_cache and cache_conn and ttype not in ('pdf_compress', 'image', 'pdf_split', 'pdf_merge'):
             try:
                 file_hash = get_file_hash(f)
                 cached_output, _ = check_cache(
@@ -4271,17 +4237,74 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
                     actual_engine)
                 if cached_output:
                     log_callback(f"   ⏩ [КЭШ] {f.name}")
+                    if result_callback:
+                        result_callback({"output_path": str(Path(cached_output).resolve()),
+                                         "output_bytes": Path(cached_output).stat().st_size,
+                                         "warnings": validate_output(cached_output)})
                     return (True, ttype, f.name, "из кэша")
             except Exception as e:
                 log_callback(f"   ⚠️  Кэш: {e}")
 
         output_path = None
+        extra_details = {}
         ocr_text_for_learning = None
 
         if ttype == 'word_pdf':
             with _WORD_LOCK:
                 output_path = process_word_file(f, wm, dpi, rot, art, quality,
-                                                grayscale, log_callback)
+                                                grayscale, log_callback,
+                                                cancel_event=cancel_event, raise_errors=True)
+            ok = bool(output_path)
+
+        elif ttype == 'pdf_merge':
+            from pdf_job import validate_merge_spec
+            spec = validate_merge_spec(wm)
+            inputs = [Path(path) for path in spec['inputs']]
+            output_path, _ = merge_pdfs_lossless(inputs, spec['output_path'],
+                log_callback=log_callback, cancel_event=cancel_event)
+            extra_details = {'input_paths': spec['inputs'],
+                             'input_bytes': sum(path.stat().st_size for path in inputs)}
+            ok = True
+
+        elif ttype == 'pdf_split':
+            from pdf_job import validate_split_spec
+            parts = split_pdf_lossless(f, cancel_event=cancel_event, log_callback=log_callback,
+                                      **validate_split_spec(wm))
+            output_path = parts[0]
+            extra_details = {'output_paths': [str(part.resolve()) for part in parts],
+                             'output_bytes': sum(part.stat().st_size for part in parts)}
+            ok = True
+
+        elif ttype == 'image':
+            from image_job import validate_spec
+            spec = validate_spec(wm)
+            result = process_image(f, cancel_event=cancel_event, **spec)
+            output_path = result['output_path']
+            if output_path is None:
+                if result_callback:
+                    result_callback({"completion_reason": "no_savings", "output_path": "", "output_bytes": 0})
+                return (True, ttype, f.name, "пропущено (без экономии)")
+            ok = True
+
+        elif ttype == 'pdf_compress':
+            compressed = []
+            rc = compress_batch([f], log_callback=log_callback, cancel_event=cancel_event,
+                result_callback=lambda index, record: compressed.append(record), unique_output=True)
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Обработка отменена")
+            if rc or not compressed:
+                raise ValueError(compressed[0]["message"] if compressed else "Сжатие не выполнено")
+            output_path = compressed[0]["output_path"]
+            if output_path is None:
+                if result_callback:
+                    result_callback({"completion_reason": "no_savings", "output_path": "",
+                                     "output_bytes": 0})
+                return (True, ttype, f.name, "пропущено (без экономии)")
+            ok = True
+
+        elif ttype in ('pdf_docx', 'pdf_xlsx'):
+            output_path = pdf_to_office(f, excel=ttype == 'pdf_xlsx',
+                cancel_event=cancel_event, ocr_lang=ocr_lang, log_callback=log_callback)
             ok = bool(output_path)
 
         elif ttype == 'pdf_scan':
@@ -4329,7 +4352,23 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
         else:
             return (False, ttype, f.name, f"неизвестный тип: {ttype}")
 
-        if ok and use_cache and cache_conn and output_path:
+        if ok and output_path:
+            ok = False
+            expected_pages = None
+            if ttype == 'pdf_scan':
+                with _ensure_fitz().open(f) as source_doc:
+                    expected_pages = source_doc.page_count
+            output_warnings = validate_output(output_path, expected_pages)
+            for warning in output_warnings:
+                log_callback(f"   ⚠️  Проверка: {warning}")
+            ok = True
+
+        if ok and output_path and result_callback:
+            result_callback({"output_path": str(Path(output_path).resolve()),
+                             "output_bytes": Path(output_path).stat().st_size,
+                             "warnings": output_warnings, **extra_details})
+
+        if ok and use_cache and cache_conn and output_path and ttype not in ('pdf_compress', 'image', 'pdf_split', 'pdf_merge'):
             try:
                 file_hash = get_file_hash(f)
                 save_to_cache(cache_conn, file_hash, params_hash, f,
@@ -4377,6 +4416,8 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
         return (ok, ttype, f.name, status_msg)
 
     except Exception as e:
+        if isinstance(e, InterruptedError) or (cancel_event is not None and cancel_event.is_set()):
+            return (False, ttype, f.name, "отменено")
         return (False, ttype, f.name, f"исключение: {e}")
     finally:
         if output_md is not None and not ok:
@@ -4387,7 +4428,7 @@ def _process_single_task_impl(task, dpi, quality, grayscale, ocr_engine,
 # СЖАТИЕ PDF БЕЗ ПОТЕРИ КАЧЕСТВА
 # ============================================================
 def compress_batch(files, log_callback=print, progress_callback=None,
-                   cancel_event=None):
+                   cancel_event=None, result_callback=None, unique_output=False):
     files = [Path(p) for p in files]
     if not files:
         log_callback('Нет PDF для сжатия.')
@@ -4404,16 +4445,20 @@ def compress_batch(files, log_callback=print, progress_callback=None,
         log_callback(f'[{i}/{total}] {source}')
         target = source.with_stem(source.stem + '_сжатый')
         status_ok = True
+        output_path = None
+        task_started = time.monotonic()
         msg = 'сжато'
         try:
-            if target.exists():
+            before = source.stat().st_size
+            if not source.is_file():
+                raise ValueError('Исходник не является файлом')
+            if target.exists() and not unique_output:
                 skipped += 1
                 msg = 'пропущено (уже существует)'
                 log_callback(
                     f'  Пропуск: уже есть {target.name}. Для пересборки удалите копию.'
                 )
             else:
-                before = source.stat().st_size
                 with tempfile.TemporaryDirectory(dir=source.parent) as folder:
                     tmp = Path(folder) / 'result.pdf'
                     with fz.open(source) as doc:
@@ -4422,8 +4467,11 @@ def compress_batch(files, log_callback=print, progress_callback=None,
                                 'защищённый, подписанный или повреждённый PDF; '
                                 'оставлен без изменений'
                             )
+                        expected_pages = doc.page_count
                         doc.save(tmp, garbage=4, deflate=True, use_objstms=1,
                                  encryption=fz.PDF_ENCRYPT_KEEP)
+                    from result_validation import validate_output
+                    validate_output(tmp, expected_pages=expected_pages)
                     after = tmp.stat().st_size
                     if after >= before:
                         skipped += 1
@@ -4432,15 +4480,26 @@ def compress_batch(files, log_callback=print, progress_callback=None,
                             '  Оригинал не больше результата — копия не создана.'
                         )
                     else:
-                        # Эксклюзивное создание защищает от перезаписи файла другим процессом.
-                        with tmp.open('rb') as src, target.open('xb') as dst:
+                        if cancel_event is not None and cancel_event.is_set():
+                            raise InterruptedError('Обработка отменена')
+                        if unique_output:
+                            target = reserve_output_path(source.parent, source.stem + '_сжатый', source.suffix)
                             try:
-                                shutil.copyfileobj(src, dst)
-                                dst.flush()
+                                os.replace(tmp, target)
                             except BaseException:
-                                dst.close()
                                 target.unlink(missing_ok=True)
                                 raise
+                        else:
+                            # Exclusive creation preserves the established non-journal policy.
+                            with tmp.open('rb') as src, target.open('xb') as dst:
+                                try:
+                                    shutil.copyfileobj(src, dst)
+                                    dst.flush()
+                                except BaseException:
+                                    dst.close()
+                                    target.unlink(missing_ok=True)
+                                    raise
+                        output_path = target
                         written += 1
                         saved += before - after
                         pct = 100 * (before - after) / before if before else 0.0
@@ -4454,6 +4513,10 @@ def compress_batch(files, log_callback=print, progress_callback=None,
             status_ok = False
             msg = f'ошибка: {exc}'
             log_callback(f'  ❌ Ошибка: {exc}')
+        if result_callback is not None:
+            result_callback(i - 1, dict(
+                status=("Готово" if output_path else "Пропущено") if status_ok else "Ошибка",
+                message=msg, output_path=output_path, elapsed=time.monotonic() - task_started))
         if progress_callback is not None:
             progress_callback(i, total, status_ok, source.name, msg, False)
     log_callback(
@@ -4474,9 +4537,100 @@ def run_batch_tasks(tasks, dpi=200, quality=75, grayscale=False,
                     learn_mode=False, preprocess_tesseract=False,
                     auto_source=False, threads=4, source_file=None,
                     log_callback=print, progress_callback=None,
-                    cancel_event=None, report_path=None):
+                    cancel_event=None, report_path=None, journal_path=None,
+                    resume=False):
+    """Run a batch; optional .cujob journal can resume with source/output hashes.
+
+    Journal write failure is fatal, never silently reported as durable success.
+    Resume uses saved conversion settings, not a mixture of old and new flags.
+    """
+    params = dict(dpi=dpi, quality=quality, grayscale=grayscale,
+                  ocr_engine=ocr_engine, clean_regex=clean_regex,
+                  use_cache=use_cache, no_preprocess=no_preprocess, rules=rules,
+                  ocr_lang=ocr_lang, smart_ocr=smart_ocr, learn_mode=learn_mode,
+                  preprocess_tesseract=preprocess_tesseract, auto_source=auto_source,
+                  threads=threads, source_file=str(Path(source_file).resolve()) if source_file else None)
+    common = dict(log_callback=log_callback, progress_callback=progress_callback,
+                  cancel_event=cancel_event, report_path=report_path)
+    if journal_path is None:
+        if resume:
+            raise ValueError("Для продолжения нужен путь журнала")
+        return _run_batch_tasks(tasks, **params, **common)
+    if learn_mode:
+        raise ValueError("Интерактивное обучение нельзя совмещать с журналом задания")
+    from batch_journal import BatchJournal
+    if report_path and Path(report_path).resolve() in (
+            Path(journal_path).resolve(), Path(str(Path(journal_path).resolve()) + ".lock")):
+        raise ValueError("CSV-отчёт не должен заменять журнал задания")
+    with BatchJournal(journal_path) as journal:
+        if resume:
+            data = journal.load(VERSION)
+            if set(data["params"]) != set(params) or data["params"].get("learn_mode"):
+                raise ValueError("Некорректные параметры задания")
+            params = data["params"]
+            tasks = [(t[0], t[1], Path(t[2]), t[3], t[4])
+                     for t in (item["task"] for item in data["items"])]
+        else:
+            tasks = list(tasks)
+            journal.create(tasks, params, VERSION)
+        reused = [i for i in range(len(tasks)) if journal.reusable(i)] if resume else []
+        reused_set = set(reused)
+        pending = [i for i in range(len(tasks)) if i not in reused_set]
+        saved_records = [dict(journal.data["items"][i]["result"],
+                              status="Пропущено (из журнала)" if journal.data["items"][i]["state"] == "no_output" else "Из журнала")
+                         for i in reused]
+        _validate_report_destination(report_path, tasks, saved_records)
+        for n, i in enumerate(reused, 1):
+            log_callback(f"⏩ [ЖУРНАЛ] {tasks[i][2]}")
+            if progress_callback:
+                progress_callback(n, len(tasks), True, tasks[i][2].name, "из журнала", True)
+        def record(index, result, ok):
+            journal.record(pending[index], result, ok)
+        if progress_callback:
+            common["progress_callback"] = lambda done, total, *rest: progress_callback(
+                len(reused) + done, len(tasks), *rest)
+        stats = _run_batch_tasks([tasks[i] for i in pending], **params, **common,
+                                 record_callback=record)
+        journal.finish()
+        stats["total"] += len(reused)
+        stats["success"] += len(reused)
+        stats["cache_hits"] += len(reused)
+        stats["records"] = saved_records + stats["records"]
+        stats["journal_reused"] = len(reused)
+        if report_path:
+            _validate_report_destination(report_path, tasks, stats["records"])
+            _rtp.write_csv_report(report_path, stats["records"])
+        return stats
+
+
+def _validate_report_destination(report_path, tasks, records=()):
+    if not report_path:
+        return
+    destination = Path(report_path).resolve()
+    protected = {Path(task[2]).resolve() for task in tasks}
+    for task in tasks:
+        if task[0] == 'pdf_merge':
+            protected.update(Path(path).resolve() for path in task[1]['inputs'])
+    protected.update(Path(record["output_path"]).resolve() for record in records
+                     if record.get("output_path"))
+    for record in records:
+        for key in ('input_paths', 'output_paths'):
+            protected.update(Path(path).resolve() for path in (record.get(key) or []))
+    if destination in protected:
+        raise ValueError("CSV-отчёт не должен заменять исходник или результат")
+
+
+def _run_batch_tasks(tasks, dpi=200, quality=75, grayscale=False,
+                    ocr_engine='tesseract', clean_regex=True,
+                    use_cache=True, no_preprocess=False, rules=None,
+                    ocr_lang=OCR_LANG_DEFAULT, smart_ocr=False,
+                    learn_mode=False, preprocess_tesseract=False,
+                    auto_source=False, threads=4, source_file=None,
+                    log_callback=print, progress_callback=None,
+                    cancel_event=None, report_path=None, record_callback=None):
     """Выполняет список задач и возвращает словарь со статистикой."""
     _rtp.require_valid()
+    _validate_report_destination(report_path, tasks)
     started = time.monotonic()
     if tasks:
         is_low, free_b = _rtp.check_low_disk(Path(tasks[0][2]).parent)
@@ -4522,6 +4676,7 @@ def run_batch_tasks(tasks, dpi=200, quality=75, grayscale=False,
     cache_hits = 0
     cancelled = False
     records = []
+    details = [{} for _ in tasks]
 
     try:
         with ThreadPoolExecutor(max_workers=effective_threads) as executor:
@@ -4533,11 +4688,12 @@ def run_batch_tasks(tasks, dpi=200, quality=75, grayscale=False,
                     ocr_lang, smart_ocr, corrections_conn, learn_mode,
                     preprocess_tesseract, auto_source, log_callback,
                     source_file, cancel_event,
-                ): (task, time.monotonic())
-                for task in tasks
+                    result_callback=details[task_index].update,
+                ): (task_index, task, time.monotonic())
+                for task_index, task in enumerate(tasks)
             }
             for idx, future in enumerate(as_completed(futures), 1):
-                task, t_sub = futures[future]
+                task_index, task, t_sub = futures[future]
                 _, _, f, _, _ = task
                 try:
                     ok, _, fname, message = future.result()
@@ -4554,13 +4710,21 @@ def run_batch_tasks(tasks, dpi=200, quality=75, grayscale=False,
                 except OSError:
                     pass
                 records.append({
-                    "file": str(f),
+                    "file": str(Path(f).resolve()),
                     "status": "Из кэша" if from_cache else ("Готово" if ok else ("Отменено" if message == "отменено" else "Ошибка")),
                     "input_bytes": in_bytes,
                     "output_bytes": 0,
                     "elapsed": max(0.0, time.monotonic() - t_sub),
                     "message": message,
+                    **details[task_index],
                 })
+                if ok and details[task_index].get("completion_reason") == "no_savings":
+                    records[-1]["status"] = "Пропущено"
+                if ok and details[task_index].get("warnings"):
+                    records[-1]["status"] = "Готово с предупреждениями"
+                    records[-1]["message"] = "; ".join(details[task_index]["warnings"])
+                if record_callback is not None:
+                    record_callback(task_index, records[-1], ok)
                 if ok:
                     success_count += 1
                     if from_cache:
@@ -4574,6 +4738,7 @@ def run_batch_tasks(tasks, dpi=200, quality=75, grayscale=False,
             corrections_conn.close()
 
     if report_path:
+        _validate_report_destination(report_path, tasks, records)
         try:
             _rtp.write_csv_report(report_path, records)
             log_callback(f"📊 CSV-отчёт сохранён: {report_path}")
@@ -4726,6 +4891,17 @@ def run_image_cli_batch(images, args, raw_paths):
     order_by_path = sorted(range(len(images)), key=lambda idx: str(images[idx]).lower())
     sequence_of = {idx: pos for pos, idx in enumerate(order_by_path)}
 
+    if getattr(args, 'journal', None):
+        from image_job import make_spec
+        tasks = [('image', make_spec(mode=image_mode, output_format=args.image_format,
+                  quality=args.image_quality, output_dir=out_dirs[index], resize=resize_spec,
+                  watermark=watermark_spec, name_template=name_template,
+                  start_number=args.image_start_number, sequence_index=sequence_of[index],
+                  dpi=args.image_dpi), source, 0., 0.) for index, source in enumerate(images)]
+        stats = run_batch_tasks(tasks, journal_path=args.journal, use_cache=False,
+                                report_path=args.report, threads=args.threads)
+        return 1 if stats['failed'] else 0
+
     def _process_one(task_idx):
         source = images[task_idx]
         started = time.monotonic()
@@ -4820,6 +4996,8 @@ def main(argv=None):
                         help='Проверить зависимости и OCR-окружение и выйти')
     parser.add_argument('--gui', action='store_true',
                         help='Открыть графический интерфейс (tkinter)')
+    parser.add_argument('--journal', help='Сохранить задание общего исполнителя в новый файл .cujob')
+    parser.add_argument('--resume-job', help='Продолжить .cujob с сохранёнными параметрами')
     parser.add_argument('--filelist',
                         help='Текстовый файл со списком путей (по одному на строку)')
     parser.add_argument('files', nargs='*',
@@ -4926,6 +5104,23 @@ def main(argv=None):
     parser.add_argument('--clear-corrections', action='store_true')
     parser.add_argument('--export-corrections', type=str, default=None)
     args = parser.parse_args(argv)
+    if args.resume_job:
+        supplied = sys.argv[1:] if argv is None else argv
+        if any(a.startswith('-') and a.split('=', 1)[0] not in
+               ('--resume-job', '--report', '--auto') for a in supplied):
+            parser.error("--resume-job использует сохранённые параметры; допустимы только --report и --auto")
+        if args.journal or args.files or args.filelist or args.mode:
+            parser.error("--resume-job используется без входов, --mode и --journal")
+        try:
+            stats = run_batch_tasks([], journal_path=args.resume_job, resume=True,
+                                    report_path=args.report)
+            return 0 if stats['failed'] == 0 and not stats['cancelled'] else 1
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"❌ Продолжение задания: {exc}", file=sys.stderr)
+            return 1
+    if args.journal and (args.mode not in ('word', 'pdf', 'md', 'pdfdocx', 'pdfxlsx', 'compress', 'image-compress', 'image-convert', 'split', 'merge') or args.learn or args.stamp):
+        parser.error("--journal поддерживает --mode word/pdf/md/pdfdocx/pdfxlsx/compress/image-compress/image-convert/split/merge без --learn и --stamp")
+
 
     if args.preset:
         pr = SCAN_PRESETS[args.preset]
@@ -5068,13 +5263,25 @@ def main(argv=None):
         if not images:
             print("❌ JPEG/PNG-файлы не найдены.")
             return 1
-        return run_image_cli_batch(images, args, paths)
+        try:
+            return run_image_cli_batch(images, args, paths)
+        except (ValueError, OSError) as exc:
+            print(f"❌ Задание изображений: {exc}")
+            return 1
 
     if args.mode in ('pdfdocx', 'pdfxlsx'):
         pdfs = scan_result['pdf']
         if not pdfs:
             print("❌ PDF-файлы не найдены.")
             return 1
+        if args.journal:
+            if args.output:
+                parser.error("PDF → Office с журналом сохраняется рядом с исходниками; не указывайте --output")
+            stats = run_batch_tasks(
+                [("pdf_xlsx" if args.mode == 'pdfxlsx' else "pdf_docx", None, source, 0., 0.) for source in pdfs],
+                journal_path=args.journal, ocr_lang=args.ocr_lang, use_cache=False,
+                report_path=args.report)
+            return 1 if stats["failed"] else 0
         failed = 0
         for source in pdfs:
             try:
@@ -5086,6 +5293,15 @@ def main(argv=None):
         return 1 if failed else 0
 
     if args.mode == 'compress':
+        if args.journal:
+            if args.output:
+                parser.error("Сжатие с журналом сохраняется рядом с исходниками; не указывайте --output")
+            if not scan_result['pdf']:
+                print("Нет PDF для сжатия.")
+                return 1
+            stats = run_batch_tasks([('pdf_compress', None, source, 0., 0.) for source in scan_result['pdf']],
+                                    journal_path=args.journal, use_cache=False, report_path=args.report)
+            return 1 if stats['failed'] else 0
         try:
             return compress_batch(scan_result['pdf'])
         except RuntimeError as exc:
@@ -5100,6 +5316,13 @@ def main(argv=None):
         out_dir = Path(args.output) if args.output else pdfs[0].parent
         stem = Path(args.merge_name or "PDF_объединённый").stem
         out_pdf = out_dir / f"{stem}.pdf"
+        if args.journal:
+            from pdf_job import validate_merge_spec
+            spec = validate_merge_spec({'inputs': [str(source.resolve()) for source in pdfs],
+                                        'output_path': str(out_pdf.resolve())})
+            stats = run_batch_tasks([('pdf_merge', spec, pdfs[0], 0., 0.)],
+                journal_path=args.journal, use_cache=False, report_path=args.report)
+            return 1 if stats['failed'] else 0
         t0 = time.monotonic()
         try:
             res_path, pages_n = merge_pdfs_lossless(pdfs, out_pdf, log_callback=print)
@@ -5123,6 +5346,13 @@ def main(argv=None):
         if not pdfs:
             print("❌ PDF-файлы для разделения не найдены.")
             return 1
+        if args.journal:
+            from pdf_job import validate_split_spec
+            tasks = [('pdf_split', validate_split_spec({
+                'output_dir': str((Path(args.output) / f'{source.stem}_части').resolve()) if args.output else None,
+                'split_every': args.split_every, 'page_range': args.pages}), source, 0., 0.) for source in pdfs]
+            stats = run_batch_tasks(tasks, journal_path=args.journal, use_cache=False, report_path=args.report)
+            return 1 if stats['failed'] else 0
         split_records = []
         failed_n = 0
         for p in pdfs:
@@ -5165,7 +5395,7 @@ def main(argv=None):
 
     print_scan_report(scan_result)
 
-    word_files = scan_result['word']
+    word_files = scan_result['word'] + (scan_result['excel'] if args.mode == 'word' else [])
     pdf_files = scan_result['pdf']
     other_md_files = (scan_result['html'] + scan_result['text'] +
                       scan_result['data'] + scan_result['epub'])
@@ -5179,7 +5409,7 @@ def main(argv=None):
 
     if args.mode == 'word':
         if not word_files:
-            print("\n❌ Word/RTF не найдено.")
+            print("\n❌ Word/Excel не найдено.")
             if not args.auto:
                 input("\nEnter...")
             return 1
@@ -5422,7 +5652,7 @@ def main(argv=None):
     _ACTIVE_STAMP_TEXT = args.stamp
     try:
         stats = run_batch_tasks(
-            tasks,
+            tasks, journal_path=args.journal,
             dpi=dpi,
             quality=quality,
             grayscale=grayscale,
@@ -5441,6 +5671,9 @@ def main(argv=None):
             log_callback=print,
             report_path=args.report,
         )
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"❌ Задание: {exc}", file=sys.stderr)
+        return 1
     finally:
         _ACTIVE_STAMP_TEXT = prev_stamp
 
@@ -5454,4 +5687,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()
     sys.exit(main())

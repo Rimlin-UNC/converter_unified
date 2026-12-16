@@ -16,6 +16,14 @@ The Python engine and native implementation are not being rewritten in one pass.
 - `ocr_engine_pool.py` owns keyed, serialized model reuse. Backend adapters supply model factories and inference operations; keys include the normalized language configuration.
 - `cache_store.py` owns cache schema initialization, key/hash helpers, lookup/save, and invalidation. The engine preserves its established public function names as thin wrappers and supplies the current database-path policy and schema revision.
 
+- `result_validation.py` owns structural result checks; `preflight.py` owns non-destructive input/destination probes and recorded-task resume summaries.
+- `word_supervisor.py` owns isolated Word subprocess lifetime and converter-owned Windows Job Objects.
+- `batch_journal.py` owns locked, atomic, fingerprinted JSON checkpoints for the common executor.
+- `correction_controls.py` owns per-rule enable/disable history; `setting_profiles.py` validates portable Tk settings without document paths.
+- `trial_conversion.py` runs the existing converters against disposable sample copies, without cache writes or automatic learning.
+
+- `operation_results.py` collects ordered per-file results for sequential GUI image/Office/compression operations, keeping unprocessed/cancelled files visible without implying journal support.
+
 ## Next low-risk boundaries
 
 Extract behind compatibility imports, one module at a time:
@@ -35,8 +43,26 @@ Keep the existing CLI/UI imports stable while moving implementation. Each move s
 - Include application and algorithm revisions in cache keys; a cache hit must point to a non-empty output.
 - Treat language/model configuration as part of OCR model identity.
 - Native/Python compatibility tests should compare normalized structure and content, not only check for one marker string.
-- Word COM work needs process-level supervision before claiming a hard timeout or reliable cancellation.
+- Python Word PDF export uses `word_supervisor.py` (spawn + parent-owned Windows Job Object); native now uses `WordProcessSupervisor.cs`, and COM text extraction is supervised in both clients. Do not claim Windows acceptance from Linux worker tests. Activation before HWND/PID registration remains a documented ownership gap.
 
 ## Validation boundary
 
 Linux unit tests can exercise Python transformations and static C# contracts. They cannot validate WinForms painting, Word COM, Windows DPI behavior, or the packaged native executable. Those require the Windows workflow and the manual UI checklist.
+
+## Recovery boundary
+
+`batch_journal.py` owns versioned `.cujob` JSON, OS single-writer locking,
+source/output fingerprints and atomic checkpoints. `run_batch_tasks` preserves
+its prior signature and adds optional `journal_path`/`resume`; `_run_batch_tasks`
+is the existing executor. Task results remain four-tuples; an optional callback
+collects output metadata for reports and recovery. Recovery is at-least-once:
+a crash after publication but before checkpointing can create a uniquely named
+extra copy. No journal file contains executable serialized Python objects.
+
+Frozen Python entry points must call `multiprocessing.freeze_support()` before
+normal GUI/CLI dispatch. Word workers wait for parent job assignment before COM
+activation. Only the parent owns the kill-on-close job handle.
+
+`image_job.py` validates self-contained image journal task specifications; external watermark files are rejected until resource snapshotting is available. Common batch execution owns image checkpoints; normal image processing still delegates to image_ops.py.
+
+`pdf_job.py` validates self-contained split/merge task settings. BatchJournal stores all merge source hashes and all split output hashes; normal engine entry points preserve source/output safety independently of journal use.

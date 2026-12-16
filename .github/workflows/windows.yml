@@ -26,13 +26,21 @@ jobs:
       - name: Run OCR benchmark (CER / WER / ms per page)
         run: |
           if (Test-Path -LiteralPath 'benchmarks/baseline-windows.json') {
-            python benchmarks/ocr_benchmark.py --ci-notice --compare benchmarks/baseline-windows.json --fail-on-regression 1.5
+            python benchmarks/ocr_benchmark.py --ci-notice --save-json dist/ocr-report.json --compare benchmarks/baseline-windows.json --fail-on-regression 1.5
           } else {
-            python benchmarks/ocr_benchmark.py --ci-notice
+            python benchmarks/ocr_benchmark.py --ci-notice --save-json dist/ocr-report.json
           }
         shell: pwsh
         env:
           PYTHONUTF8: "1"
+      - name: Preserve OCR quality report (not an automatically accepted baseline)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ocr-quality-report
+          path: dist/ocr-report.json
+          if-no-files-found: warn
+          retention-days: 14
       - name: Convert two files from a different working directory
         shell: powershell
         run: |
@@ -127,7 +135,7 @@ jobs:
       - name: Upload Windows release build
         uses: actions/upload-artifact@v4
         with:
-          name: converter-unified-windows-7.9.22
+          name: converter-unified-windows-17.15.39
           path: release_artifacts/*
           if-no-files-found: error
           retention-days: 90
@@ -174,7 +182,7 @@ jobs:
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: converter-unified-installer-7.9.22
+          name: converter-unified-installer-17.15.39
           path: dist/installer/*
           if-no-files-found: error
           retention-days: 90

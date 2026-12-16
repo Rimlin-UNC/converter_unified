@@ -34,6 +34,7 @@
     <Compile Include="AssemblyInfo.cs" />
     <Compile Include="AppSupport.cs" />
     <Compile Include="BatchProcessor.cs" />
+    <Compile Include="BatchPreflight.cs" />
     <Compile Include="MainForm.cs" />
     <Compile Include="ImageProcessor.cs" />
     <Compile Include="MarkdownConverters.cs" />
@@ -47,6 +48,8 @@
     <Compile Include="ScanEffects.cs" />
     <Compile Include="SizeEstimator.cs" />
     <Compile Include="WordInterop.cs" />
+    <Compile Include="ExcelInterop.cs" />
+    <Compile Include="WordProcessSupervisor.cs" />
     <Compile Include="UserGuide.cs" />
     <Compile Include="Updater.cs" />
   </ItemGroup>

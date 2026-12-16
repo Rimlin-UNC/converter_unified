@@ -384,6 +384,7 @@ namespace ConverterUnified
                 }
                 else if (!string.IsNullOrEmpty(outPath) && (File.Exists(outPath) || Directory.Exists(outPath)))
                 {
+                    if (File.Exists(outPath)) ValidateResult(outPath, item.FullPath, opts, log);
                     long outSize = File.Exists(outPath) ? new FileInfo(outPath).Length : 0L;
                     if (cache != null && fileHash != null && File.Exists(outPath))
                     {
@@ -416,6 +417,15 @@ namespace ConverterUnified
                     if (onItemStatus != null) onItemStatus(item.FullPath, "Ошибка");
                 }
             }
+            catch (OperationCanceledException)
+            {
+                itemWatch.Stop();
+                stats.Cancelled = true;
+                rec.Status = "Отменено";
+                rec.ElapsedSeconds = itemWatch.Elapsed.TotalSeconds;
+                RecordResult(stats, statsLock, rec, false, false, true, false, null, null);
+                if (onItemStatus != null) onItemStatus(item.FullPath, "Отменено");
+            }
             catch (Exception ex)
             {
                 itemWatch.Stop();
@@ -426,6 +436,46 @@ namespace ConverterUnified
                 RecordResult(stats, statsLock, rec, false, false, false, true, null, item.FullPath);
                 if (onItemStatus != null) onItemStatus(item.FullPath, "Ошибка");
                 log("   [ОШИБКА] " + ex.Message);
+            }
+        }
+
+        // Structural checks are not a guarantee of OCR/layout accuracy.
+        private static void ValidateResult(string output, string source, BatchOptions opts, Action<string> log)
+        {
+            if (new FileInfo(output).Length == 0)
+                throw new InvalidDataException("Результат пуст.");
+            string ext = Path.GetExtension(output).ToLowerInvariant();
+            if (ext == ".pdf")
+            {
+                if (!PdfEngine.IsAvailable())
+                {
+                    log("   [ПРЕДУПРЕЖДЕНИЕ] PDF создан, но структурная проверка недоступна без PDFium.");
+                    return;
+                }
+                int count = PdfEngine.GetPageCount(output);
+                if (count < 1) throw new InvalidDataException("PDF не содержит страниц.");
+                if ((opts.Mode == "pdf" || opts.Mode == "compress") &&
+                    string.IsNullOrWhiteSpace(opts.PageRange) && count != PdfEngine.GetPageCount(source))
+                    throw new InvalidDataException("Количество страниц результата не соответствует исходнику.");
+            }
+            else if (ext == ".docx" || ext == ".xlsx")
+            {
+                using (System.IO.Compression.ZipArchive zip = System.IO.Compression.ZipFile.OpenRead(output))
+                {
+                    string main = ext == ".docx" ? "word/document.xml" : "xl/workbook.xml";
+                    foreach (string name in new string[] { "[Content_Types].xml", "_rels/.rels", main })
+                    {
+                        System.IO.Compression.ZipArchiveEntry entry = zip.GetEntry(name);
+                        if (entry == null) throw new InvalidDataException("Некорректная структура Office: " + name);
+                        System.Xml.XmlReaderSettings settings = new System.Xml.XmlReaderSettings();
+                        settings.DtdProcessing = System.Xml.DtdProcessing.Prohibit;
+                        settings.XmlResolver = null;
+                        using (Stream stream = entry.Open())
+                        using (System.Xml.XmlReader reader = System.Xml.XmlReader.Create(stream, settings))
+                            while (reader.Read()) { }
+                    }
+                }
+                log("   [ПРЕДУПРЕЖДЕНИЕ] Структура Office проверена; текст, числа и вёрстку сверьте с оригиналом.");
             }
         }
 
@@ -485,8 +535,8 @@ namespace ConverterUnified
                 if (opts.WordMode == "simple")
                 {
                     string outPdf = AtomicFile.MakeUniquePathIfNeeded(Path.Combine(outDir, stem + ".pdf"), opts.NoOverwrite);
-                    if (wordSession != null) wordSession.ConvertToPdf(item.FullPath, outPdf, 3, log);
-                    else WordInterop.ConvertToPdf(item.FullPath, outPdf, 3, log);
+                    if (wordSession != null) wordSession.ConvertToPdf(item.FullPath, outPdf, 3, log, isCancelled, WordProcessSupervisor.DefaultTimeoutMilliseconds);
+                    else WordProcessSupervisor.ConvertToPdf(item.FullPath, outPdf, 3, isCancelled, WordProcessSupervisor.DefaultTimeoutMilliseconds);
                     if (PdfEngine.IsAvailable())
                     {
                         try { pagesProcessed = PdfEngine.GetPageCount(outPdf); } catch { }
@@ -497,8 +547,8 @@ namespace ConverterUnified
                 try
                 {
                     log("   [ИНФО] Экспорт Word -> временный PDF...");
-                    if (wordSession != null) wordSession.ConvertToPdf(item.FullPath, tempPdf, 3, log);
-                    else WordInterop.ConvertToPdf(item.FullPath, tempPdf, 3, log);
+                    if (wordSession != null) wordSession.ConvertToPdf(item.FullPath, tempPdf, 3, log, isCancelled, WordProcessSupervisor.DefaultTimeoutMilliseconds);
+                    else WordProcessSupervisor.ConvertToPdf(item.FullPath, tempPdf, 3, isCancelled, WordProcessSupervisor.DefaultTimeoutMilliseconds);
                     if (isCancelled()) return null;
                     log(string.Format("   [ИНФО] Потоковый эффект скана ({0} DPI, JPEG {1}%, шум {2:0.00})...",
                         opts.Dpi, opts.Quality, opts.Intensity));
@@ -741,10 +791,15 @@ namespace ConverterUnified
                             try
                             {
                                 string partPdf = Path.Combine(tempDir, string.Format("part_{0:D5}.pdf", i));
-                                wordSession.ConvertToPdf(it.FullPath, partPdf, 3, log);
+                                wordSession.ConvertToPdf(it.FullPath, partPdf, 3, log, isCancelled, WordProcessSupervisor.DefaultTimeoutMilliseconds);
                                 tempPdfs.Add(partPdf);
                                 okItems.Add(it);
                                 if (onItemStatus != null) onItemStatus(it.FullPath, "В сборке");
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                stats.Cancelled = true;
+                                return;
                             }
                             catch (Exception ex)
                             {
